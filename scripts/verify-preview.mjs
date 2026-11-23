@@ -1,0 +1,183 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+
+const appPort = Number(process.env.PREVIEW_PORT ?? 5187);
+const cdpPort = Number(process.env.CDP_PORT ?? 9223);
+const chromeCandidates = [
+  process.env.CHROME_PATH,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].filter((candidate) => candidate !== undefined);
+const chromePath = chromeCandidates.find((candidate) => existsSync(candidate));
+if (chromePath === undefined) {
+  throw new Error('Chrome or Edge was not found. Set CHROME_PATH to a browser executable.');
+}
+
+const profile = mkdtempSync(join(tmpdir(), 'pcg-preview-'));
+const vite = spawn(
+  process.execPath,
+  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(appPort), '--strictPort'],
+  { stdio: ['ignore', 'pipe', 'pipe'] },
+);
+let browser;
+let socket;
+const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+
+async function poll(check, label, timeoutMs = 30000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const result = await check();
+      if (result) return result;
+    } catch {
+      // The service is not ready yet.
+    }
+    await delay(150);
+  }
+  throw new Error(`Timed out waiting for ${label}.`);
+}
+
+async function stopProcess(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  await Promise.race([once(child, 'exit'), delay(5000)]);
+}
+
+try {
+  vite.stdout.on('data', () => {});
+  vite.stderr.on('data', (chunk) => process.stderr.write(chunk));
+  await poll(async () => (await fetch(`http://127.0.0.1:${appPort}`)).ok, 'Vite');
+
+  browser = spawn(chromePath, [
+    '--headless=new',
+    `--remote-debugging-port=${cdpPort}`,
+    '--remote-allow-origins=*',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--user-data-dir=${profile}`,
+    '--window-size=1440,1000',
+    '--hide-scrollbars',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  browser.stderr.on('data', () => {});
+  await Promise.race([
+    poll(async () => (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).ok, 'Chrome CDP'),
+    new Promise((_, reject) => browser.once('error', reject)),
+  ]);
+
+  const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+  const target = targets.find((item) => item.type === 'page');
+  if (!target) throw new Error('No browser page target found.');
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolveOpen, rejectOpen) => {
+    socket.addEventListener('open', resolveOpen, { once: true });
+    socket.addEventListener('error', rejectOpen, { once: true });
+  });
+
+  let nextId = 0;
+  const pending = new Map();
+  const errors = [];
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data);
+    if (message.id) {
+      const request = pending.get(message.id);
+      if (!request) return;
+      pending.delete(message.id);
+      if (message.error) request.reject(new Error(message.error.message));
+      else request.resolve(message.result);
+      return;
+    }
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+    if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+      errors.push(message.params.args.map((argument) => argument.value ?? argument.description).join(' '));
+    }
+    if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+      errors.push(message.params.entry.text);
+    }
+  });
+  const call = (method, params = {}) => new Promise((resolveCall, rejectCall) => {
+    const id = ++nextId;
+    pending.set(id, { resolve: resolveCall, reject: rejectCall });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const response = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (response.exceptionDetails) throw new Error(response.exceptionDetails.text);
+    return response.result.value;
+  };
+
+  await call('Page.enable');
+  await call('Runtime.enable');
+  await call('Log.enable');
+  await call('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await call('Page.navigate', { url: `http://127.0.0.1:${appPort}` });
+  await poll(
+    () => evaluate("document.readyState === 'complete' && window.__DIORAMA_DEBUG__?.stats().rebuilds > 0 && document.querySelector('#status')?.textContent.includes('体素')"),
+    'rendered preview',
+  );
+  await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+
+  const panelText = await evaluate("document.querySelector('.lil-gui')?.textContent ?? ''");
+  const requiredLabels = [
+    '预览控制',
+    '随机种子',
+    '地图参数',
+    '地图宽度（格）',
+    '地图深度（格）',
+    '高度层数',
+    '随机换一个种子',
+    '重建预览',
+    '重置观察视角',
+  ];
+  const missingLabels = requiredLabels.filter((label) => !panelText.includes(label));
+  if (missingLabels.length) throw new Error(`Missing Chinese labels: ${missingLabels.join(', ')}`);
+
+  const before = await evaluate('window.__DIORAMA_DEBUG__.stats()');
+  const seedBefore = await evaluate("document.querySelector('#status').textContent");
+  await evaluate("Array.from(document.querySelectorAll('.lil-gui button')).find((button) => button.textContent.includes('随机换一个种子')).click()");
+  const seedAfter = await evaluate("document.querySelector('#status').textContent");
+  if (seedBefore === seedAfter) throw new Error('Random seed button did not update the preview.');
+
+  await evaluate("(() => { for (let index = 0; index < 25; index += 1) window.__DIORAMA_DEBUG__.rebuild(); })()");
+  await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const after = await evaluate('window.__DIORAMA_DEBUG__.stats()');
+  for (const key of ['geometries', 'materials', 'programs', 'instancedMeshes']) {
+    if (after[key] !== before[key]) {
+      throw new Error(`GPU resource ${key} grew: ${before[key]} -> ${after[key]}`);
+    }
+  }
+  if (after.rebuilds - before.rebuilds < 26) throw new Error('Expected at least 26 rebuilds.');
+  if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
+
+  const screenshotPath = resolve('docs/images/m0-m2-preview.png');
+  mkdirSync(dirname(screenshotPath), { recursive: true });
+  const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
+  console.log(JSON.stringify({
+    panel: '全部中文标签存在',
+    randomSeed: '按钮已更新种子',
+    rebuilds: after.rebuilds - before.rebuilds,
+    before,
+    after,
+    browserErrors: errors,
+    screenshot: 'docs/images/m0-m2-preview.png',
+  }, null, 2));
+} finally {
+  if (socket) socket.close();
+  await stopProcess(browser);
+  await stopProcess(vite);
+  rmSync(profile, { recursive: true, force: true });
+}
