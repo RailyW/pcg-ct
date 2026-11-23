@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="description" content="真三维箱庭地图白盒工具：确定性数据契约与 three.js 预览" />
+    <title>箱庭白盒工具</title>
+  </head>
+  <body>
+    <main id="app">
+      <div id="viewport" aria-label="箱庭三维预览"></div>
+      <section class="hud" aria-label="预览信息">
+        <p class="eyebrow">DIORAMA BLOCKOUT</p>
+        <h1>箱庭白盒工具</h1>
+        <p class="subtitle">固定示例 · 核心契约与三维预览</p>
+        <div class="legend" aria-label="元素颜色图例">
+          <span style="--swatch: #8b98a5">底座</span>
+          <span style="--swatch: #72b890">平台</span>
+          <span style="--swatch: #a77c5b">崖壁</span>
+          <span style="--swatch: #e8a855">坡道</span>
+          <span style="--swatch: #e77c62">台阶</span>
+          <span style="--swatch: #5ea4c9">桥梁</span>
+          <span style="--swatch: #e3ce62">梯子</span>
+          <span style="--swatch: #54d6a2">入口</span>
+          <span style="--swatch: #ef6f86">目标</span>
+        </div>
+      </section>
+      <div id="status" role="status">拖动旋转 · 滚轮缩放 · 右键平移</div>
+    </main>
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>

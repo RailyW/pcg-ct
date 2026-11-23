@@ -1,0 +1,77 @@
+import {
+  BoxGeometry,
+  Color,
+  MeshStandardMaterial,
+  OctahedronGeometry,
+  type Material,
+} from 'three';
+import type { MarkerKind, VoxelKind } from '../core';
+
+export type SolidVoxelKind = Exclude<VoxelKind, 'empty'>;
+
+const VOXEL_COLORS: Record<SolidVoxelKind, number> = {
+  base: 0x8b98a5,
+  platform: 0x72b890,
+  cliff: 0xa77c5b,
+  ramp: 0xe8a855,
+  stair: 0xe77c62,
+  bridge: 0x5ea4c9,
+  ladder: 0xe3ce62,
+  shaft: 0xa68bd4,
+};
+
+const MARKER_COLORS: Record<MarkerKind, number> = {
+  entrance: 0x54d6a2,
+  goal: 0xef6f86,
+  poi: 0xf2c14e,
+};
+
+export class PreviewResources {
+  public readonly boxGeometry = new BoxGeometry(1, 1, 1);
+  public readonly markerGeometry = new OctahedronGeometry(0.38, 0);
+  private readonly voxelMaterials = new Map<SolidVoxelKind, MeshStandardMaterial>();
+  private readonly markerMaterials = new Map<MarkerKind, MeshStandardMaterial>();
+
+  public constructor() {
+    for (const [kind, color] of Object.entries(VOXEL_COLORS) as [SolidVoxelKind, number][]) {
+      this.voxelMaterials.set(
+        kind,
+        new MeshStandardMaterial({ color: new Color(color), roughness: 0.78, metalness: 0.02 }),
+      );
+    }
+    for (const [kind, color] of Object.entries(MARKER_COLORS) as [MarkerKind, number][]) {
+      this.markerMaterials.set(
+        kind,
+        new MeshStandardMaterial({
+          color: new Color(color),
+          emissive: new Color(color),
+          emissiveIntensity: 0.22,
+          roughness: 0.5,
+        }),
+      );
+    }
+  }
+
+  public voxelMaterial(kind: SolidVoxelKind): MeshStandardMaterial {
+    const material = this.voxelMaterials.get(kind);
+    if (material === undefined) throw new Error(`No preview material for ${kind}.`);
+    return material;
+  }
+
+  public markerMaterial(kind: MarkerKind): MeshStandardMaterial {
+    const material = this.markerMaterials.get(kind);
+    if (material === undefined) throw new Error(`No preview material for ${kind}.`);
+    return material;
+  }
+
+  public get materialCount(): number {
+    return this.voxelMaterials.size + this.markerMaterials.size;
+  }
+
+  public dispose(): void {
+    this.boxGeometry.dispose();
+    this.markerGeometry.dispose();
+    const materials: Material[] = [...this.voxelMaterials.values(), ...this.markerMaterials.values()];
+    for (const material of materials) material.dispose();
+  }
+}
