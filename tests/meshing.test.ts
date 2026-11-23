@@ -79,7 +79,7 @@ function expectConnectorSlopes(bundle: DioramaMesh, layout: DioramaLayout): void
     })));
     expect(
       Math.min(...slopes),
-      `steep connector surface at ${JSON.stringify(surface.support)}: ${JSON.stringify(surface.heights)}`,
+      `${layout.seed} steep connector surface at ${JSON.stringify(surface.support)}: ${JSON.stringify(surface.heights)}`,
     ).toBeLessThanOrEqual(0.500001);
   }
 }
@@ -137,7 +137,10 @@ describe('semantic greedy meshing', () => {
             const next = surfaces.get(`${other.x},${other.y},${other.z}`);
             expect(next).toBeDefined();
             for (let edge = 0; edge < 2; edge += 1) {
-              expect(surface?.heights[own[edge] as number]).toBe(next?.heights[neighbor[edge] as number]);
+              expect(
+                surface?.heights[own[edge] as number],
+                `${layout.seed} ${connector.id} ${JSON.stringify(cell)} -> ${JSON.stringify(other)}`,
+              ).toBe(next?.heights[neighbor[edge] as number]);
             }
           }
           expect(grid.get(cell)).toBe(connector.kind);

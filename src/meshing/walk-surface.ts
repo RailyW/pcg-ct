@@ -10,13 +10,6 @@ const PATH_EDGES: Record<PathDirection, readonly [number, number]> = {
   west: [1, 0],
 };
 
-const CORNER_OFFSETS = [
-  { x: 0, z: 0 },
-  { x: 0, z: 1 },
-  { x: 1, z: 1 },
-  { x: 1, z: 0 },
-] as const;
-
 function cellKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
 }
@@ -32,6 +25,15 @@ function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): 
   if (standing.y + headroomLayers > layout.dims.y) return false;
   for (let offset = 0; offset < headroomLayers; offset += 1) {
     if (grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }) !== 'empty') return false;
+  }
+  return true;
+}
+
+function hasSlopeHeadroom(layout: DioramaLayout, grid: VoxelGrid, surface: WalkSurface): boolean {
+  const highest = Math.max(...surface.heights);
+  for (let y = surface.support.y + 1; y < layout.dims.y; y += 1) {
+    if (grid.get({ x: surface.support.x, y, z: surface.support.z }) === 'empty') continue;
+    return (y - highest) * layout.units.layerHeight >= layout.agent.height - 1e-9;
   }
   return true;
 }
@@ -189,35 +191,9 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
       }
     }
   }
-  // Match the two shared corners on the declared Zone cell as well. This covers endpoints
-  // that approach a Zone tangentially without flattening the whole connector or changing A*.
-  for (const connector of layout.connectors) {
-    if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
-    for (const endpoint of connectorPaths(connector).flatMap((path) => [path[0], path.at(-1)])) {
-      if (endpoint === undefined) continue;
-      const connectorSurface = byKey.get(cellKey(endpoint));
-      if (connectorSurface === undefined) continue;
-      for (const direction of Object.keys(PATH_EDGES) as PathDirection[]) {
-        const zoneCell = neighbor(endpoint, direction);
-        for (let drop = -stepLayers; drop <= stepLayers; drop += 1) {
-          const zoneSurface = byKey.get(cellKey({ x: zoneCell.x, y: endpoint.y + drop, z: zoneCell.z }));
-          if (
-            zoneSurface === undefined ||
-            zoneSurface.connectorId !== undefined ||
-            !zoneSurface.seamConnectorIds.includes(connector.id)
-          ) continue;
-          for (const corner of PATH_EDGES[direction]) {
-            const offset = CORNER_OFFSETS[corner] as { x: number; z: number };
-            const x = endpoint.x + offset.x;
-            const z = endpoint.z + offset.z;
-            const zoneCorner = CORNER_OFFSETS.findIndex((candidate) =>
-              zoneCell.x + candidate.x === x && zoneCell.z + candidate.z === z,
-            );
-            if (zoneCorner >= 0) zoneSurface.heights[zoneCorner] = connectorSurface.heights[corner] as number;
-          }
-          zoneSurface.smooth = true;
-        }
-      }
+  for (const surface of surfaces) {
+    if (!hasSlopeHeadroom(layout, grid, surface)) {
+      throw new Error(`${layout.seed} has insufficient capsule headroom above walk surface ${cellKey(surface.support)}.`);
     }
   }
   return surfaces;

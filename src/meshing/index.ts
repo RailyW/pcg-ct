@@ -9,7 +9,7 @@ import type {
   WorldPoint,
   Zone,
 } from '../core';
-import { MeshBuilder, mergeMeshData } from './mesh-builder';
+import { MeshBuilder } from './mesh-builder';
 import type {
   DioramaMesh,
   MeshData,
@@ -81,6 +81,13 @@ function solid(grid: VoxelGrid, point: GridPoint): boolean {
   return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft';
 }
 
+function sharedEdgeMatches(
+  surface: WalkSurface,
+  other: WalkSurface,
+): boolean {
+  return canSlopeBetween(surface, other);
+}
+
 function exposedFaces(
   grid: VoxelGrid,
   cell: GridPoint,
@@ -100,9 +107,10 @@ function exposedFaces(
     const currentSurface = surfaces.get(pointKey(cell));
     if (direction === 'top' || direction === 'bottom' || currentSurface === undefined) return true;
     // The lower cell's sloped top replaces this higher cell's exposed riser.
-    for (let drop = 1; drop <= stepLayers; drop += 1) {
+    // Corner interpolation can make the visible seam one layer lower than the support step.
+    for (let drop = 1; drop <= stepLayers + 1; drop += 1) {
       const lower = surfaces.get(pointKey({ x: neighbor.x, y: cell.y - drop, z: neighbor.z }));
-      if (lower !== undefined && canSlopeBetween(currentSurface, lower)) return false;
+      if (lower !== undefined && sharedEdgeMatches(currentSurface, lower)) return false;
     }
     return true;
   }).map(([direction]) => ({ cell, direction }));
@@ -330,6 +338,40 @@ function buildGroupMesh(
   return builder.isEmpty ? undefined : builder.build();
 }
 
+function buildCollisionMesh(
+  layout: DioramaLayout,
+  grid: VoxelGrid,
+  walkSurfaces: WalkSurface[],
+  surfaces: ReadonlyMap<string, WalkSurface>,
+): MeshData {
+  const builder = new MeshBuilder();
+  // Navigation and collision use exactly the same triangulated walk quads. Visual meshes
+  // remain independently grouped and greedily merged for material replacement.
+  for (const surface of walkSurfaces) {
+    builder.addQuad(topQuad(layout.units, surface.support, surface.heights), [0, 1, 0], true);
+  }
+  for (let z = 0; z < grid.dims.z; z += 1) {
+    for (let y = 0; y < grid.dims.y; y += 1) {
+      for (let x = 0; x < grid.dims.x; x += 1) {
+        const cell = { x, y, z };
+        if (!solid(grid, cell)) continue;
+        for (const face of exposedFaces(
+          grid,
+          cell,
+          surfaces,
+          Math.ceil(layout.agent.stepHeight / layout.units.layerHeight),
+        )) {
+          // Walk tops were added above; all other exposed faces remain physical walls,
+          // ceilings, undersides or non-walkable obstacle tops.
+          if (face.direction === 'top' && surfaces.has(pointKey(cell))) continue;
+          builder.addQuad(faceQuad(layout, face, surfaces), OUTWARD[face.direction], face.direction === 'top');
+        }
+      }
+    }
+  }
+  return builder.build();
+}
+
 function verticalMesh(layout: DioramaLayout, connector: Connector): MeshData {
   const builder = new MeshBuilder();
   const first = connector.cells[0];
@@ -482,15 +524,9 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
     }
   }
 
-  const collisionMeshes: MeshData[] = [];
   let visualTriangles = 0;
   const addVisual = (node: MeshNode): void => {
-    if (node.mesh !== undefined) {
-      visualTriangles += node.mesh.indices.length / 3;
-      if (node.kind !== 'connector' || (node.voxelKind !== 'ladder' && node.voxelKind !== 'shaft')) {
-        collisionMeshes.push(node.mesh);
-      }
-    }
+    if (node.mesh !== undefined) visualTriangles += node.mesh.indices.length / 3;
   };
 
   const root: MeshNode = {
@@ -539,7 +575,7 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
     children: layout.markers.map((marker) => markerNode(marker, layout.units)),
   });
 
-  const collision = mergeMeshData(collisionMeshes);
+  const collision = buildCollisionMesh(layout, grid, walkSurfaces, surfaces);
   const navigationBuilder = new MeshBuilder(true);
   for (const surface of walkSurfaces) {
     navigationBuilder.addQuad(topQuad(layout.units, surface.support, surface.heights), [0, 1, 0], true);

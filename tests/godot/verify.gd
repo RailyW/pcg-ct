@@ -2,6 +2,7 @@ extends SceneTree
 
 var failures: Array[String] = []
 var total_paths = 0
+var total_walks = 0
 var total_ladder_only = 0
 var total_samples = 0
 
@@ -61,6 +62,54 @@ func reachable_without_vertical(layout: Dictionary, entrance_zone: String, targe
 				queue.append(next)
 	return visited.has(target_zone)
 
+func walk_path(path: PackedVector3Array, radius: float, height: float) -> Dictionary:
+	var body = CharacterBody3D.new()
+	body.floor_max_angle = deg_to_rad(45.0)
+	var collision_shape = CollisionShape3D.new()
+	var capsule = CapsuleShape3D.new()
+	capsule.radius = radius
+	capsule.height = height
+	collision_shape.shape = capsule
+	body.add_child(collision_shape)
+	root.add_child(body)
+	body.global_position = path[0] + Vector3(0, height / 2.0 + 0.05, 0)
+	await physics_frame
+	var waypoint = 1
+	var best = INF
+	var stall = 0
+	var frames = 0
+	while waypoint < path.size() and frames < 6000:
+		frames += 1
+		var foot = body.global_position - Vector3(0, height / 2.0, 0)
+		var target = path[waypoint]
+		var flat = Vector3(target.x - foot.x, 0, target.z - foot.z)
+		if flat.length() < 0.25 and abs(target.y - foot.y) < 0.6:
+			waypoint += 1
+			best = INF
+			stall = 0
+			continue
+		var direction = flat.normalized() if flat.length() > 0.001 else Vector3.ZERO
+		var velocity = direction * 3.0
+		velocity.y = body.velocity.y - 9.8 / 60.0 if not body.is_on_floor() else 0.0
+		body.velocity = velocity
+		body.move_and_slide()
+		await physics_frame
+		var distance = Vector3(path[waypoint].x - body.global_position.x, 0, path[waypoint].z - body.global_position.z).length()
+		if distance < best - 0.01:
+			best = distance
+			stall = 0
+		else:
+			stall += 1
+		if stall > 120:
+			var stalled_foot = body.global_position - Vector3(0, height / 2.0, 0)
+			body.queue_free()
+			return {"ok": false, "at": stalled_foot, "next": path[waypoint], "wp": waypoint, "of": path.size()}
+		if body.global_position.y < -5:
+			body.queue_free()
+			return {"ok": false, "fell": true}
+	body.queue_free()
+	return {"ok": waypoint >= path.size(), "frames": frames}
+
 func verify_extras(instance: Node, layout: Dictionary) -> void:
 	for zone in layout.zones:
 		var node = find_extras(instance, zone.id)
@@ -117,7 +166,7 @@ func verify_extras(instance: Node, layout: Dictionary) -> void:
 		if node.global_position.distance_to(expected) > 0.001:
 			fail("Marker position differs " + marker.id + " actual=" + str(node.global_position) + " expected=" + str(expected))
 
-func verify_navigation(instance: Node, layout: Dictionary) -> void:
+func verify_navigation(instance: Node, layout: Dictionary, filename: String) -> void:
 	var entrance = {}
 	for marker in layout.markers:
 		if marker.kind == "entrance":
@@ -131,6 +180,12 @@ func verify_navigation(instance: Node, layout: Dictionary) -> void:
 		fail("Cannot resolve entrance node or Zone")
 		return
 	var navigation_map = instance.get_world_3d().navigation_map
+	var waited = 0
+	while NavigationServer3D.map_get_iteration_id(navigation_map) == 0 and waited < 300:
+		await process_frame
+		waited += 1
+	for frame in range(3):
+		await physics_frame
 	var source = NavigationServer3D.map_get_closest_point(navigation_map, entrance_node.global_position)
 	for marker in layout.markers:
 		var marker_node = find_extras(instance, marker.id) as Node3D
@@ -152,7 +207,19 @@ func verify_navigation(instance: Node, layout: Dictionary) -> void:
 			fail("Navigation endpoint error exceeds one cell " + marker.id + " error=" + str(end_error))
 			continue
 		total_paths += 1
-		print("NAV_PATH_OK ", marker.id, " points=", path.size(), " endpoint_error=", end_error)
+		if marker.kind == "entrance":
+			print("NAV_PATH_OK ", marker.id, " points=", path.size(), " endpoint_error=", end_error)
+			continue
+		var result = await walk_path(path, layout.agent.radius, layout.agent.height)
+		await physics_frame
+		var snap = target.distance_to(marker_node.global_position)
+		if result.ok and snap <= layout.agent.stepHeight + 0.1:
+			total_walks += 1
+			print("WALK_OK ", marker.id, " points=", path.size(), " frames=", result.frames, " snap=", snap)
+		else:
+			result["snap"] = snap
+			fail("CharacterBody3D did not reach every waypoint for " + filename + " " + marker.id)
+			print("WALK_FAIL ", filename, " ", marker.id, " ", JSON.stringify(result))
 
 func verify_sample(filename: String) -> void:
 	total_samples += 1
@@ -193,7 +260,7 @@ func verify_sample(filename: String) -> void:
 		fail("Navigation mesh is empty " + filename)
 	verify_extras(instance, layout)
 	if not regions.is_empty() and navigation_vertices > 0:
-		verify_navigation(instance, layout)
+		await verify_navigation(instance, layout, filename)
 	print("GODOT_SAMPLE_OK ", filename, " bodies=", bodies.size(), " collision_triangles=", collision_faces, " regions=", regions.size(), " nav_vertices=", navigation_vertices)
 	instance.queue_free()
 	await process_frame
@@ -210,6 +277,7 @@ func _run() -> void:
 	var summary = {
 		"samples": total_samples,
 		"navigation_paths": total_paths,
+		"walked_paths": total_walks,
 		"ladder_only": total_ladder_only,
 		"failures": failures,
 		"godot": Engine.get_version_info().string,
