@@ -10,6 +10,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "samples": "node scripts/generate-samples.mjs",
+    "test:godot": "node scripts/verify-godot.mjs",
     "test:preview": "node scripts/verify-preview.mjs",
     "typecheck": "tsc --noEmit"
   },

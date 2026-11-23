@@ -3,7 +3,7 @@ import type { GenerationPass } from './types';
 
 const GRID_MARGIN = 3;
 const BASE_FLOOR = 2;
-const HEADROOM_LAYERS = 4;
+const HEADROOM_LAYERS = 5;
 const MIN_ZONE_SIZE = 4;
 const MAX_ZONE_SIZE = 6;
 const ZONE_GAP = 2;
@@ -159,7 +159,7 @@ export const massingPass: GenerationPass = {
     const lower = stackCandidates[rng.fork('stack_lower').int(0, stackCandidates.length)];
     if (lower === undefined) throw new Error('Massing could not find a grounded stack base.');
     const stackId = `zone_${String(baseCount).padStart(2, '0')}`;
-    const stackFloor = lower.floorY + 5 + rng.fork('stack_height').int(0, 2);
+    const stackFloor = lower.floorY + 6 + rng.fork('stack_height').int(0, 2);
     const side = sides[rng.fork('stack_side').int(0, sides.length)] as Extract<
       Direction,
       'north' | 'south' | 'east' | 'west'

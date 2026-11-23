@@ -26,11 +26,23 @@ export const PARAMETER_GROUP_LABELS: Record<ParameterGroup, string> = {
   validate: '可达性修复',
 };
 
+export const STYLE_PRESET_LABELS: Record<string, string> = {
+  courtyard: '江南庭院',
+  'sky-garden': '云上花园',
+  terraces: '山城梯田',
+};
+
 export const UI_LABELS = {
   panel: '预览控制',
   parameters: '地图参数',
+  preset: '中文风格预设',
   seed: '随机种子',
   randomSeed: '随机换一个种子',
   rebuild: '重建预览',
   resetCamera: '重置观察视角',
+  exportGlb: '导出 GLB（含碰撞与导航）',
+  exportLayout: '导出 layout.json',
+  importLayout: '重新导入 layout.json',
+  startWalk: '进入胶囊漫游',
+  walking: 'WASD 移动 · 空格跳跃 · ESC 退出漫游 · 未锁定鼠标时左键拖动视角',
 } as const;

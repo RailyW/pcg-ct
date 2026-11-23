@@ -1,12 +1,23 @@
 import GUI from 'lil-gui';
 import './styles.css';
-import { PARAMETER_DEFINITIONS, createDioramaParams, decodeVoxels } from '../core';
-import type { ParameterGroup } from '../core';
+import {
+  PARAMETER_DEFINITIONS,
+  createDioramaParams,
+  decodeVoxels,
+  deserializeLayout,
+} from '../core';
+import type { DioramaLayout, ParameterGroup } from '../core';
+import { exportDioramaGlb, exportLayoutJson } from '../export';
 import { generateDiorama } from '../generation';
 import type { GenerationResult } from '../generation';
+import { buildDioramaMesh } from '../meshing';
+import type { DioramaMesh } from '../meshing';
+import { validateAccessibility } from '../validation';
 import type { PreviewDebugSummary } from './debug';
+import { STYLE_PRESETS } from './presets';
 import { DioramaPreview, type PreviewResourceStats } from './preview';
-import { PARAMETER_GROUP_LABELS, PARAMETER_LABELS, UI_LABELS } from './ui/labels.zh-CN';
+import { PARAMETER_GROUP_LABELS, PARAMETER_LABELS, STYLE_PRESET_LABELS, UI_LABELS } from './ui/labels.zh-CN';
+import { WalkSession } from './walker';
 
 const viewport = document.querySelector<HTMLDivElement>('#viewport');
 const status = document.querySelector<HTMLDivElement>('#status');
@@ -15,23 +26,66 @@ const statusElement = status;
 
 const preview = new DioramaPreview(viewport);
 const params = createDioramaParams();
-const state = { seed: 'garden-001' };
+const state = { seed: 'garden-001', preset: 'courtyard' };
 let currentResult: GenerationResult | undefined;
+let currentBundle: DioramaMesh | undefined;
+let walkSession: WalkSession | undefined;
+
+function disposeWalk(): void {
+  walkSession?.dispose();
+  walkSession = undefined;
+}
+
+function updateStatus(message?: string): void {
+  if (message !== undefined) {
+    statusElement.textContent = message;
+    return;
+  }
+  if (currentResult === undefined || currentBundle === undefined) return;
+  const { layout, report } = currentResult;
+  const solidVoxels = decodeVoxels(layout.voxels, layout.dims).countNonEmpty();
+  const reachability = report.reachable
+    ? '全部可达'
+    : `${report.deadZones.length} 个死区：${report.deadZones.join('、')}`;
+  const reduction = Math.round((1 - currentBundle.visualTriangles / currentBundle.voxelBoxTriangles) * 100);
+  statusElement.textContent = `种子 ${layout.seed} · ${reachability} · ${layout.zones.length} 区域 · ${currentBundle.visualTriangles.toLocaleString('zh-CN')} 三角形（减面 ${reduction}%） · ${solidVoxels.toLocaleString('zh-CN')} 体素`;
+  statusElement.dataset.reachable = String(report.reachable);
+}
+
+function applyResult(result: GenerationResult): void {
+  const bundle = buildDioramaMesh(result.layout);
+  preview.rebuild(result.layout, result.report, bundle);
+  currentResult = result;
+  currentBundle = bundle;
+  updateStatus();
+}
 
 function rebuild(): void {
+  disposeWalk();
   try {
-    currentResult = generateDiorama(state.seed, params);
-    const { layout, report } = currentResult;
-    preview.rebuild(layout, report);
-    const solidVoxels = decodeVoxels(layout.voxels, layout.dims).countNonEmpty();
-    const reachability = report.reachable
-      ? '全部可达'
-      : `${report.deadZones.length} 个死区：${report.deadZones.join('、')}`;
-    statusElement.textContent = `种子 ${layout.seed} · ${reachability} · ${layout.zones.length} 个区域 · ${layout.connectors.length} 条连接 · ${solidVoxels.toLocaleString('zh-CN')} 个体素`;
-    statusElement.dataset.reachable = String(report.reachable);
+    applyResult(generateDiorama(state.seed, params));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    statusElement.textContent = `无法重建预览：${detail}`;
+    updateStatus(`无法重建预览：${detail}`);
+    statusElement.dataset.reachable = 'false';
+  }
+}
+
+function applyLayout(layout: DioramaLayout): void {
+  disposeWalk();
+  const report = validateAccessibility(layout);
+  Object.assign(params, layout.params);
+  state.seed = layout.seed;
+  gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
+  applyResult({ layout, report, diagnostics: report.diagnostics, trace: [] });
+}
+
+function importLayout(json: string): void {
+  try {
+    applyLayout(deserializeLayout(json));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    updateStatus(`无法导入 layout.json：${detail}`);
     statusElement.dataset.reachable = 'false';
   }
 }
@@ -42,7 +96,43 @@ function randomSeed(): string {
   return `garden-${(values[0] as number).toString(36)}${(values[1] as number).toString(36)}`;
 }
 
+function filename(extension: string): string {
+  const seed = currentResult?.layout.seed ?? 'diorama';
+  return `${seed.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${extension}`;
+}
+
+function download(data: BlobPart, name: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function startWalk(): void {
+  if (currentResult === undefined) return;
+  if (walkSession === undefined) {
+    walkSession = new WalkSession(preview, currentResult.layout, () => {
+      disposeWalk();
+      updateStatus();
+    });
+  }
+  walkSession.start();
+  updateStatus(UI_LABELS.walking);
+}
+
 const gui = new GUI({ title: UI_LABELS.panel });
+const presetOptions = Object.fromEntries(
+  STYLE_PRESETS.map((preset) => [STYLE_PRESET_LABELS[preset.id] ?? preset.id, preset.id]),
+);
+gui.add(state, 'preset', presetOptions).name(UI_LABELS.preset).onChange((id: string) => {
+  const preset = STYLE_PRESETS.find((candidate) => candidate.id === id);
+  if (preset === undefined) return;
+  Object.assign(params, createDioramaParams(preset.params));
+  gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
+  rebuild();
+});
 const seedController = gui.add(state, 'seed').name(UI_LABELS.seed).onFinishChange(rebuild);
 const folders = new Map<ParameterGroup, GUI>();
 for (const definition of PARAMETER_DEFINITIONS) {
@@ -57,6 +147,17 @@ for (const definition of PARAMETER_DEFINITIONS) {
     .onFinishChange(rebuild);
 }
 
+const fileInput = document.createElement('input');
+fileInput.type = 'file';
+fileInput.accept = '.json,application/json';
+fileInput.hidden = true;
+document.body.appendChild(fileInput);
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0];
+  if (file !== undefined) void file.text().then(importLayout);
+  fileInput.value = '';
+});
+
 const actions = {
   randomSeed: () => {
     state.seed = randomSeed();
@@ -65,10 +166,33 @@ const actions = {
   },
   rebuild,
   resetCamera: () => preview.resetCamera(),
+  exportGlb: () => {
+    void (async () => {
+      if (currentResult === undefined || currentBundle === undefined) return;
+      try {
+        updateStatus('正在导出 GLB…');
+        const glb = await exportDioramaGlb(currentResult.layout, currentBundle);
+        download(glb.slice().buffer as ArrayBuffer, filename('glb'), 'model/gltf-binary');
+        updateStatus();
+      } catch (error) {
+        updateStatus(`GLB 导出失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+  },
+  exportLayout: () => {
+    if (currentResult === undefined) return;
+    download(exportLayoutJson(currentResult.layout), filename('layout.json'), 'application/json');
+  },
+  importLayout: () => fileInput.click(),
+  startWalk,
 };
 gui.add(actions, 'randomSeed').name(UI_LABELS.randomSeed);
 gui.add(actions, 'rebuild').name(UI_LABELS.rebuild);
 gui.add(actions, 'resetCamera').name(UI_LABELS.resetCamera);
+gui.add(actions, 'exportGlb').name(UI_LABELS.exportGlb);
+gui.add(actions, 'exportLayout').name(UI_LABELS.exportLayout);
+gui.add(actions, 'importLayout').name(UI_LABELS.importLayout);
+gui.add(actions, 'startWalk').name(UI_LABELS.startWalk);
 
 if (import.meta.env.DEV) {
   window.__DIORAMA_DEBUG__ = {
@@ -80,15 +204,28 @@ if (import.meta.env.DEV) {
     },
     stats: (): PreviewResourceStats => preview.getResourceStats(),
     summary: (): PreviewDebugSummary => {
-      if (currentResult === undefined) throw new Error('No generated layout is available.');
+      if (currentResult === undefined || currentBundle === undefined) throw new Error('No generated layout is available.');
       return {
         seed: currentResult.layout.seed,
         reachable: currentResult.report.reachable,
         deadZones: [...currentResult.report.deadZones],
         zones: currentResult.layout.zones.length,
         connectors: currentResult.layout.connectors.length,
+        visualTriangles: currentBundle.visualTriangles,
+        voxelBoxTriangles: currentBundle.voxelBoxTriangles,
       };
     },
+    startWalk,
+    stopWalk: () => walkSession?.stop(),
+    walkState: () => {
+      if (walkSession === undefined) throw new Error('Walk mode is not active.');
+      return walkSession.state();
+    },
+    layoutJson: () => {
+      if (currentResult === undefined) throw new Error('No layout is available.');
+      return exportLayoutJson(currentResult.layout);
+    },
+    importLayout,
   };
 }
 
@@ -96,6 +233,8 @@ rebuild();
 
 if (import.meta.hot !== undefined) {
   import.meta.hot.dispose(() => {
+    disposeWalk();
+    fileInput.remove();
     gui.destroy();
     preview.dispose();
     delete window.__DIORAMA_DEBUG__;
