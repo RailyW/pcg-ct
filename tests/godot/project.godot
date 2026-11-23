@@ -1,0 +1,9 @@
+[application]
+config/name="Diorama glTF acceptance"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+
+[physics]
+3d/physics_engine="GodotPhysics3D"

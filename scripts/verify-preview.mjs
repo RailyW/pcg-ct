@@ -95,7 +95,10 @@ try {
       else request.resolve(message.result);
       return;
     }
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params.exceptionDetails;
+      errors.push(details.exception?.description ?? details.text);
+    }
     if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
       errors.push(message.params.args.map((argument) => argument.value ?? argument.description).join(' '));
     }
@@ -133,6 +136,7 @@ try {
   const panelText = await evaluate("document.querySelector('.lil-gui')?.textContent ?? ''");
   const requiredLabels = [
     '预览控制',
+    '中文风格预设',
     '随机种子',
     '地图参数',
     '地图宽度（格）',
@@ -147,6 +151,10 @@ try {
     '随机换一个种子',
     '重建预览',
     '重置观察视角',
+    '导出 GLB（含碰撞与导航）',
+    '导出 layout.json',
+    '重新导入 layout.json',
+    '进入胶囊漫游',
   ];
   const missingLabels = requiredLabels.filter((label) => !panelText.includes(label));
   if (missingLabels.length) throw new Error(`Missing Chinese labels: ${missingLabels.join(', ')}`);
@@ -155,6 +163,11 @@ try {
   await evaluate("Array.from(document.querySelectorAll('.lil-gui button')).find((button) => button.textContent.includes('随机换一个种子')).click()");
   const seedAfter = await evaluate("document.querySelector('#status').textContent");
   if (seedBefore === seedAfter) throw new Error('Random seed button did not update the preview.');
+
+  const exportedLayout = await evaluate('window.__DIORAMA_DEBUG__.layoutJson()');
+  await evaluate(`window.__DIORAMA_DEBUG__.importLayout(${JSON.stringify(exportedLayout)})`);
+  const importedLayout = await evaluate('window.__DIORAMA_DEBUG__.layoutJson()');
+  if (importedLayout !== exportedLayout) throw new Error('Browser layout.json round-trip changed the Layout.');
 
   const before = await evaluate('window.__DIORAMA_DEBUG__.stats()');
   await evaluate("(() => { for (let index = 0; index < 25; index += 1) window.__DIORAMA_DEBUG__.rebuild(); })()");
@@ -185,6 +198,28 @@ try {
   if (new Set(summaries.map((summary) => summary.seed)).size !== 4) {
     throw new Error('Expected screenshots from four distinct seeds.');
   }
+  await evaluate("window.__DIORAMA_DEBUG__.setSeed('garden-001')");
+  const walkButton = await evaluate("(() => { const button = Array.from(document.querySelectorAll('.lil-gui button')).find((candidate) => candidate.textContent.includes('进入胶囊漫游')); const rect = button.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()");
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...walkButton, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...walkButton, button: 'left', clickCount: 1 });
+  await delay(500);
+  await poll(async () => {
+    const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
+    return state.active && state.onFloor;
+  }, 'active grounded capsule roaming');
+  await evaluate('new Promise((resolve) => setTimeout(resolve, 500))');
+  const walkState = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
+  if (walkState.respawns !== 0) throw new Error(`Capsule respawned ${walkState.respawns} times.`);
+  const roamingPath = resolve('docs/images/m6-m8-roaming.png');
+  const roamingScreenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  writeFileSync(roamingPath, Buffer.from(roamingScreenshot.data, 'base64'));
+  screenshotPaths.push('docs/images/m6-m8-roaming.png');
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 500, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 700, y: 500, button: 'left', clickCount: 1 });
+  await call('Page.bringToFront');
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await poll(() => evaluate("!document.querySelector('#status').textContent.includes('WASD')"), 'ESC to leave roaming');
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
   console.log(JSON.stringify({
@@ -194,6 +229,8 @@ try {
     before,
     after,
     summaries,
+    walkState,
+    layoutRoundTrip: '浏览器导出再导入字节一致',
     browserErrors: errors,
     screenshots: screenshotPaths,
   }, null, 2));

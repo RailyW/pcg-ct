@@ -1,5 +1,6 @@
 node_modules/
 dist/
 .vite/
+.godot/
 *.log
 .DS_Store

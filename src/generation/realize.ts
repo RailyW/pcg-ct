@@ -208,6 +208,14 @@ function searchPathAttempt(ctx: GenContext, from: Zone, to: Zone, prune: boolean
           z: current.point.z + direction.z,
         };
         if (!canTraverse(ctx, next) || !compatibleWithPath(current.path, next)) continue;
+        // Both edges touching a bend are level. This gives the mesher a three-cell landing
+        // instead of a twisted quad, and keeps every sloped triangle at or below 0.5 m / 1 m.
+        const previous = current.path.at(-2);
+        if (
+          current.direction !== undefined &&
+          current.direction !== direction.name &&
+          (heightOffset !== 0 || previous?.y !== current.point.y)
+        ) continue;
         const nextKey = cellKey(next);
         const turnCost = current.direction !== undefined && current.direction !== direction.name ? 2 : 0;
         const nextCost = current.cost + 10 + turnCost + (heightOffset === 0 ? 0 : 1);

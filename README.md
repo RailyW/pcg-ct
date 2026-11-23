@@ -1,6 +1,6 @@
 # 箱庭白盒工具
 
-面向 three.js 与 Godot 的真三维箱庭白盒工具。当前交付 M0–M5：严格 TypeScript 工程、确定性核心契约、七个生成 Pass、最终体素可达性校验，以及带中文参数面板和死区高亮的 three.js 预览。
+面向 three.js 与 Godot 的真三维箱庭白盒工具。当前交付 M0–M8：确定性生成与最终体素可达性校验、语义化贪心网格、GLB 与 `layout.json` 往返、Godot 碰撞/导航导入，以及与导出共用碰撞数据的胶囊漫游。
 
 | garden-001 | garden-002 |
 | --- | --- |
@@ -19,11 +19,17 @@ npm run dev
 
 打开终端显示的本地地址，默认是 `http://127.0.0.1:5173`。拖动左键旋转、滚轮缩放、右键平移。面板可以修改种子、地图尺寸、区域数量、高度档数、高差、桥梁数量、通道宽度和补救上限；每次修改都会重新生成并校验地图。
 
+「中文风格预设」提供江南庭院、云上花园、山城梯田三组参数。点击「导出 GLB（含碰撞与导航）」或「导出 layout.json」下载当前场景；「重新导入 layout.json」可载入此前导出的 JSON，不重新生成随机布局。导入后仍会重建网格并重新检查可达性。
+
+「进入胶囊漫游」使用 Layout 中默认高 1.8m 的角色胶囊：WASD 移动、空格跳跃、ESC 退出。浏览器允许 Pointer Lock 时移动鼠标观察；嵌入页或无头浏览器拒绝 Pointer Lock 时仍可键盘移动，并按住左键拖动视角。掉出场景会回到入口。
+
 ```bash
 npm run typecheck       # 严格类型检查
-npm test                # 单元、架构、批量种子与性能测试
+npm test                # 单元、架构、批量种子、网格、导出与胶囊测试
 npm run build           # 类型检查 + 生产构建
-npm run test:preview    # 真实浏览器交互、资源稳定性检查与四个 seed 的截图
+npm run samples         # 更新 tests/godot/samples 中的 GLB 与 Layout 样例
+npm run test:godot      # 10 个 seed 的真实 Godot 碰撞、导航、extras 与尺寸验收
+npm run test:preview    # 真实浏览器交互、资源稳定性、漫游与截图验收
 ```
 
 如需查看批量种子统计和测试机器信息：
@@ -32,7 +38,7 @@ npm run test:preview    # 真实浏览器交互、资源稳定性检查与四个
 npm test -- --reporter=verbose
 ```
 
-`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与无头浏览器，检查中文标签和随机种子按钮，在同一布局上连续重建 25 次并比较 GPU 资源计数，最后更新 `docs/images/m3-m5-seed-1.png` 至 `m3-m5-seed-4.png`。
+`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与无头浏览器，检查中文标签、随机种子和 JSON 字节往返，在同一布局上连续重建 25 次并比较 GPU 资源计数，再验证胶囊落地、ESC 退出与浏览器错误，最后更新四个 seed 的预览图和 `docs/images/m6-m8-roaming.png`。
 
 - 浏览器不在默认位置时，通过 `CHROME_PATH` 指定可执行文件。
 - 默认使用端口 5187 和 9223；冲突时可用 `PREVIEW_PORT`、`CDP_PORT` 修改。
@@ -74,12 +80,12 @@ src/
 ├─ core/        # RNG、VoxelGrid、Layout、参数、坐标与 JSON 序列化
 ├─ generation/  # 七个确定性生成 Pass 与流水线快照
 ├─ validation/  # 最终体素行走图、可达性报告与 diagnostics
-├─ meshing/     # 后续：引擎无关网格化
-├─ export/      # 后续：three.js / glb / Godot 导出
-└─ app/         # three.js 预览、中文 UI 与固定序列化示例
+├─ meshing/     # 引擎无关 MeshData、暴露面剔除、贪心合并与可行走表面
+├─ export/      # three.js Object3D、GLB 与规范化 Layout JSON 导出
+└─ app/         # three.js 预览、中文 UI、风格预设与胶囊漫游
    └─ ui/       # 与参数 key 分离的中文标签
-tests/          # Node 环境单元、反例、批量种子与架构测试
-scripts/        # 无额外依赖的真实浏览器验收
+tests/          # Node 单元、反例、批量种子、导航、导出、漫游与 Godot 验收
+scripts/        # 无额外依赖的样例生成、真实浏览器与 Godot 验收
 ```
 
 依赖只能按 `core ← generation / validation / meshing ← export / app` 单向流动，`generation` 也可以依赖 `validation`。`core / generation / validation / meshing` 只允许相对路径导入，禁止 three、其他外部包、DOM、crypto 和非确定性 API，也禁止动态 `import()` 与 `require()`；`tests/architecture.test.ts` 会扫描这些目录，并用故意构造的违规源码验证检查本身会失败。
@@ -114,12 +120,69 @@ scripts/        # 无额外依赖的真实浏览器验收
 
 每段是 `调色板索引*连续格子数`。反序列化是系统边界，会抛出带字段路径的错误；任意对象层级的未知字段都会被拒绝。校验覆盖 JSON 语法、版本、维度、参数、RLE、枚举、元素 ID、语义引用和角色参数。序列化统一对象键顺序和 RLE 形式，因此内容相同的输入会得到逐字节相同的 JSON。
 
+## 网格与导出
+
+`buildDioramaMesh(layout)` 返回引擎无关的 `DioramaMesh`。预览、GLB 导出和漫游共用这一份结果，不会分别推导碰撞或导航几何。网格生成先剔除被实体遮挡的面，再按共面、同高度的相邻矩形贪心合并；坡面和非共面四边形单独剖分，并选择坡度较低的对角线。默认 seed 的自动化回归要求相对逐格盒子至少减面 60%，当前典型结果约 96%。
+
+GLB 保留语义层级：
+
+```text
+Diorama_<seed>
+├─ Base
+├─ Zone_<n>
+│  ├─ Zone_<n>_Floor
+│  └─ Zone_<n>_Cliff
+├─ Bridge_<n> / Ramp_<n> / Stair_<n> / Ladder_<n> / Shaft_<n>
+├─ Markers
+│  └─ Marker_Entrance / Marker_Goal / Marker_Poi_<n>
+├─ Collision-colonly
+└─ NavMesh-navmesh
+```
+
+元素 `extras` 至少包含 `kind` 和 `id`；Connector 另有 `from`、`to`，Zone 子节点另有 `zoneId`，Marker 另有 `gridPosition`。梯子和竖井的 `endpoints`、`gridEndpoints` 分别记录世界坐标与格坐标端点。坡道和台阶的碰撞使用连续斜面，斜率不超过 `0.5m / 1m`；梯子与竖井只导出视觉横档和导轨，不进入碰撞或导航网格。
+
+`exportDioramaGlb(layout, bundle?)` 输出二进制 GLB 的 `Uint8Array`，`exportLayoutJson(layout)` 输出规范化 JSON。网页的 JSON 导入走同一套严格反序列化；导出再导入的内容哈希和规范化字节均保持一致。仓库样例位于 `tests/godot/samples`，可用 `npm run samples` 重新生成。
+
+### three.js 导入
+
+```ts
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const { scene } = await new GLTFLoader().loadAsync('/garden-001.glb');
+const collision = scene.getObjectByName('Collision-colonly');
+const navigation = scene.getObjectByName('NavMesh-navmesh');
+scene.traverse((object) => {
+  console.log(object.name, object.userData); // glTF extras → userData
+});
+
+// 这两个节点是供物理/导航使用的网格，不需要显示时可隐藏。
+if (collision) collision.visible = false;
+if (navigation) navigation.visible = false;
+```
+
+GLTFLoader 只负责场景与数据回读，不会自动创建 three.js 物理或导航系统；本项目的 `CapsuleController` 直接遍历 `Collision-colonly` 对应的共享 `MeshData`。
+
+### Godot 导入
+
+支持下限为 **Godot 4.4**，依据该版本 [导入 3D 场景文档](https://docs.godotengine.org/en/4.4/tutorials/assets_pipeline/importing_3d_scenes/index.html)中的节点名后缀与 `extras` 约定；本仓库验收使用 Godot **4.7.2** 实测。
+
+将 `.glb` 放入 Godot 工程并正常导入：
+
+- `Collision-colonly` 由导入器生成 `StaticBody3D` 和非空 `ConcavePolygonShape3D`，节点本身不作为可见网格保留。
+- `NavMesh-navmesh` 生成 `NavigationRegion3D`，包含非空导航顶点与多边形。
+- glTF `extras` 可通过 `get_meta("extras")` 读取，语义 ID、连接关系、标记点和竖向端点不会丢失。
+- `NavigationServer3D.map_get_path` 可在入口与非竖向目标之间查询路径。导航网格按可行走表面生成，未按角色半径做轮廓收缩；实际游戏仍应配置合适的导航 Agent 半径、边缘余量和目标吸附。
+
+`npm run test:godot` 会在系统临时目录创建独立工程，生成 10 个 seed，执行真实导入并检查碰撞、导航、extras、世界尺寸和逐目标路径，结束后清理临时工程。Windows 默认使用任务环境的 Godot 安装位置；其他安装位置或平台通过 `GODOT_PATH` 指定可执行文件。设置 `GODOT_KEEP_TEMP=1` 可保留临时工程用于排查。
+
 ## 预览资源管理
 
-体素按元素类型使用 `InstancedMesh`，共享固定几何体和材质表；死区使用独立的红色共享材质。重建只替换实例并释放旧实例网格，不会反复创建 geometry 或 material。不同 seed 使用的体素种类数可能不同，因此资源稳定性测试在同一布局上连续重建，避免把正常的桶数量变化误报为泄漏。
+预览按语义节点创建 three.js Mesh，几何体直接来自共享 `MeshData`；死区仍使用独立的红色共享材质。重建会遍历释放旧几何体和材质，不会累积 GPU 资源。不同 seed 使用的材质和节点数量可能不同，因此资源稳定性测试在同一布局上连续重建，避免把正常的场景差异误报为泄漏。
 
 ## 当前边界
 
 - `src/app/example-layout.ts` 的手写场景仅用于核心序列化回归测试；网页预览展示真实生成结果。
-- 本阶段不包含贪心网格化、glb/layout.json 导出、漫游或手动编辑，它们属于后续里程碑。
-- 竖井目前复用梯子的双向攀爬语义；后续导航网格导出仍需为这类竖向连接保留专门端点。
+- 本阶段不包含手动编辑；重新导入的载体是规范化 `layout.json`，不是从 GLB 反推 Layout。
+- glTF 导航网格不能表达攀爬行为。梯子、竖井只保留视觉节点及 `endpoints` / `gridEndpoints`，Godot 路径验收会排除必须依靠它们到达的目标；游戏侧需要另行实现攀爬或传送逻辑。
+- 导航网格是逐可站立格的共享边表面，不是经过角色半径收缩、跨区域 OffMeshLink 或跳跃连接处理的完整游戏导航方案。
+- 漫游使用轻量重力胶囊，支持墙体、坡道、台阶和跳跃；不包含梯子的攀爬控制，也不作为生产级角色控制器。
