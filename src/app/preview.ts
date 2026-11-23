@@ -19,7 +19,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { decodeVoxels, gridToWorld } from '../core';
+import { cellCenterToWorld, decodeVoxels, gridToWorld } from '../core';
 import type { Connector, DioramaLayout, GridPoint } from '../core';
 import { PreviewResources, type SolidVoxelKind } from './preview-resources';
 
@@ -134,10 +134,7 @@ export class DioramaPreview {
       mesh.receiveShadow = true;
       const matrix = new Matrix4();
       cells.forEach((cell, index) => {
-        const position = gridToWorld(
-          { x: cell.x + 0.5, y: cell.y + 0.5, z: cell.z + 0.5 },
-          layout.units,
-        );
+        const position = cellCenterToWorld(cell, layout.units);
         const scale = new Vector3(
           layout.units.cellSize,
           layout.units.layerHeight,
@@ -224,10 +221,11 @@ export class DioramaPreview {
       if (first === undefined) continue;
       const minY = Math.min(...connector.cells.map((cell) => cell.y));
       const maxY = Math.max(...connector.cells.map((cell) => cell.y));
-      const center = gridToWorld(
-        { x: first.x + 0.5, y: (minY + maxY + 1) / 2, z: first.z + 0.5 },
+      const center = cellCenterToWorld(first, layout.units);
+      center.y = gridToWorld(
+        { x: 0, y: (minY + maxY + 1) / 2, z: 0 },
         layout.units,
-      );
+      ).y;
       for (const side of [-1, 1]) {
         const rail = new Mesh(this.resources.boxGeometry, this.resources.voxelMaterial('ladder'));
         rail.name = `${connector.id}_rail`;
@@ -241,10 +239,10 @@ export class DioramaPreview {
 
   private addMarkers(layout: DioramaLayout): void {
     for (const marker of layout.markers) {
-      const position = gridToWorld(marker.position, layout.units);
+      const position = cellCenterToWorld(marker.position, layout.units);
       const mesh = new Mesh(this.resources.markerGeometry, this.resources.markerMaterial(marker.kind));
       mesh.name = marker.id;
-      mesh.position.set(position.x, position.y + 0.55, position.z);
+      mesh.position.set(position.x, position.y + 0.3, position.z);
       mesh.userData = { id: marker.id, kind: marker.kind };
       mesh.castShadow = true;
       this.content.add(mesh);

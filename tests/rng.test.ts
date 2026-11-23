@@ -26,10 +26,16 @@ describe('deterministic RNG', () => {
     expect(sequenceFrom(root.fork('markers'))).not.toEqual(expected);
   });
 
-  it('derives every fork only from the root seed and fork name', () => {
+  it('derives nested forks from the full path, independent of consumption', () => {
     const root = createRng('root-seed');
-    const nested = root.fork('massing').fork('markers');
-    expect(sequenceFrom(nested)).toEqual(sequenceFrom(root.fork('markers')));
+    const massing = root.fork('massing');
+    const expected = sequenceFrom(massing.fork('zone_1'));
+
+    massing.nextUint32();
+    expect(sequenceFrom(massing.fork('zone_1'))).toEqual(expected);
+    expect(sequenceFrom(root.fork('connect').fork('zone_1'))).not.toEqual(expected);
+    expect(sequenceFrom(root.fork('zone_1'))).not.toEqual(expected);
+    expect(sequenceFrom(root.fork('massing/zone_1'))).not.toEqual(expected);
   });
 
   it('produces floats in [0, 1) and integers in the requested range', () => {

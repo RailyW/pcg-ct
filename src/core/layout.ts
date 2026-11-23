@@ -86,6 +86,7 @@ export interface Connector {
 export interface Marker {
   id: string;
   kind: MarkerKind;
+  /** Integer cell above the supporting solid voxel; its y cell must be empty. */
   position: GridPoint;
 }
 

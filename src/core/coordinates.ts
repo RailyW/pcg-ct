@@ -6,7 +6,7 @@ export const DEFAULT_UNITS: Readonly<LayoutUnits> = Object.freeze({
   up: 'Y',
 });
 
-/** Grid coordinates address grid boundaries; add 0.5 for a cell center. */
+/** Grid coordinates address grid boundaries. */
 export function gridToWorld(
   point: GridPoint,
   units: LayoutUnits = DEFAULT_UNITS,
@@ -16,6 +16,13 @@ export function gridToWorld(
     y: point.y * units.layerHeight,
     z: point.z * units.cellSize,
   };
+}
+
+export function cellCenterToWorld(
+  cell: GridPoint,
+  units: LayoutUnits = DEFAULT_UNITS,
+): WorldPoint {
+  return gridToWorld({ x: cell.x + 0.5, y: cell.y + 0.5, z: cell.z + 0.5 }, units);
 }
 
 export function worldToGrid(

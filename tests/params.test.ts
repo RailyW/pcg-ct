@@ -36,4 +36,10 @@ describe('diorama parameters', () => {
     expect(() => validateDioramaParams(null)).toThrow(/must be an object/);
     expect(() => validateDioramaParams([])).toThrow(/must be an object/);
   });
+
+  it('rejects unknown parameter fields', () => {
+    expect(() => validateDioramaParams({ ...DEFAULT_PARAMS, mysterious: 1 })).toThrow(
+      /Unknown parameter mysterious/,
+    );
+  });
 });

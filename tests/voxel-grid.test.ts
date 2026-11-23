@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VoxelGrid, gridToWorld, worldToGrid } from '../src/core';
+import { MAX_VOXEL_CELLS, VoxelGrid, cellCenterToWorld, gridToWorld, worldToGrid } from '../src/core';
 
 describe('VoxelGrid', () => {
   it('uses x-fastest, then y, then z indexing', () => {
@@ -25,12 +25,19 @@ describe('VoxelGrid', () => {
     raw[0] = 1;
     expect(grid.get({ x: 0, y: 0, z: 0 })).toBe('empty');
   });
+
+  it('rejects dimensions above the shared cell-count limit', () => {
+    expect(() => new VoxelGrid({ x: MAX_VOXEL_CELLS + 1, y: 1, z: 1 })).toThrow(
+      new RegExp(`exceeds the maximum ${MAX_VOXEL_CELLS}`),
+    );
+  });
 });
 
 describe('grid and world coordinates', () => {
   it('uses 1 m horizontal cells, 0.5 m layers and Y-up', () => {
     expect(gridToWorld({ x: 2, y: 4, z: 3 })).toEqual({ x: 2, y: 2, z: 3 });
     expect(gridToWorld({ x: 0.5, y: 0.5, z: 0.5 })).toEqual({ x: 0.5, y: 0.25, z: 0.5 });
+    expect(cellCenterToWorld({ x: 2, y: 4, z: 3 })).toEqual({ x: 2.5, y: 2.25, z: 3.5 });
   });
 
   it('round-trips grid and world points through the shared conversion functions', () => {

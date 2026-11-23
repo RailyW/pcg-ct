@@ -1,9 +1,12 @@
 import type {
+  Connector,
   DioramaLayout,
   GridDimensions,
   GridPoint,
+  Marker,
   SerializedVoxels,
   VoxelKind,
+  Zone,
 } from './layout';
 import {
   CONNECTOR_KINDS,
@@ -14,7 +17,7 @@ import {
   ZONE_SUPPORTS,
 } from './layout';
 import { validateDioramaParams } from './params';
-import { VoxelGrid } from './voxel-grid';
+import { VoxelGrid, validateVoxelDimensions } from './voxel-grid';
 
 export class LayoutValidationError extends Error {
   public constructor(message: string) {
@@ -27,11 +30,21 @@ function fail(path: string, detail: string): never {
   throw new LayoutValidationError(`${path}: ${detail}`);
 }
 
-function readRecord(value: unknown, path: string): Record<string, unknown> {
+function readRecord(
+  value: unknown,
+  path: string,
+  allowedFields: readonly string[],
+): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     fail(path, 'expected an object');
   }
-  return value as Record<string, unknown>;
+  const source = value as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    if (!allowedFields.includes(key)) {
+      fail(path, `unknown field ${JSON.stringify(key)}; allowed fields: ${allowedFields.join(', ')}`);
+    }
+  }
+  return source;
 }
 
 function readArray(value: unknown, path: string): unknown[] {
@@ -82,7 +95,7 @@ function readEnum<T extends readonly string[]>(
 }
 
 function readDimensions(value: unknown): GridDimensions {
-  const source = readRecord(value, 'layout.dims');
+  const source = readRecord(value, 'layout.dims', ['x', 'y', 'z']);
   const dims = {
     x: readInteger(source.x, 'layout.dims.x'),
     y: readInteger(source.y, 'layout.dims.y'),
@@ -98,13 +111,12 @@ function readDimensions(value: unknown): GridDimensions {
   return dims;
 }
 
-function readPoint(value: unknown, path: string, integer: boolean): GridPoint {
-  const source = readRecord(value, path);
-  const read = integer ? readInteger : readNumber;
+function readPoint(value: unknown, path: string): GridPoint {
+  const source = readRecord(value, path, ['x', 'y', 'z']);
   return {
-    x: read(source.x, `${path}.x`),
-    y: read(source.y, `${path}.y`),
-    z: read(source.z, `${path}.z`),
+    x: readInteger(source.x, `${path}.x`),
+    y: readInteger(source.y, `${path}.y`),
+    z: readInteger(source.z, `${path}.z`),
   };
 }
 
@@ -161,7 +173,8 @@ export function encodeVoxels(grid: VoxelGrid): SerializedVoxels {
 }
 
 export function decodeVoxels(value: unknown, dims: GridDimensions): VoxelGrid {
-  const source = readRecord(value, 'layout.voxels');
+  const expectedLength = validateVoxelDimensions(dims);
+  const source = readRecord(value, 'layout.voxels', ['encoding', 'kinds', 'data']);
   if (source.encoding !== 'rle') {
     fail('layout.voxels.encoding', `unknown encoding ${JSON.stringify(source.encoding)}; expected rle`);
   }
@@ -176,7 +189,6 @@ export function decodeVoxels(value: unknown, dims: GridDimensions): VoxelGrid {
   }
 
   const data = readString(source.data, 'layout.voxels.data');
-  const expectedLength = dims.x * dims.y * dims.z;
   const cells = new Uint8Array(expectedLength);
   let offset = 0;
 
@@ -209,40 +221,51 @@ export function decodeVoxels(value: unknown, dims: GridDimensions): VoxelGrid {
 }
 
 export function validateLayout(input: unknown): DioramaLayout {
-  const source = readRecord(input, 'layout');
+  const source = readRecord(input, 'layout', [
+    'version',
+    'seed',
+    'params',
+    'units',
+    'dims',
+    'voxels',
+    'zones',
+    'connectors',
+    'markers',
+    'agent',
+    'validation',
+  ]);
   if (source.version !== LAYOUT_VERSION) {
     fail('layout.version', `unsupported version ${JSON.stringify(source.version)}; expected ${LAYOUT_VERSION}`);
   }
-  readString(source.seed, 'layout.seed');
+  const seed = readString(source.seed, 'layout.seed');
   const params = validateDioramaParams(source.params);
   const dims = readDimensions(source.dims);
   if (dims.x !== params.width || dims.z !== params.depth || dims.y !== params.heightLayers) {
     fail('layout.dims', 'dimensions must match width, depth and heightLayers in layout.params');
   }
 
-  const units = readRecord(source.units, 'layout.units');
+  const units = readRecord(source.units, 'layout.units', ['cellSize', 'layerHeight', 'up']);
   if (units.cellSize !== 1 || units.layerHeight !== 0.5 || units.up !== 'Y') {
     fail('layout.units', 'expected cellSize=1, layerHeight=0.5 and up=Y');
   }
-  decodeVoxels(source.voxels, dims);
+  const voxels = encodeVoxels(decodeVoxels(source.voxels, dims));
 
   const elementIds = new Set<string>();
   const zoneIds = new Set<string>();
-  const zones = readArray(source.zones, 'layout.zones');
-  zones.forEach((value, index) => {
+  const zones = readArray(source.zones, 'layout.zones').map((value, index): Zone => {
     const path = `layout.zones[${index}]`;
-    const zone = readRecord(value, path);
+    const zone = readRecord(value, path, ['id', 'tier', 'aabb', 'floorY', 'support']);
     const id = readString(zone.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
     zoneIds.add(id);
     const tier = readInteger(zone.tier, `${path}.tier`);
     if (tier < 0) fail(`${path}.tier`, 'must not be negative');
-    readEnum(zone.support, ZONE_SUPPORTS, `${path}.support`, 'zone support');
+    const support = readEnum(zone.support, ZONE_SUPPORTS, `${path}.support`, 'zone support');
 
-    const aabbValue = readRecord(zone.aabb, `${path}.aabb`);
-    const min = readPoint(aabbValue.min, `${path}.aabb.min`, true);
-    const max = readPoint(aabbValue.max, `${path}.aabb.max`, true);
+    const aabbValue = readRecord(zone.aabb, `${path}.aabb`, ['min', 'max']);
+    const min = readPoint(aabbValue.min, `${path}.aabb.min`);
+    const max = readPoint(aabbValue.max, `${path}.aabb.max`);
     assertPointInside(min, dims, `${path}.aabb.min`);
     assertPointInside(max, dims, `${path}.aabb.max`);
     for (const axis of ['x', 'y', 'z'] as const) {
@@ -254,42 +277,44 @@ export function validateLayout(input: unknown): DioramaLayout {
     if (floorY <= 0 || floorY > dims.y || floorY !== max.y) {
       fail(`${path}.floorY`, 'must be positive, inside the grid and equal to aabb.max.y');
     }
+    return { id, tier, aabb: { min, max }, floorY, support };
   });
 
-  const connectors = readArray(source.connectors, 'layout.connectors');
-  connectors.forEach((value, index) => {
+  const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
-    const connector = readRecord(value, path);
+    const connector = readRecord(value, path, ['id', 'kind', 'from', 'to', 'cells', 'dir']);
     const id = readString(connector.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
-    readEnum(connector.kind, CONNECTOR_KINDS, `${path}.kind`, 'connector kind');
-    readEnum(connector.dir, DIRECTIONS, `${path}.dir`, 'direction');
+    const kind = readEnum(connector.kind, CONNECTOR_KINDS, `${path}.kind`, 'connector kind');
+    const dir = readEnum(connector.dir, DIRECTIONS, `${path}.dir`, 'direction');
     const from = readString(connector.from, `${path}.from`);
     const to = readString(connector.to, `${path}.to`);
     if (!zoneIds.has(from)) fail(`${path}.from`, `unknown zone ${from}`);
     if (!zoneIds.has(to)) fail(`${path}.to`, `unknown zone ${to}`);
-    const cells = readArray(connector.cells, `${path}.cells`);
-    if (cells.length === 0) fail(`${path}.cells`, 'must contain at least one cell');
-    cells.forEach((cell, cellIndex) => {
-      const point = readPoint(cell, `${path}.cells[${cellIndex}]`, true);
+    const cellValues = readArray(connector.cells, `${path}.cells`);
+    if (cellValues.length === 0) fail(`${path}.cells`, 'must contain at least one cell');
+    const cells = cellValues.map((cell, cellIndex) => {
+      const point = readPoint(cell, `${path}.cells[${cellIndex}]`);
       assertCellInside(point, dims, `${path}.cells[${cellIndex}]`);
+      return point;
     });
+    return { id, kind, from, to, cells, dir };
   });
 
-  const markers = readArray(source.markers, 'layout.markers');
-  markers.forEach((value, index) => {
+  const markers = readArray(source.markers, 'layout.markers').map((value, index): Marker => {
     const path = `layout.markers[${index}]`;
-    const marker = readRecord(value, path);
+    const marker = readRecord(value, path, ['id', 'kind', 'position']);
     const id = readString(marker.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
-    readEnum(marker.kind, MARKER_KINDS, `${path}.kind`, 'marker kind');
-    const position = readPoint(marker.position, `${path}.position`, false);
-    assertPointInside(position, dims, `${path}.position`);
+    const kind = readEnum(marker.kind, MARKER_KINDS, `${path}.kind`, 'marker kind');
+    const position = readPoint(marker.position, `${path}.position`);
+    assertCellInside(position, dims, `${path}.position`);
+    return { id, kind, position };
   });
 
-  const agent = readRecord(source.agent, 'layout.agent');
+  const agent = readRecord(source.agent, 'layout.agent', ['height', 'radius', 'stepHeight']);
   const height = readNumber(agent.height, 'layout.agent.height');
   const radius = readNumber(agent.radius, 'layout.agent.radius');
   const stepHeight = readNumber(agent.stepHeight, 'layout.agent.stepHeight');
@@ -297,15 +322,27 @@ export function validateLayout(input: unknown): DioramaLayout {
     fail('layout.agent', 'height, radius and stepHeight must be positive; stepHeight must not exceed height');
   }
 
-  const validation = readRecord(source.validation, 'layout.validation');
-  readBoolean(validation.reachable, 'layout.validation.reachable');
-  const deadZones = readArray(validation.deadZones, 'layout.validation.deadZones');
-  deadZones.forEach((zone, index) => {
+  const validation = readRecord(source.validation, 'layout.validation', ['reachable', 'deadZones']);
+  const reachable = readBoolean(validation.reachable, 'layout.validation.reachable');
+  const deadZones = readArray(validation.deadZones, 'layout.validation.deadZones').map((zone, index) => {
     const id = readString(zone, `layout.validation.deadZones[${index}]`);
     if (!zoneIds.has(id)) fail(`layout.validation.deadZones[${index}]`, `unknown zone ${id}`);
+    return id;
   });
 
-  return input as DioramaLayout;
+  return {
+    version: LAYOUT_VERSION,
+    seed,
+    params,
+    units: { cellSize: 1, layerHeight: 0.5, up: 'Y' },
+    dims,
+    voxels,
+    zones,
+    connectors,
+    markers,
+    agent: { height, radius, stepHeight },
+    validation: { reachable, deadZones },
+  };
 }
 
 export function serializeLayout(layout: DioramaLayout): string {

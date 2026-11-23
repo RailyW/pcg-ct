@@ -14,6 +14,11 @@ export const PARAMETER_DEFINITIONS = [
   { key: 'heightLayers', defaultValue: 24, min: 16, max: 32, step: 1 },
 ] as const satisfies readonly ParameterDefinition[];
 
+export const MAX_VOXEL_CELLS = PARAMETER_DEFINITIONS.reduce(
+  (maximum, definition) => maximum * definition.max,
+  1,
+);
+
 export const DEFAULT_PARAMS: Readonly<DioramaParams> = Object.freeze(
   Object.fromEntries(
     PARAMETER_DEFINITIONS.map((definition) => [definition.key, definition.defaultValue]),
@@ -27,6 +32,12 @@ export function validateDioramaParams(input: unknown): DioramaParams {
 
   const source = input as Record<string, unknown>;
   const result = {} as DioramaParams;
+
+  for (const key of Object.keys(source)) {
+    if (!PARAMETER_DEFINITIONS.some((definition) => definition.key === key)) {
+      throw new Error(`Unknown parameter ${key}; expected ${PARAMETER_DEFINITIONS.map((definition) => definition.key).join(', ')}.`);
+    }
+  }
 
   for (const definition of PARAMETER_DEFINITIONS) {
     const value = source[definition.key];

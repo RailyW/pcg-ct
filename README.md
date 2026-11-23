@@ -43,7 +43,7 @@ tests/          # Node 环境单元测试和架构边界检查
 scripts/        # 无额外依赖的真实浏览器验收
 ```
 
-依赖只能按 `core ← generation / validation / meshing ← export / app` 单向流动，`generation` 也可以依赖 `validation`。`core / generation / validation / meshing` 禁止导入 three、DOM API 和非确定性 API；`tests/architecture.test.ts` 会扫描这些目录，并用故意构造的违规源码验证检查本身会失败。
+依赖只能按 `core ← generation / validation / meshing ← export / app` 单向流动，`generation` 也可以依赖 `validation`。`core / generation / validation / meshing` 只允许相对路径导入，禁止 three、其他外部包、DOM、crypto 和非确定性 API，也禁止动态 `import()` 与 `require()`；`tests/architecture.test.ts` 会扫描这些目录，并用故意构造的违规源码验证检查本身会失败。
 
 ## 核心契约
 
@@ -51,12 +51,13 @@ scripts/        # 无额外依赖的真实浏览器验收
 
 - 水平格 `cellSize = 1m`，垂直层 `layerHeight = 0.5m`。
 - Y 轴向上、右手系，与 three.js、Godot 和 glTF 一致。
-- `gridToWorld` / `worldToGrid` 是唯一坐标换算入口。格坐标指网格边界，格中心需要加 `0.5`。
-- 体素线性索引为 `x + sizeX * (y + sizeY * z)`，即 x、y、z 顺序递增。
+- `gridToWorld` / `worldToGrid` 处理网格边界坐标，`cellCenterToWorld` 统一处理整数格索引到格心的换算，app 不在渲染层自行补 `0.5`。
+- 体素、Connector cells 和 Marker position 都使用整数格索引。Marker 表示站在该格上，y 是脚下实心格上方的第一个空格；所有格索引必须满足 `< dims`。
+- 体素线性索引为 `x + sizeX * (y + sizeY * z)`，即 x、y、z 顺序递增。`VoxelGrid` 和 `decodeVoxels` 共用总格数上限 `MAX_VOXEL_CELLS = 73728`，在分配内存前拒绝超限维度。
 
 ### 确定性随机流
 
-`createRng(seed)` 提供 `next`、`nextUint32`、`int` 和 `fork(name)`。子流只由根 seed 与 fork 名称决定；父流或兄弟流消耗多少随机数都不会改变它。逻辑层不使用 `Math.random`、时间或浏览器随机源。
+`createRng(seed)` 提供 `next`、`nextUint32`、`int` 和 `fork(name)`。子流由根 seed 与完整 fork 路径决定，例如 `root.fork('massing').fork('zone_1')` 和 `root.fork('connect').fork('zone_1')` 是不同的流；同一路径重复 fork 的结果一致，父流或兄弟流消耗多少随机数都不会改变它。逻辑层不使用 `Math.random`、时间或浏览器随机源。
 
 ### 参数
 
@@ -76,11 +77,11 @@ scripts/        # 无额外依赖的真实浏览器验收
 }
 ```
 
-每段是 `调色板索引*连续格子数`。反序列化是系统边界，会抛出带字段路径的错误，覆盖：
+每段是 `调色板索引*连续格子数`。反序列化是系统边界，会抛出带字段路径的错误；任意对象层级的未知字段都会被拒绝。校验会从合法字段构造新对象，序列化统一对象键顺序和 RLE 形式，因此内容相同的输入会得到逐字节相同的 JSON。校验覆盖：
 
-- JSON 语法错误、非对象根节点和版本不符；
-- 非法维度、参数不一致、RLE 语法错误、调色板越界和解码长度不符；
-- 未知体素、Zone support、Connector、方向和 Marker 枚举；
+- JSON 语法错误、非对象根节点、未知字段和版本不符；
+- 非法维度、超上限网格、参数不一致、RLE 语法错误、调色板越界和解码长度不符；
+- 未知体素、Zone support、Connector、方向和 Marker 枚举，以及非整数或越界的位置；
 - 非法单位、重复元素 ID、失效 Zone 引用和角色参数。
 
 `serializeLayout` 与 `deserializeLayout` 支持完整 Layout 往返，`encodeVoxels` / `decodeVoxels` 支持逐格一致往返。

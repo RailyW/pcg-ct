@@ -156,9 +156,9 @@ export function createExampleLayout(
     zones,
     connectors,
     markers: [
-      { id: 'marker_entrance', kind: 'entrance', position: point(4.5, 2, 16.5) },
+      { id: 'marker_entrance', kind: 'entrance', position: point(4, 2, 16) },
       { id: 'marker_poi', kind: 'poi', position: point(20, 8, 8) },
-      { id: 'marker_goal', kind: 'goal', position: point(20, 12, 2.5) },
+      { id: 'marker_goal', kind: 'goal', position: point(20, 12, 2) },
     ],
     agent: { height: 1.8, radius: 0.3, stepHeight: 0.5 },
     validation: { reachable: true, deadZones: [] },

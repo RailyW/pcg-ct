@@ -1,12 +1,18 @@
 import type { GridDimensions, GridPoint, VoxelKind } from './layout';
 import { VOXEL_KINDS } from './layout';
+import { MAX_VOXEL_CELLS } from './params';
 
-function validateDimensions(dims: GridDimensions): void {
+export function validateVoxelDimensions(dims: GridDimensions): number {
   for (const [axis, value] of Object.entries(dims)) {
     if (!Number.isSafeInteger(value) || value <= 0) {
       throw new Error(`Voxel grid dimension ${axis} must be a positive safe integer.`);
     }
   }
+  const size = dims.x * dims.y * dims.z;
+  if (!Number.isSafeInteger(size) || size > MAX_VOXEL_CELLS) {
+    throw new Error(`Voxel grid cell count ${size} exceeds the maximum ${MAX_VOXEL_CELLS}.`);
+  }
+  return size;
 }
 
 export class VoxelGrid {
@@ -15,12 +21,8 @@ export class VoxelGrid {
   private readonly cells: Uint8Array;
 
   public constructor(dims: GridDimensions, cells?: Uint8Array) {
-    validateDimensions(dims);
+    this.size = validateVoxelDimensions(dims);
     this.dims = Object.freeze({ ...dims });
-    this.size = dims.x * dims.y * dims.z;
-    if (!Number.isSafeInteger(this.size)) {
-      throw new Error('Voxel grid cell count exceeds the safe integer range.');
-    }
     if (cells !== undefined && cells.length !== this.size) {
       throw new Error(`Voxel data length ${cells.length} does not match grid size ${this.size}.`);
     }

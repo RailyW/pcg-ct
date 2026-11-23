@@ -27,6 +27,7 @@ class DeterministicRng implements Rng {
   public constructor(
     private readonly rootSeed: string,
     initialState: number,
+    private readonly path: readonly string[] = [],
   ) {
     this.state = initialState >>> 0;
   }
@@ -58,8 +59,9 @@ class DeterministicRng implements Rng {
     if (name.length === 0) {
       throw new Error('RNG fork name must not be empty.');
     }
-    const streamKey = `${this.rootSeed.length}:${this.rootSeed}|${name.length}:${name}`;
-    return new DeterministicRng(this.rootSeed, hashSeed(streamKey));
+    const path = [...this.path, name];
+    const streamKey = JSON.stringify([this.rootSeed, path]);
+    return new DeterministicRng(this.rootSeed, hashSeed(streamKey), path);
   }
 }
 
