@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh } from '../src/meshing';
 import type { MeshData } from '../src/meshing';
+import { buildNavigationQuads } from '../src/meshing/navigation';
 
 interface Point3 {
   x: number;
@@ -84,22 +85,23 @@ describe('collision and navigation surface contract', () => {
       const collision = heightField(bundle.collision);
       const navigation = heightField(bundle.navigation);
       const failures: string[] = [];
-      for (const surface of bundle.walkSurfaces) {
-        const { x, z } = surface.support;
-        const size = layout.units.cellSize;
-        const layer = layout.units.layerHeight;
-        const epsilon = size * 1e-4;
-        const samples = [
-          { x: x * size + epsilon, z: z * size + epsilon, expected: surface.heights[0] * layer, label: 'NW' },
-          { x: x * size + epsilon, z: (z + 1) * size - epsilon, expected: surface.heights[1] * layer, label: 'SW' },
-          { x: (x + 1) * size - epsilon, z: (z + 1) * size - epsilon, expected: surface.heights[2] * layer, label: 'SE' },
-          { x: (x + 1) * size - epsilon, z: z * size + epsilon, expected: surface.heights[3] * layer, label: 'NE' },
-          { x: (x + 0.5) * size, z: (z + 0.5) * size, expected: surface.heights.reduce((sum, height) => sum + height, 0) * layer / 4, label: 'center' },
-        ];
+      for (const quad of buildNavigationQuads(layout, bundle.walkSurfaces)) {
+        const samples = quad.points.map((point, index) => ({
+          x: point.x,
+          z: point.z,
+          expected: point.y,
+          label: ['NW', 'SW', 'SE', 'NE'][index] as string,
+        }));
+        samples.push({
+          x: quad.points.reduce((sum, point) => sum + point.x, 0) / 4,
+          z: quad.points.reduce((sum, point) => sum + point.z, 0) / 4,
+          expected: quad.points.reduce((sum, point) => sum + point.y, 0) / 4,
+          label: 'center',
+        });
         for (const sample of samples) {
           const navigationHeight = closest(heightsAt(navigation, sample.x, sample.z), sample.expected);
           if (navigationHeight === undefined) {
-            failures.push(`missing navigation at ${JSON.stringify(surface.support)} ${sample.label}`);
+            failures.push(`missing navigation at ${JSON.stringify(quad.surface.support)} ${sample.label}`);
             continue;
           }
           const collisionHeights = heightsAt(collision, sample.x, sample.z);
@@ -111,7 +113,7 @@ describe('collision and navigation surface contract', () => {
           const clearance = ceiling - navigationHeight;
           if (difference > 0.050001 || clearance < layout.agent.height - 1e-4) {
             if (failures.length < 5) failures.push(
-              `${JSON.stringify(surface.support)} ${sample.label}: nav=${navigationHeight.toFixed(4)} collision=${collisionHeight?.toFixed(4) ?? 'missing'} difference=${difference.toFixed(4)} clearance=${clearance.toFixed(4)}`,
+              `${JSON.stringify(quad.surface.support)} ${sample.label}: nav=${navigationHeight.toFixed(4)} collision=${collisionHeight?.toFixed(4) ?? 'missing'} difference=${difference.toFixed(4)} clearance=${clearance.toFixed(4)}`,
             );
           }
         }

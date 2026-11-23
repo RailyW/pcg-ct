@@ -10,6 +10,7 @@ import type {
   Zone,
 } from '../core';
 import { MeshBuilder } from './mesh-builder';
+import { buildNavigationMesh } from './navigation';
 import type {
   DioramaMesh,
   MeshData,
@@ -345,8 +346,8 @@ function buildCollisionMesh(
   surfaces: ReadonlyMap<string, WalkSurface>,
 ): MeshData {
   const builder = new MeshBuilder();
-  // Navigation and collision use exactly the same triangulated walk quads. Visual meshes
-  // remain independently grouped and greedily merged for material replacement.
+  // Collision and navigation share WalkSurface as their source of truth. Navigation
+  // may inset these quads for agent clearance; visual meshes remain independently grouped.
   for (const surface of walkSurfaces) {
     builder.addQuad(topQuad(layout.units, surface.support, surface.heights), [0, 1, 0], true);
   }
@@ -576,11 +577,7 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
   });
 
   const collision = buildCollisionMesh(layout, grid, walkSurfaces, surfaces);
-  const navigationBuilder = new MeshBuilder(true);
-  for (const surface of walkSurfaces) {
-    navigationBuilder.addQuad(topQuad(layout.units, surface.support, surface.heights), [0, 1, 0], true);
-  }
-  const navigation = navigationBuilder.build();
+  const navigation = buildNavigationMesh(layout, walkSurfaces);
   root.children.push({
     name: 'Collision-colonly',
     kind: 'collision',

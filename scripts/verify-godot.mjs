@@ -32,6 +32,8 @@ async function run(command, args) {
 
 try {
   await run(process.execPath, [resolve('scripts/generate-samples.mjs'), samples, '10', 'godot']);
+  // Keep the narrow-stair regression alongside the general acceptance seeds.
+  await run(process.execPath, [resolve('scripts/generate-samples.mjs'), samples, '6', 'arch-r3']);
   await run(godot, ['--headless', '--path', temporary, '--editor', '--import', '--quit']);
   await run(godot, ['--headless', '--path', temporary, '--script', 'res://verify.gd']);
 } finally {
