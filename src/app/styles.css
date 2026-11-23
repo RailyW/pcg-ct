@@ -102,6 +102,10 @@ h1 {
   pointer-events: none;
 }
 
+#status[data-reachable="false"] {
+  background: rgb(139 31 45 / 90%);
+}
+
 .lil-gui.root,
 .lil-gui.root .lil-gui {
   --background-color: rgb(247 250 252 / 92%);

@@ -31,6 +31,12 @@ export class PreviewResources {
   public readonly markerGeometry = new OctahedronGeometry(0.38, 0);
   private readonly voxelMaterials = new Map<SolidVoxelKind, MeshStandardMaterial>();
   private readonly markerMaterials = new Map<MarkerKind, MeshStandardMaterial>();
+  private readonly unreachableMaterial = new MeshStandardMaterial({
+    color: 0xe43f4f,
+    emissive: 0x8b1220,
+    emissiveIntensity: 0.35,
+    roughness: 0.68,
+  });
 
   public constructor() {
     for (const [kind, color] of Object.entries(VOXEL_COLORS) as [SolidVoxelKind, number][]) {
@@ -64,13 +70,18 @@ export class PreviewResources {
     return material;
   }
 
+  public deadZoneMaterial(): MeshStandardMaterial {
+    return this.unreachableMaterial;
+  }
+
   public get materialCount(): number {
-    return this.voxelMaterials.size + this.markerMaterials.size;
+    return this.voxelMaterials.size + this.markerMaterials.size + 1;
   }
 
   public dispose(): void {
     this.boxGeometry.dispose();
     this.markerGeometry.dispose();
+    this.unreachableMaterial.dispose();
     const materials: Material[] = [...this.voxelMaterials.values(), ...this.markerMaterials.values()];
     for (const material of materials) material.dispose();
   }
