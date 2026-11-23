@@ -213,25 +213,70 @@ describe('seed acceptance and performance', () => {
     console.log(`VARIANT_SEED_STATS ${JSON.stringify({ name, seeds: 50, reachable: 50, bridgeTotal })}`);
   }, 30000);
 
+  it.each<{
+    name: string;
+    overrides: Partial<DioramaParams>;
+  }>([
+    {
+      name: 'compact-high-steps',
+      overrides: {
+        width: 30,
+        depth: 39,
+        heightLayers: 19,
+        edgeRoughness: 1,
+        zoneCount: 8,
+        tierCount: 4,
+        heightStepLayers: 3,
+        cliffInset: 1,
+        bridgeCount: 2,
+        connectorWidth: 1,
+        poiCount: 2,
+        maxRepairConnections: 2,
+      },
+    },
+    {
+      name: 'low-grid-many-tiers',
+      overrides: { heightLayers: 16, heightStepLayers: 3, tierCount: 6 },
+    },
+  ])('keeps 300 seeds reachable without throwing for $name', ({ overrides }) => {
+    const failures: string[] = [];
+    for (let index = 0; index < 300; index += 1) {
+      const seed = `f-${index}`;
+      try {
+        const result = generateDiorama(seed, overrides);
+        if (!result.report.reachable) {
+          failures.push(`${seed}: unreachable ${JSON.stringify(result.diagnostics)}`);
+          continue;
+        }
+        expectConnectorGeometry(result);
+      } catch (error) {
+        failures.push(`${seed}: ${String(error)}`);
+      }
+    }
+    expect({ count: failures.length, examples: failures.slice(0, 10) }).toEqual({ count: 0, examples: [] });
+  }, 120000);
+
   it('keeps 300 deterministic full-range parameter combinations reachable', () => {
-    const rng = createRng('full-range-parameter-sweep');
+    const parameterRng = createRng('full-range-parameter-sweep');
+    const seedRng = createRng('full-range-seed-sweep');
     let maxMs = 0;
     for (let index = 0; index < 300; index += 1) {
       const overrides = Object.fromEntries(
         PARAMETER_DEFINITIONS.map((definition) => {
           const steps = (definition.max - definition.min) / definition.step;
-          return [definition.key, definition.min + rng.int(0, steps + 1) * definition.step];
+          return [definition.key, definition.min + parameterRng.int(0, steps + 1) * definition.step];
         }),
       ) as Partial<DioramaParams>;
+      const seed = `full-range-${seedRng.nextUint32().toString(16).padStart(8, '0')}-${index}`;
       const start = performance.now();
       let result: GenerationResult;
       try {
-        result = generateDiorama(`full-range-${index}`, overrides);
+        result = generateDiorama(seed, overrides);
       } catch (error) {
-        throw new Error(`full-range-${index}: ${JSON.stringify(overrides)} ${String(error)}`);
+        throw new Error(`${seed}: ${JSON.stringify(overrides)} ${String(error)}`);
       }
       maxMs = Math.max(maxMs, performance.now() - start);
-      expect(result.report.reachable, `full-range-${index}: ${JSON.stringify(overrides)} ${JSON.stringify(result.diagnostics)}`).toBe(true);
+      expect(result.report.reachable, `${seed}: ${JSON.stringify(overrides)} ${JSON.stringify(result.diagnostics)}`).toBe(true);
       expectConnectorGeometry(result);
     }
     console.log(`FULL_RANGE_STATS ${JSON.stringify({ combinations: 300, reachable: 300, maxMs: Number(maxMs.toFixed(2)) })}`);

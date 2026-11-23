@@ -408,26 +408,73 @@ function tryRealizeConnector(ctx: GenContext, connector: Connector, exhaustive =
   return realizeHorizontal(ctx, connector, exhaustive);
 }
 
-export function realizeConnector(ctx: GenContext, connector: Connector): void {
-  if (!tryRealizeConnector(ctx, connector)) {
-    throw new Error(`No headroom-safe, one-layer-step route from ${connector.from} to ${connector.to}.`);
-  }
+export function realizeConnector(ctx: GenContext, connector: Connector): boolean {
+  return tryRealizeConnector(ctx, connector);
 }
 
 export const realizePass: GenerationPass = {
   id: 'realize',
   run(ctx): void {
     const mandatoryCount = ctx.zones.length - 1;
+    const mandatory = ctx.connectors.slice(0, mandatoryCount);
     const optional = ctx.connectors.slice(mandatoryCount);
-    for (let index = 0; index < mandatoryCount; index += 1) {
-      realizeConnector(ctx, ctx.connectors[index] as Connector);
+    const candidates = buildConnectionCandidates(ctx);
+    const existingPairs = new Set<string>();
+    const parents = new Map(ctx.zones.map((zone) => [zone.id, zone.id]));
+    const find = (zoneId: string): string => {
+      const parent = parents.get(zoneId) as string;
+      if (parent === zoneId) return zoneId;
+      const root = find(parent);
+      parents.set(zoneId, root);
+      return root;
+    };
+    const union = (left: string, right: string): void => {
+      parents.set(find(right), find(left));
+    };
+    ctx.connectors = [];
+
+    for (const original of mandatory) {
+      const fromRoot = find(original.from);
+      const toRoot = find(original.to);
+      const originalPair = connectionPairKey(original.from, original.to);
+      let connector = tryRealizeConnector(ctx, original, false) ? original : undefined;
+      // Replace a blocked MST edge only with an edge joining the same two components.
+      // This preserves every later MST merge while keeping the generated graph connected.
+      for (const exhaustive of [false, true]) {
+        if (connector === undefined && exhaustive && tryRealizeConnector(ctx, original)) connector = original;
+        for (const candidate of candidates) {
+          if (connector !== undefined) break;
+          const pair = connectionPairKey(candidate.from, candidate.to);
+          if (pair === originalPair || existingPairs.has(pair)) continue;
+          const candidateFromRoot = find(candidate.from);
+          const candidateToRoot = find(candidate.to);
+          const joinsComponents =
+            (candidateFromRoot === fromRoot && candidateToRoot === toRoot) ||
+            (candidateFromRoot === toRoot && candidateToRoot === fromRoot);
+          if (!joinsComponents) continue;
+          const replacement = createConnector(ctx, candidate, ctx.connectors.length);
+          if (tryRealizeConnector(ctx, replacement, exhaustive)) connector = replacement;
+        }
+        if (connector !== undefined) break;
+      }
+      if (connector === undefined) {
+        ctx.diagnostics.push({
+          code: 'realize-connection',
+          severity: 'error',
+          message: `连接 ${original.from} -> ${original.to} 及替代边均无安全路线，已跳过并交由最终校验处理。`,
+          zoneId: original.to,
+        });
+        continue;
+      }
+      ctx.connectors.push(connector);
+      existingPairs.add(connectionPairKey(connector.from, connector.to));
+      union(connector.from, connector.to);
     }
-    ctx.connectors.length = mandatoryCount;
-    const existingPairs = new Set(ctx.connectors.map((connector) => connectionPairKey(connector.from, connector.to)));
-    const candidates = buildConnectionCandidates(ctx).filter((candidate) =>
+
+    const sameLevelCandidates = candidates.filter((candidate) =>
       zoneById(ctx, candidate.from).floorY === zoneById(ctx, candidate.to).floorY,
     );
-    const requiredBridges = Math.min(ctx.params.bridgeCount, candidates.length);
+    const requiredBridges = Math.min(ctx.params.bridgeCount, sameLevelCandidates.length);
     let bridgeCount = ctx.connectors.filter((connector) => connector.kind === 'bridge').length;
     for (const original of optional) {
       if (bridgeCount >= requiredBridges) break;
@@ -436,7 +483,7 @@ export const realizePass: GenerationPass = {
       let connector = original;
       let realized = tryRealizeConnector(ctx, connector, false);
       if (!realized) {
-        for (const candidate of candidates) {
+        for (const candidate of sameLevelCandidates) {
           const pair = connectionPairKey(candidate.from, candidate.to);
           if (pair === originalPair || existingPairs.has(pair)) continue;
           const replacement = createConnector(ctx, candidate, ctx.connectors.length);
@@ -446,7 +493,15 @@ export const realizePass: GenerationPass = {
           break;
         }
       }
-      if (!realized) throw new Error(`No headroom-safe optional bridge route from ${original.from} to ${original.to}.`);
+      if (!realized) {
+        ctx.diagnostics.push({
+          code: 'optional-connection',
+          severity: 'warning',
+          message: `可选连接 ${original.from} -> ${original.to} 及替代边均无安全路线，已跳过。`,
+          zoneId: original.to,
+        });
+        continue;
+      }
       ctx.connectors.push(connector);
       existingPairs.add(connectionPairKey(connector.from, connector.to));
       if (connector.kind === 'bridge') bridgeCount += 1;

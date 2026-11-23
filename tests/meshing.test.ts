@@ -15,7 +15,9 @@ function visualMeshes(node: MeshNode): MeshData[] {
 function expectHealthyMesh(mesh: MeshData): void {
   expect(mesh.positions.length).toBe(mesh.normals.length);
   expect(mesh.indices.length % 3).toBe(0);
-  for (const value of [...mesh.positions, ...mesh.normals]) expect(Number.isFinite(value)).toBe(true);
+  for (const values of [mesh.positions, mesh.normals]) {
+    expect(values.every((value) => Number.isFinite(value))).toBe(true);
+  }
   for (let index = 0; index < mesh.indices.length; index += 3) {
     const offsets = [mesh.indices[index], mesh.indices[index + 1], mesh.indices[index + 2]] as const;
     if (offsets.some((offset) => offset === undefined)) throw new Error('Incomplete triangle index.');
