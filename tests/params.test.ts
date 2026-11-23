@@ -8,7 +8,20 @@ import {
 
 describe('diorama parameters', () => {
   it('builds defaults from the single parameter definition table', () => {
-    expect(DEFAULT_PARAMS).toEqual({ width: 32, depth: 32, heightLayers: 24 });
+    expect(DEFAULT_PARAMS).toEqual({
+      width: 32,
+      depth: 32,
+      heightLayers: 24,
+      edgeRoughness: 1,
+      zoneCount: 8,
+      tierCount: 4,
+      heightStepLayers: 2,
+      cliffInset: 0,
+      bridgeCount: 2,
+      connectorWidth: 2,
+      poiCount: 2,
+      maxRepairConnections: 4,
+    });
     for (const definition of PARAMETER_DEFINITIONS) {
       expect(DEFAULT_PARAMS[definition.key]).toBe(definition.defaultValue);
     }
@@ -16,7 +29,7 @@ describe('diorama parameters', () => {
 
   it('accepts valid overrides without mutating the defaults', () => {
     const params = createDioramaParams({ width: 40, heightLayers: 20 });
-    expect(params).toEqual({ width: 40, depth: 32, heightLayers: 20 });
+    expect(params).toMatchObject({ width: 40, depth: 32, heightLayers: 20, zoneCount: 8 });
     expect(DEFAULT_PARAMS.width).toBe(32);
   });
 

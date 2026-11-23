@@ -21,6 +21,7 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { cellCenterToWorld, decodeVoxels, gridToWorld } from '../core';
 import type { Connector, DioramaLayout, GridPoint } from '../core';
+import type { ValidationReport } from '../validation';
 import { PreviewResources, type SolidVoxelKind } from './preview-resources';
 
 export interface PreviewResourceStats {
@@ -33,6 +34,37 @@ export interface PreviewResourceStats {
 
 function cellKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
+}
+
+function rampRise(connector: Connector, cell: GridPoint): number {
+  const direction = connector.dir === 'east'
+    ? { x: 1, z: 0 }
+    : connector.dir === 'west'
+      ? { x: -1, z: 0 }
+      : connector.dir === 'south'
+        ? { x: 0, z: 1 }
+        : { x: 0, z: -1 };
+  const next = connector.cells.find(
+    (candidate) => candidate.x === cell.x + direction.x && candidate.z === cell.z + direction.z,
+  );
+  if (next !== undefined) return next.y - cell.y;
+  const previous = connector.cells.find(
+    (candidate) => candidate.x === cell.x - direction.x && candidate.z === cell.z - direction.z,
+  );
+  return previous === undefined ? 0 : cell.y - previous.y;
+}
+
+function insideZoneBody(cell: GridPoint, layout: DioramaLayout, zoneId: string): boolean {
+  const zone = layout.zones.find((candidate) => candidate.id === zoneId);
+  if (zone === undefined) return false;
+  return (
+    cell.x >= zone.aabb.min.x &&
+    cell.x < zone.aabb.max.x &&
+    cell.y >= zone.aabb.min.y &&
+    cell.y < zone.aabb.max.y &&
+    cell.z >= zone.aabb.min.z &&
+    cell.z < zone.aabb.max.z
+  );
 }
 
 export class DioramaPreview {
@@ -96,12 +128,14 @@ export class DioramaPreview {
     this.animate();
   }
 
-  public rebuild(layout: DioramaLayout): void {
+  public rebuild(layout: DioramaLayout, report?: ValidationReport): void {
     this.clearContent();
     this.currentLayout = layout;
     this.content = new Group();
     this.content.name = `Diorama_${layout.seed}`;
     this.scene.add(this.content);
+    const deadZones = report?.deadZones ?? layout.validation.deadZones;
+    const deadCells: GridPoint[] = [];
 
     const connectorCells = new Map<string, Connector>();
     for (const connector of layout.connectors) {
@@ -116,6 +150,10 @@ export class DioramaPreview {
           const cell = { x, y, z };
           const kind = grid.get(cell);
           if (kind === 'empty') continue;
+          if (deadZones.some((zoneId) => insideZoneBody(cell, layout, zoneId))) {
+            deadCells.push(cell);
+            continue;
+          }
           const cells = buckets.get(kind) ?? [];
           cells.push(cell);
           buckets.set(kind, cells);
@@ -144,8 +182,9 @@ export class DioramaPreview {
         const connector = connectorCells.get(cellKey(cell));
 
         if (kind === 'ramp' && connector !== undefined) {
-          const angle = Math.atan2(layout.units.layerHeight, layout.units.cellSize);
-          const slopeLength = Math.hypot(layout.units.cellSize, layout.units.layerHeight);
+          const rise = rampRise(connector, cell);
+          const angle = Math.atan2(rise * layout.units.layerHeight, layout.units.cellSize);
+          const slopeLength = Math.hypot(layout.units.cellSize, rise * layout.units.layerHeight);
           if (connector.dir === 'east' || connector.dir === 'west') {
             rotation.setFromEuler(new Euler(0, 0, connector.dir === 'east' ? angle : -angle));
             scale.set(slopeLength, layout.units.layerHeight * 0.35, layout.units.cellSize);
@@ -153,7 +192,7 @@ export class DioramaPreview {
             rotation.setFromEuler(new Euler(connector.dir === 'north' ? angle : -angle, 0, 0));
             scale.set(layout.units.cellSize, layout.units.layerHeight * 0.35, slopeLength);
           }
-        } else if (kind === 'ladder') {
+        } else if (kind === 'ladder' || kind === 'shaft') {
           scale.set(layout.units.cellSize * 0.68, 0.09, layout.units.cellSize * 0.16);
         }
 
@@ -165,6 +204,7 @@ export class DioramaPreview {
       this.content.add(mesh);
     }
 
+    this.addDeadCells(layout, deadCells);
     this.addLadderRails(layout);
     this.addMarkers(layout);
     this.rebuilds += 1;
@@ -214,9 +254,32 @@ export class DioramaPreview {
     this.renderer.domElement.remove();
   }
 
+  private addDeadCells(layout: DioramaLayout, cells: GridPoint[]): void {
+    if (cells.length === 0) return;
+    const mesh = new InstancedMesh(
+      this.resources.boxGeometry,
+      this.resources.deadZoneMaterial(),
+      cells.length,
+    );
+    mesh.name = 'Voxels_unreachable';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const matrix = new Matrix4();
+    const rotation = new Quaternion();
+    const scale = new Vector3(layout.units.cellSize, layout.units.layerHeight, layout.units.cellSize);
+    cells.forEach((cell, index) => {
+      const position = cellCenterToWorld(cell, layout.units);
+      matrix.compose(new Vector3(position.x, position.y, position.z), rotation, scale);
+      mesh.setMatrixAt(index, matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    this.content.add(mesh);
+  }
+
   private addLadderRails(layout: DioramaLayout): void {
     for (const connector of layout.connectors) {
-      if (connector.kind !== 'ladder') continue;
+      if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
       const first = connector.cells[0];
       if (first === undefined) continue;
       const minY = Math.min(...connector.cells.map((cell) => cell.y));
@@ -227,7 +290,7 @@ export class DioramaPreview {
         layout.units,
       ).y;
       for (const side of [-1, 1]) {
-        const rail = new Mesh(this.resources.boxGeometry, this.resources.voxelMaterial('ladder'));
+        const rail = new Mesh(this.resources.boxGeometry, this.resources.voxelMaterial(connector.kind));
         rail.name = `${connector.id}_rail`;
         rail.position.set(center.x + side * layout.units.cellSize * 0.28, center.y, center.z);
         rail.scale.set(0.08, (maxY - minY + 1) * layout.units.layerHeight, 0.08);

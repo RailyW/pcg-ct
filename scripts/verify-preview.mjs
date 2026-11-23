@@ -138,6 +138,12 @@ try {
     '地图宽度（格）',
     '地图深度（格）',
     '高度层数',
+    '区域数量（含叠层）',
+    '最大高度档数',
+    '每档高差（层）',
+    '最少桥梁数量',
+    '通道最大宽度（格）',
+    '最大补救连接数',
     '随机换一个种子',
     '重建预览',
     '重置观察视角',
@@ -145,12 +151,12 @@ try {
   const missingLabels = requiredLabels.filter((label) => !panelText.includes(label));
   if (missingLabels.length) throw new Error(`Missing Chinese labels: ${missingLabels.join(', ')}`);
 
-  const before = await evaluate('window.__DIORAMA_DEBUG__.stats()');
   const seedBefore = await evaluate("document.querySelector('#status').textContent");
   await evaluate("Array.from(document.querySelectorAll('.lil-gui button')).find((button) => button.textContent.includes('随机换一个种子')).click()");
   const seedAfter = await evaluate("document.querySelector('#status').textContent");
   if (seedBefore === seedAfter) throw new Error('Random seed button did not update the preview.');
 
+  const before = await evaluate('window.__DIORAMA_DEBUG__.stats()');
   await evaluate("(() => { for (let index = 0; index < 25; index += 1) window.__DIORAMA_DEBUG__.rebuild(); })()");
   await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const after = await evaluate('window.__DIORAMA_DEBUG__.stats()');
@@ -159,21 +165,37 @@ try {
       throw new Error(`GPU resource ${key} grew: ${before[key]} -> ${after[key]}`);
     }
   }
-  if (after.rebuilds - before.rebuilds < 26) throw new Error('Expected at least 26 rebuilds.');
+  if (after.rebuilds - before.rebuilds < 25) throw new Error('Expected at least 25 rebuilds.');
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
-  const screenshotPath = resolve('docs/images/m0-m2-preview.png');
-  mkdirSync(dirname(screenshotPath), { recursive: true });
-  const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
+  const screenshotPaths = [];
+  const summaries = [];
+  for (const [index, seed] of ['garden-001', 'garden-002', 'garden-003', 'garden-004'].entries()) {
+    await evaluate(`window.__DIORAMA_DEBUG__.setSeed(${JSON.stringify(seed)})`);
+    await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const summary = await evaluate('window.__DIORAMA_DEBUG__.summary()');
+    if (!summary.reachable) throw new Error(`${seed} has dead zones: ${summary.deadZones.join(', ')}`);
+    summaries.push(summary);
+    const screenshotPath = resolve(`docs/images/m3-m5-seed-${index + 1}.png`);
+    mkdirSync(dirname(screenshotPath), { recursive: true });
+    const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
+    screenshotPaths.push(`docs/images/m3-m5-seed-${index + 1}.png`);
+  }
+  if (new Set(summaries.map((summary) => summary.seed)).size !== 4) {
+    throw new Error('Expected screenshots from four distinct seeds.');
+  }
+  if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
+
   console.log(JSON.stringify({
     panel: '全部中文标签存在',
     randomSeed: '按钮已更新种子',
     rebuilds: after.rebuilds - before.rebuilds,
     before,
     after,
+    summaries,
     browserErrors: errors,
-    screenshot: 'docs/images/m0-m2-preview.png',
+    screenshots: screenshotPaths,
   }, null, 2));
 } finally {
   if (socket) socket.close();

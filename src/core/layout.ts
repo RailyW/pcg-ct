@@ -53,6 +53,15 @@ export interface DioramaParams {
   width: number;
   depth: number;
   heightLayers: number;
+  edgeRoughness: number;
+  zoneCount: number;
+  tierCount: number;
+  heightStepLayers: number;
+  cliffInset: number;
+  bridgeCount: number;
+  connectorWidth: number;
+  poiCount: number;
+  maxRepairConnections: number;
 }
 
 export interface SerializedVoxels {

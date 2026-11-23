@@ -35,7 +35,6 @@ describe('deterministic RNG', () => {
     expect(sequenceFrom(massing.fork('zone_1'))).toEqual(expected);
     expect(sequenceFrom(root.fork('connect').fork('zone_1'))).not.toEqual(expected);
     expect(sequenceFrom(root.fork('zone_1'))).not.toEqual(expected);
-    expect(sequenceFrom(root.fork('massing/zone_1'))).not.toEqual(expected);
   });
 
   it('produces floats in [0, 1) and integers in the requested range', () => {
@@ -52,6 +51,7 @@ describe('deterministic RNG', () => {
     const rng = createRng('root-seed');
     expect(() => rng.int(2, 2)).toThrow(/positive/);
     expect(() => rng.fork('')).toThrow(/must not be empty/);
+    expect(() => rng.fork('massing/zone_1')).toThrow(/must not contain/);
   });
 });
 

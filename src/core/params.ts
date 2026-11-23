@@ -1,7 +1,18 @@
 import type { DioramaParams } from './layout';
 
+export type ParameterGroup =
+  | 'map'
+  | 'footprint'
+  | 'massing'
+  | 'solidify'
+  | 'connect'
+  | 'realize'
+  | 'markers'
+  | 'validate';
+
 interface ParameterDefinition {
   key: keyof DioramaParams;
+  group: ParameterGroup;
   defaultValue: number;
   min: number;
   max: number;
@@ -9,15 +20,23 @@ interface ParameterDefinition {
 }
 
 export const PARAMETER_DEFINITIONS = [
-  { key: 'width', defaultValue: 32, min: 24, max: 48, step: 1 },
-  { key: 'depth', defaultValue: 32, min: 24, max: 48, step: 1 },
-  { key: 'heightLayers', defaultValue: 24, min: 16, max: 32, step: 1 },
+  { key: 'width', group: 'map', defaultValue: 32, min: 24, max: 48, step: 1 },
+  { key: 'depth', group: 'map', defaultValue: 32, min: 24, max: 48, step: 1 },
+  { key: 'heightLayers', group: 'map', defaultValue: 24, min: 16, max: 32, step: 1 },
+  { key: 'edgeRoughness', group: 'footprint', defaultValue: 1, min: 0, max: 2, step: 1 },
+  { key: 'zoneCount', group: 'massing', defaultValue: 8, min: 6, max: 9, step: 1 },
+  { key: 'tierCount', group: 'massing', defaultValue: 4, min: 3, max: 6, step: 1 },
+  { key: 'heightStepLayers', group: 'massing', defaultValue: 2, min: 1, max: 3, step: 1 },
+  { key: 'cliffInset', group: 'solidify', defaultValue: 0, min: 0, max: 1, step: 1 },
+  { key: 'bridgeCount', group: 'connect', defaultValue: 2, min: 1, max: 2, step: 1 },
+  { key: 'connectorWidth', group: 'realize', defaultValue: 2, min: 1, max: 2, step: 1 },
+  { key: 'poiCount', group: 'markers', defaultValue: 2, min: 1, max: 3, step: 1 },
+  { key: 'maxRepairConnections', group: 'validate', defaultValue: 4, min: 0, max: 8, step: 1 },
 ] as const satisfies readonly ParameterDefinition[];
 
-export const MAX_VOXEL_CELLS = PARAMETER_DEFINITIONS.reduce(
-  (maximum, definition) => maximum * definition.max,
-  1,
-);
+export const MAX_VOXEL_CELLS = PARAMETER_DEFINITIONS.filter(
+  (definition) => definition.group === 'map',
+).reduce((maximum, definition) => maximum * definition.max, 1);
 
 export const DEFAULT_PARAMS: Readonly<DioramaParams> = Object.freeze(
   Object.fromEntries(

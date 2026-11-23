@@ -59,6 +59,9 @@ class DeterministicRng implements Rng {
     if (name.length === 0) {
       throw new Error('RNG fork name must not be empty.');
     }
+    if (name.includes('/')) {
+      throw new Error('RNG fork name must not contain the path separator "/".');
+    }
     const path = [...this.path, name];
     const streamKey = JSON.stringify([this.rootSeed, path]);
     return new DeterministicRng(this.rootSeed, hashSeed(streamKey), path);
