@@ -2,7 +2,17 @@ import { createHash } from 'node:crypto';
 import { cpus } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { deserializeLayout, serializeLayout, type DioramaParams } from '../src/core';
+import {
+  PARAMETER_DEFINITIONS,
+  createRng,
+  decodeVoxels,
+  deserializeLayout,
+  serializeLayout,
+  type DioramaLayout,
+  type DioramaParams,
+  type GridPoint,
+  type VoxelGrid,
+} from '../src/core';
 import { generateDiorama, type GenerationResult, type PassId } from '../src/generation';
 
 function layoutHash(result: GenerationResult): string {
@@ -15,15 +25,75 @@ function passState(result: GenerationResult, passId: PassId): string {
   return pass.state;
 }
 
+function cellKey(point: GridPoint): string {
+  return `${point.x},${point.y},${point.z}`;
+}
+
+function isStandable(grid: VoxelGrid, point: GridPoint): boolean {
+  if (grid.get({ x: point.x, y: point.y - 1, z: point.z }) === 'empty') return false;
+  return [0, 1, 2, 3].every(
+    (offset) => grid.get({ x: point.x, y: point.y + offset, z: point.z }) === 'empty',
+  );
+}
+
 function hasWalkableOverlap(result: GenerationResult): boolean {
+  const grid = decodeVoxels(result.layout.voxels, result.layout.dims);
+  const reached = new Set(result.report.reachableCells.map(cellKey));
   return result.layout.zones.some((lower) =>
     result.layout.zones.some((upper) => {
-      if (upper.floorY <= lower.floorY || !result.report.standableZoneIds.includes(lower.id)) return false;
-      const overlapX = lower.aabb.min.x < upper.aabb.max.x && upper.aabb.min.x < lower.aabb.max.x;
-      const overlapZ = lower.aabb.min.z < upper.aabb.max.z && upper.aabb.min.z < lower.aabb.max.z;
-      return overlapX && overlapZ && upper.aabb.min.y - lower.floorY >= 4;
+      if (upper.floorY <= lower.floorY || upper.aabb.min.y - lower.floorY < 4) return false;
+      for (let z = Math.max(lower.aabb.min.z, upper.aabb.min.z); z < Math.min(lower.aabb.max.z, upper.aabb.max.z); z += 1) {
+        for (let x = Math.max(lower.aabb.min.x, upper.aabb.min.x); x < Math.min(lower.aabb.max.x, upper.aabb.max.x); x += 1) {
+          const lowerCell = { x, y: lower.floorY, z };
+          const upperCell = { x, y: upper.floorY, z };
+          if (
+            reached.has(cellKey(lowerCell)) &&
+            reached.has(cellKey(upperCell)) &&
+            isStandable(grid, lowerCell) &&
+            isStandable(grid, upperCell)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
     }),
   );
+}
+
+function expectConnectorGeometry(result: GenerationResult): void {
+  const grid = decodeVoxels(result.layout.voxels, result.layout.dims);
+  const reached = new Set(result.report.reachableCells.map(cellKey));
+  expect(
+    result.report.diagnostics.filter((diagnostic) => diagnostic.code === 'connector-endpoint'),
+    `${result.layout.seed}: ${JSON.stringify(result.layout.connectors)}`,
+  ).toEqual([]);
+  for (const connector of result.layout.connectors) {
+    if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
+    for (const cell of connector.cells) {
+      expect(grid.get(cell)).toBe(connector.kind);
+      const surface = { x: cell.x, y: cell.y + 1, z: cell.z };
+      expect(isStandable(grid, surface), `${connector.id} headroom at ${cellKey(surface)}`).toBe(true);
+      expect(reached.has(cellKey(surface)), `${connector.id} unreachable at ${cellKey(surface)}`).toBe(true);
+      for (const other of connector.cells) {
+        if (Math.abs(cell.x - other.x) + Math.abs(cell.z - other.z) === 1) {
+          expect(
+            Math.abs(cell.y - other.y),
+            `${connector.id} has a steep horizontal step: ${JSON.stringify(cell)} <> ${JSON.stringify(other)}; ${JSON.stringify(connector.cells)}`,
+          ).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  }
+}
+
+function topologySignature(layout: DioramaLayout): string {
+  const heights = layout.zones.map((zone) => `${zone.id}@${zone.floorY}`).join('|');
+  const edges = layout.connectors
+    .map((connector) => [connector.from, connector.to].sort().join('::'))
+    .sort()
+    .join('|');
+  return `${heights}#${edges}`;
 }
 
 describe('deterministic generation pipeline', () => {
@@ -60,6 +130,9 @@ describe('seed acceptance and performance', () => {
     let threeHeights = 0;
     let totalMs = 0;
     let maxMs = 0;
+    const signatures = new Set<string>();
+    const highestFloors = new Set<number>();
+    const stackLowerIds = new Set<string>();
 
     for (let index = 0; index < 200; index += 1) {
       const start = performance.now();
@@ -69,6 +142,15 @@ describe('seed acceptance and performance', () => {
       maxMs = Math.max(maxMs, elapsed);
       expect(result.report.reachable, `default-${index}: ${JSON.stringify(result.diagnostics)}`).toBe(true);
       expect(result.layout.validation.reachable).toBe(true);
+      expectConnectorGeometry(result);
+      signatures.add(topologySignature(result.layout));
+      highestFloors.add(Math.max(...result.layout.zones.map((zone) => zone.floorY)));
+      for (const connector of result.layout.connectors) {
+        if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
+        const from = result.layout.zones.find((zone) => zone.id === connector.from);
+        const to = result.layout.zones.find((zone) => zone.id === connector.to);
+        if (from !== undefined && to !== undefined) stackLowerIds.add(from.floorY < to.floorY ? from.id : to.id);
+      }
       if (hasWalkableOverlap(result)) stacked += 1;
       if (new Set(result.layout.zones.map((zone) => zone.floorY)).size >= 3) threeHeights += 1;
     }
@@ -79,6 +161,9 @@ describe('seed acceptance and performance', () => {
       stacked,
       stackedPercent: stacked / 2,
       threeHeights,
+      topologySignatures: signatures.size,
+      highestFloorValues: [...highestFloors].sort((left, right) => left - right),
+      stackLowerIds: [...stackLowerIds].sort(),
       averageMs: Number((totalMs / 200).toFixed(2)),
       maxMs: Number(maxMs.toFixed(2)),
       machine: cpus()[0]?.model ?? 'unknown',
@@ -87,6 +172,9 @@ describe('seed acceptance and performance', () => {
     console.log(`DEFAULT_SEED_STATS ${JSON.stringify(statistics)}`);
     expect(stacked).toBeGreaterThanOrEqual(180);
     expect(threeHeights).toBe(200);
+    expect(signatures.size).toBeGreaterThanOrEqual(60);
+    expect(highestFloors.size).toBeGreaterThanOrEqual(3);
+    expect(stackLowerIds.size).toBeGreaterThan(1);
     expect(maxMs).toBeLessThan(1000);
   }, 30000);
 
@@ -119,8 +207,34 @@ describe('seed acceptance and performance', () => {
     for (let index = 0; index < 50; index += 1) {
       const result = generateDiorama(`${name}-${index}`, overrides);
       expect(result.report.reachable, `${name}-${index}: ${JSON.stringify(result.diagnostics)}`).toBe(true);
+      expectConnectorGeometry(result);
       bridgeTotal += result.layout.connectors.filter((connector) => connector.kind === 'bridge').length;
     }
     console.log(`VARIANT_SEED_STATS ${JSON.stringify({ name, seeds: 50, reachable: 50, bridgeTotal })}`);
   }, 30000);
+
+  it('keeps 300 deterministic full-range parameter combinations reachable', () => {
+    const rng = createRng('full-range-parameter-sweep');
+    let maxMs = 0;
+    for (let index = 0; index < 300; index += 1) {
+      const overrides = Object.fromEntries(
+        PARAMETER_DEFINITIONS.map((definition) => {
+          const steps = (definition.max - definition.min) / definition.step;
+          return [definition.key, definition.min + rng.int(0, steps + 1) * definition.step];
+        }),
+      ) as Partial<DioramaParams>;
+      const start = performance.now();
+      let result: GenerationResult;
+      try {
+        result = generateDiorama(`full-range-${index}`, overrides);
+      } catch (error) {
+        throw new Error(`full-range-${index}: ${JSON.stringify(overrides)} ${String(error)}`);
+      }
+      maxMs = Math.max(maxMs, performance.now() - start);
+      expect(result.report.reachable, `full-range-${index}: ${JSON.stringify(overrides)} ${JSON.stringify(result.diagnostics)}`).toBe(true);
+      expectConnectorGeometry(result);
+    }
+    console.log(`FULL_RANGE_STATS ${JSON.stringify({ combinations: 300, reachable: 300, maxMs: Number(maxMs.toFixed(2)) })}`);
+    expect(maxMs).toBeLessThan(1000);
+  }, 60000);
 });

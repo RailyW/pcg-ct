@@ -23,8 +23,6 @@ export type PassId =
 
 export interface ZonePlacement {
   zoneId: string;
-  column: number;
-  row: number;
   verticalSide?: Extract<Direction, 'north' | 'south' | 'east' | 'west'>;
 }
 

@@ -121,6 +121,36 @@ describe('final-voxel accessibility validation', () => {
     expect(report.diagnostics.some((diagnostic) => diagnostic.code === 'broken-connector')).toBe(true);
   });
 
+  it('rejects a horizontal connector with a two-layer step', () => {
+    const steep = mutateFixture(fixture, (layout, grid) => {
+      const zone = layout.zones.find((candidate) => candidate.id === 'zone_b');
+      const connector = layout.connectors[0];
+      const goal = layout.markers.find((marker) => marker.id === 'marker_goal');
+      if (zone === undefined || connector === undefined || goal === undefined) throw new Error('Incomplete fixture.');
+      for (const cell of connector.cells) grid.set(cell, 'empty');
+      for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+        for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+          for (let y = 1; y <= 5; y += 1) grid.set({ x, y, z }, 'empty');
+          for (let y = 1; y <= 4; y += 1) grid.set({ x, y, z }, 'cliff');
+          grid.set({ x, y: 5, z }, 'platform');
+        }
+      }
+      zone.floorY = 6;
+      zone.aabb.max.y = 6;
+      goal.position.y = 6;
+      connector.kind = 'stair';
+      connector.cells = [
+        { x: 8, y: 3, z: 10 },
+        { x: 9, y: 5, z: 10 },
+        { x: 10, y: 5, z: 10 },
+      ];
+      for (const cell of connector.cells) grid.set(cell, 'stair');
+    });
+    const report = validateAccessibility(steep);
+    expect(report.reachable).toBe(false);
+    expect(report.deadZones).toContain('zone_b');
+  });
+
   it('rejects an isolated island without its connector', () => {
     const isolated = mutateFixture(fixture, (layout, grid) => {
       for (const cell of layout.connectors[0]?.cells ?? []) grid.set(cell, 'empty');

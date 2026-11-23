@@ -103,9 +103,9 @@ describe('connector realization', () => {
   );
 
   it('keeps every lower stacked floor cell clear beneath the overhang', () => {
-    const { layout } = findConnector('ladder');
+    const { layout, connector } = findConnector('ladder');
     const grid = decodeVoxels(layout.voxels, layout.dims);
-    const lower = layout.zones[0];
+    const lower = layout.zones.find((zone) => zone.id === connector.from);
     expect(lower).toBeDefined();
     const upper = layout.zones.find((zone) =>
       zone.id !== lower?.id &&

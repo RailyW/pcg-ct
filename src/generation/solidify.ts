@@ -29,22 +29,6 @@ function reservedByOtherElement(ctx: GenContext, point: GridPoint, ownerId: stri
     }
   }
 
-  for (const connector of ctx.connectors) {
-    if (connector.id === ownerId) continue;
-    for (const cell of connector.cells) {
-      if (point.x === cell.x && point.y === cell.y && point.z === cell.z) return true;
-      if (
-        connector.kind !== 'ladder' &&
-        connector.kind !== 'shaft' &&
-        point.x === cell.x &&
-        point.z === cell.z &&
-        point.y > cell.y &&
-        point.y <= cell.y + HEADROOM_LAYERS
-      ) {
-        return true;
-      }
-    }
-  }
   return false;
 }
 

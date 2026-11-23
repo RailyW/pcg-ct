@@ -10,7 +10,7 @@ export const PARAMETER_LABELS: Record<keyof DioramaParams, string> = {
   heightStepLayers: '每档高差（层）',
   cliffInset: '崖壁内缩（格）',
   bridgeCount: '最少桥梁数量',
-  connectorWidth: '通道宽度（格）',
+  connectorWidth: '通道最大宽度（格）',
   poiCount: '兴趣点数量',
   maxRepairConnections: '最大补救连接数',
 };

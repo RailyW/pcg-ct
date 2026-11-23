@@ -32,6 +32,7 @@ export interface ValidationReport {
   deadZones: string[];
   deadMarkers: string[];
   deadCells: GridPoint[];
+  reachableCells: GridPoint[];
   orphanCells: GridPoint[];
   reachableZoneIds: string[];
   standableZoneIds: string[];
@@ -165,7 +166,8 @@ export function validateScene(scene: ValidationScene): ValidationReport {
             ? leftPoint.x === rightPoint.x &&
               leftPoint.z === rightPoint.z &&
               Math.abs(leftPoint.y - rightPoint.y) === 1
-            : horizontalDistance(leftPoint, rightPoint) === 1
+            : horizontalDistance(leftPoint, rightPoint) === 1 &&
+              Math.abs(leftPoint.y - rightPoint.y) <= stepLayers
         ) {
           addEdge(left, right);
         }
@@ -182,6 +184,27 @@ export function validateScene(scene: ValidationScene): ValidationReport {
               addEdge(zoneNode, climbNode);
             }
           }
+        }
+      }
+    } else {
+      for (const zoneId of [connector.from, connector.to]) {
+        const touchesDeclaredZone = validConnectorNodes.some((connectorNode) => {
+          const connectorPoint = points.get(connectorNode) as GridPoint;
+          return [...(zoneNodes.get(zoneId) ?? [])].some((zoneNode) => {
+            const zonePoint = points.get(zoneNode) as GridPoint;
+            return (
+              horizontalDistance(connectorPoint, zonePoint) === 1 &&
+              Math.abs(connectorPoint.y - zonePoint.y) <= stepLayers
+            );
+          });
+        });
+        if (!touchesDeclaredZone) {
+          diagnostics.push({
+            code: 'connector-endpoint',
+            severity: 'warning',
+            message: `Connector ${connector.id} 的端点与声明的 Zone ${zoneId} 不相邻。`,
+            zoneId,
+          });
         }
       }
     }
@@ -270,6 +293,7 @@ export function validateScene(scene: ValidationScene): ValidationReport {
     deadZones,
     deadMarkers,
     deadCells,
+    reachableCells: [...reached].map((key) => points.get(key) as GridPoint),
     orphanCells,
     reachableZoneIds,
     standableZoneIds,
