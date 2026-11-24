@@ -9,7 +9,7 @@ import {
 import { Capsule } from 'three/addons/math/Capsule.js';
 import { Octree } from 'three/addons/math/Octree.js';
 import { cellCenterToWorld, gridToWorld } from '../core';
-import type { DioramaLayout, GridPoint } from '../core';
+import type { DioramaLayout, GridPoint, WorldPoint } from '../core';
 import { meshDataToGeometry } from '../export';
 import type { MeshData } from '../meshing';
 import type { DioramaPreview } from './preview';
@@ -21,11 +21,19 @@ export interface MovementInput {
 
 export interface WalkerState {
   active: boolean;
-  feet: { x: number; y: number; z: number };
+  feet: WorldPoint;
+  eye: WorldPoint;
+  cameraPosition: WorldPoint;
+  cameraForward: WorldPoint;
+  yaw: number;
+  pitch: number;
+  pointerLocked: boolean;
   onFloor: boolean;
   respawns: number;
   collisionTriangles: number;
 }
+
+export type WalkLookMode = 'pointer' | 'drag';
 
 /** Capsule physics against exactly the MeshData exported as Collision-colonly. */
 export class CapsuleController {
@@ -191,13 +199,13 @@ export class WalkSession {
   private pointerLocked = false;
   private yaw = 0;
   private pitch = 0;
-  private frameId = 0;
   private lastTime = 0;
 
   public constructor(
     private readonly preview: DioramaPreview,
     layout: DioramaLayout,
     private readonly onExit: () => void,
+    private readonly onLookModeChange: (mode: WalkLookMode) => void,
   ) {
     const entrance = layout.markers.find((marker) => marker.kind === 'entrance');
     if (entrance === undefined) throw new Error('Walk mode requires an entrance marker.');
@@ -207,12 +215,12 @@ export class WalkSession {
     feet.y = this.controller.surfaceHeight(feet.x, feet.z) ?? feet.y;
     this.controller.spawn(feet);
     document.addEventListener('pointerlockchange', this.pointerLockChanged);
+    document.addEventListener('pointerlockerror', this.pointerLockError);
     window.addEventListener('keydown', this.keyDown, { capture: true });
     window.addEventListener('keyup', this.keyUp, { capture: true });
     window.addEventListener('blur', this.clearKeys);
     document.addEventListener('visibilitychange', this.visibilityChanged);
     document.addEventListener('mousemove', this.mouseMove);
-    this.frameId = requestAnimationFrame(this.animate);
   }
 
   public start(): void {
@@ -221,11 +229,13 @@ export class WalkSession {
     this.active = true;
     this.keys.clear();
     this.lastTime = performance.now();
-    this.preview.setWalkMode(true);
+    this.onLookModeChange('drag');
+    this.preview.setWalkMode(true, this.animate);
     const request = this.preview.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
     request?.catch(() => {
       // Embedded/headless browsers may reject pointer lock. Keep keyboard walking and drag look.
       this.pointerLocked = false;
+      if (this.active) this.onLookModeChange('drag');
     });
   }
 
@@ -242,19 +252,36 @@ export class WalkSession {
 
   public state(): WalkerState {
     const feet = this.controller.feet;
+    const eye = this.controller.eye;
+    const cameraPosition = this.preview.camera.position;
+    const cameraForward = this.preview.camera.getWorldDirection(new Vector3()).normalize();
     return {
       active: this.active,
       feet: { x: feet.x, y: feet.y, z: feet.z },
+      eye: { x: eye.x, y: eye.y, z: eye.z },
+      cameraPosition: { x: cameraPosition.x, y: cameraPosition.y, z: cameraPosition.z },
+      cameraForward: { x: cameraForward.x, y: cameraForward.y, z: cameraForward.z },
+      yaw: this.yaw,
+      pitch: this.pitch,
+      pointerLocked: this.pointerLocked,
       onFloor: this.controller.grounded,
       respawns: this.controller.respawns,
       collisionTriangles: this.preview.collisionMesh.indices.length / 3,
     };
   }
 
+  public place(feet: WorldPoint, yaw: number): void {
+    if (!this.active) throw new Error('Walk mode is not active.');
+    this.controller.spawn(new Vector3(feet.x, feet.y, feet.z));
+    this.yaw = yaw;
+    this.pitch = 0;
+    this.preview.setWalkPose(this.controller.eye, this.yaw, this.pitch);
+  }
+
   public dispose(): void {
-    cancelAnimationFrame(this.frameId);
     if (document.pointerLockElement === this.preview.canvas) document.exitPointerLock();
     document.removeEventListener('pointerlockchange', this.pointerLockChanged);
+    document.removeEventListener('pointerlockerror', this.pointerLockError);
     window.removeEventListener('keydown', this.keyDown, { capture: true });
     window.removeEventListener('keyup', this.keyUp, { capture: true });
     window.removeEventListener('blur', this.clearKeys);
@@ -274,9 +301,15 @@ export class WalkSession {
   private readonly pointerLockChanged = (): void => {
     if (document.pointerLockElement === this.preview.canvas) {
       this.pointerLocked = true;
+      if (this.active) this.onLookModeChange('pointer');
       return;
     }
     if (this.active && this.pointerLocked) this.stop();
+  };
+
+  private readonly pointerLockError = (): void => {
+    this.pointerLocked = false;
+    if (this.active) this.onLookModeChange('drag');
   };
 
   private readonly keyDown = (event: KeyboardEvent): void => {
@@ -297,11 +330,11 @@ export class WalkSession {
   private readonly mouseMove = (event: MouseEvent): void => {
     if (!this.active || (!this.pointerLocked && event.buttons !== 1)) return;
     this.yaw -= event.movementX * 0.002;
-    this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - event.movementY * 0.002));
+    const pitchLimit = Math.PI * 85 / 180;
+    this.pitch = Math.max(-pitchLimit, Math.min(pitchLimit, this.pitch - event.movementY * 0.002));
   };
 
   private readonly animate = (time: number): void => {
-    this.frameId = requestAnimationFrame(this.animate);
     if (!this.active) return;
     const delta = Math.min((time - this.lastTime) / 1000, 0.05);
     this.lastTime = time;

@@ -6,14 +6,14 @@ import {
   decodeVoxels,
   deserializeLayout,
 } from '../core';
-import type { DioramaLayout, ParameterGroup } from '../core';
+import type { DioramaLayout, ParameterGroup, WorldPoint } from '../core';
 import { exportDioramaGlb, exportLayoutJson } from '../export';
 import { generateDiorama } from '../generation';
 import type { GenerationResult } from '../generation';
 import { buildDioramaMesh } from '../meshing';
 import type { DioramaMesh } from '../meshing';
 import { validateAccessibility } from '../validation';
-import type { PreviewDebugSummary } from './debug';
+import type { CameraDebugState, PreviewDebugSummary } from './debug';
 import { STYLE_PRESETS } from './presets';
 import { DioramaPreview, type PreviewResourceStats } from './preview';
 import { PARAMETER_GROUP_LABELS, PARAMETER_LABELS, STYLE_PRESET_LABELS, UI_LABELS } from './ui/labels.zh-CN';
@@ -116,10 +116,11 @@ function startWalk(): void {
     walkSession = new WalkSession(preview, currentResult.layout, () => {
       disposeWalk();
       updateStatus();
+    }, (mode) => {
+      updateStatus(mode === 'pointer' ? UI_LABELS.walkingPointer : UI_LABELS.walkingDrag);
     });
   }
   walkSession.start();
-  updateStatus(UI_LABELS.walking);
 }
 
 const gui = new GUI({ title: UI_LABELS.panel });
@@ -165,7 +166,10 @@ const actions = {
     rebuild();
   },
   rebuild,
-  resetCamera: () => preview.resetCamera(),
+  resetCamera: () => {
+    if (walkSession !== undefined) walkSession.stop();
+    else preview.resetCamera();
+  },
   exportGlb: () => {
     void (async () => {
       if (currentResult === undefined || currentBundle === undefined) return;
@@ -220,6 +224,19 @@ if (import.meta.env.DEV) {
     walkState: () => {
       if (walkSession === undefined) throw new Error('Walk mode is not active.');
       return walkSession.state();
+    },
+    placeWalker: (feet: WorldPoint, yaw: number): void => {
+      if (walkSession === undefined) throw new Error('Walk mode is not active.');
+      walkSession.place(feet, yaw);
+    },
+    cameraState: (): CameraDebugState => {
+      const position = preview.camera.position.clone();
+      const forward = preview.camera.getWorldDirection(position.clone()).normalize();
+      return {
+        fov: preview.camera.fov,
+        position: { x: position.x, y: position.y, z: position.z },
+        forward: { x: forward.x, y: forward.y, z: forward.z },
+      };
     },
     layoutJson: () => {
       if (currentResult === undefined) throw new Error('No layout is available.');
