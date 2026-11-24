@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const appPort = Number(process.env.PREVIEW_PORT ?? 5187);
-const cdpPort = Number(process.env.CDP_PORT ?? 9223);
+const cdpPort = Number(process.env.CDP_PORT ?? 9333);
 const chromeCandidates = [
   process.env.CHROME_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -116,6 +116,37 @@ try {
     if (response.exceptionDetails) throw new Error(response.exceptionDetails.text);
     return response.result.value;
   };
+  const keyParams = {
+    KeyW: { key: 'w', windowsVirtualKeyCode: 87 },
+    KeyD: { key: 'd', windowsVirtualKeyCode: 68 },
+    Escape: { key: 'Escape', windowsVirtualKeyCode: 27 },
+  };
+  const dispatchKey = (type, code, extra = {}) => call('Input.dispatchKeyEvent', {
+    type,
+    code,
+    ...keyParams[code],
+    ...extra,
+  });
+  const tapKey = async (code) => {
+    await dispatchKey('keyDown', code);
+    await dispatchKey('keyUp', code);
+  };
+  const holdKeyAndMeasure = async (code) => {
+    const start = await evaluate('window.__DIORAMA_DEBUG__.walkState().feet');
+    for (let index = 0; index < 11; index += 1) {
+      await dispatchKey('keyDown', code, { autoRepeat: index > 0 });
+      await delay(100);
+    }
+    await dispatchKey('keyUp', code);
+    const end = await evaluate('window.__DIORAMA_DEBUG__.walkState().feet');
+    const distance = Math.hypot(end.x - start.x, end.z - start.z);
+    if (distance <= 1) throw new Error(`${code} moved only ${distance.toFixed(3)}m; expected more than 1m.`);
+    return { start, end, distance };
+  };
+  const clickElement = async (point) => {
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+  };
 
   await call('Page.enable');
   await call('Runtime.enable');
@@ -159,6 +190,30 @@ try {
   const missingLabels = requiredLabels.filter((label) => !panelText.includes(label));
   if (missingLabels.length) throw new Error(`Missing Chinese labels: ${missingLabels.join(', ')}`);
 
+  const numberInput = await evaluate("(() => { const input = document.querySelector('.lil-gui .controller.number input'); const rect = input.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, initialValue: input.value }; })()");
+  await clickElement(numberInput);
+  const selectAll = async () => {
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 });
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
+  };
+  const typeDigits = async (value) => {
+    for (const digit of value) {
+      const keyCode = 48 + Number(digit);
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: digit, code: `Digit${digit}`, text: digit, unmodifiedText: digit, windowsVirtualKeyCode: keyCode });
+      await call('Input.dispatchKeyEvent', { type: 'keyUp', key: digit, code: `Digit${digit}`, windowsVirtualKeyCode: keyCode });
+    }
+  };
+  await selectAll();
+  await typeDigits('33');
+  const typedNumber = await evaluate("document.querySelector('.lil-gui .controller.number input').value");
+  if (typedNumber !== '33') throw new Error(`Inactive GUI number input rejected typed digits: ${typedNumber}`);
+  await selectAll();
+  await typeDigits(numberInput.initialValue);
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+
   const seedBefore = await evaluate("document.querySelector('#status').textContent");
   await evaluate("Array.from(document.querySelectorAll('.lil-gui button')).find((button) => button.textContent.includes('随机换一个种子')).click()");
   const seedAfter = await evaluate("document.querySelector('#status').textContent");
@@ -199,37 +254,50 @@ try {
     throw new Error('Expected screenshots from four distinct seeds.');
   }
   await evaluate("window.__DIORAMA_DEBUG__.setSeed('garden-001')");
-  const walkButton = await evaluate("(() => { const button = Array.from(document.querySelectorAll('.lil-gui button')).find((candidate) => candidate.textContent.includes('进入胶囊漫游')); const rect = button.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()");
-  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...walkButton, button: 'left', clickCount: 1 });
-  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...walkButton, button: 'left', clickCount: 1 });
-  await delay(500);
-  await poll(async () => {
-    const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
-    return state.active && state.onFloor;
-  }, 'active grounded capsule roaming');
-  await evaluate('new Promise((resolve) => setTimeout(resolve, 500))');
-  const walkState = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
-  if (walkState.respawns !== 0) throw new Error(`Capsule respawned ${walkState.respawns} times.`);
+  const clickWalkButton = async () => {
+    const walkButton = await evaluate("(() => { const button = Array.from(document.querySelectorAll('.lil-gui button')).find((candidate) => candidate.textContent.includes('进入胶囊漫游')); const rect = button.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()");
+    await clickElement(walkButton);
+    await poll(async () => {
+      const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
+      return state.active && state.onFloor;
+    }, 'active grounded capsule roaming');
+    await evaluate('new Promise((resolve) => setTimeout(resolve, 500))');
+  };
+  const leaveRoaming = async () => {
+    await tapKey('Escape');
+    await poll(() => evaluate("!document.querySelector('#status').textContent.includes('WASD')"), 'ESC to leave roaming');
+  };
+  await clickWalkButton();
+  const initialWalkState = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
+  if (initialWalkState.respawns !== 0) throw new Error(`Capsule respawned ${initialWalkState.respawns} times.`);
   const roamingPath = resolve('docs/images/m6-m8-roaming.png');
   const roamingScreenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   writeFileSync(roamingPath, Buffer.from(roamingScreenshot.data, 'base64'));
   screenshotPaths.push('docs/images/m6-m8-roaming.png');
-  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 500, button: 'left', clickCount: 1 });
-  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 700, y: 500, button: 'left', clickCount: 1 });
-  await call('Page.bringToFront');
-  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await poll(() => evaluate("!document.querySelector('#status').textContent.includes('WASD')"), 'ESC to leave roaming');
+  const forwardMove = await holdKeyAndMeasure('KeyW');
+  const rightMove = await holdKeyAndMeasure('KeyD');
+  const walkState = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
+  if (walkState.respawns !== 0) throw new Error(`Capsule respawned ${walkState.respawns} times while moving.`);
+  await leaveRoaming();
+  await clickWalkButton();
+  const reenteredMove = await holdKeyAndMeasure('KeyW');
+  await leaveRoaming();
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
   console.log(JSON.stringify({
     panel: '全部中文标签存在',
+    inactiveNumberInput: `数字键入生效：${numberInput.initialValue} -> ${typedNumber} -> ${numberInput.initialValue}`,
     randomSeed: '按钮已更新种子',
     rebuilds: after.rebuilds - before.rebuilds,
     before,
     after,
     summaries,
     walkState,
+    walkMoves: {
+      forward: forwardMove.distance,
+      right: rightMove.distance,
+      afterReentry: reenteredMove.distance,
+    },
     layoutRoundTrip: '浏览器导出再导入字节一致',
     browserErrors: errors,
     screenshots: screenshotPaths,

@@ -38,10 +38,10 @@ npm run test:preview    # 真实浏览器交互、资源稳定性、漫游与截
 npm test -- --reporter=verbose
 ```
 
-`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与无头浏览器，检查中文标签、随机种子和 JSON 字节往返，在同一布局上连续重建 25 次并比较 GPU 资源计数，再验证胶囊落地、ESC 退出与浏览器错误，最后更新四个 seed 的预览图和 `docs/images/m6-m8-roaming.png`。
+`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与无头浏览器，检查中文标签、随机种子和 JSON 字节往返，在同一布局上连续重建 25 次并比较 GPU 资源计数，再验证非漫游状态的数字输入、真实点击漫游按钮后的 W/D 位移、ESC 退出后直接重进移动与浏览器错误，最后更新四个 seed 的预览图和 `docs/images/m6-m8-roaming.png`。
 
 - 浏览器不在默认位置时，通过 `CHROME_PATH` 指定可执行文件。
-- 默认使用端口 5187 和 9223；冲突时可用 `PREVIEW_PORT`、`CDP_PORT` 修改。
+- 默认使用端口 5187 和 9333；冲突时可用 `PREVIEW_PORT`、`CDP_PORT` 修改。
 - 无头 Linux 环境需要自行提供可运行的 Chrome/Chromium；本项目不下载浏览器。
 
 ## 生成流水线

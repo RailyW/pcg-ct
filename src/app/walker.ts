@@ -207,14 +207,17 @@ export class WalkSession {
     feet.y = this.controller.surfaceHeight(feet.x, feet.z) ?? feet.y;
     this.controller.spawn(feet);
     document.addEventListener('pointerlockchange', this.pointerLockChanged);
-    document.addEventListener('keydown', this.keyDown);
-    document.addEventListener('keyup', this.keyUp);
+    window.addEventListener('keydown', this.keyDown, { capture: true });
+    window.addEventListener('keyup', this.keyUp, { capture: true });
+    window.addEventListener('blur', this.clearKeys);
+    document.addEventListener('visibilitychange', this.visibilityChanged);
     document.addEventListener('mousemove', this.mouseMove);
     this.frameId = requestAnimationFrame(this.animate);
   }
 
   public start(): void {
     if (this.active) return;
+    (document.activeElement as HTMLElement | null)?.blur();
     this.active = true;
     this.keys.clear();
     this.lastTime = performance.now();
@@ -252,11 +255,21 @@ export class WalkSession {
     cancelAnimationFrame(this.frameId);
     if (document.pointerLockElement === this.preview.canvas) document.exitPointerLock();
     document.removeEventListener('pointerlockchange', this.pointerLockChanged);
-    document.removeEventListener('keydown', this.keyDown);
-    document.removeEventListener('keyup', this.keyUp);
+    window.removeEventListener('keydown', this.keyDown, { capture: true });
+    window.removeEventListener('keyup', this.keyUp, { capture: true });
+    window.removeEventListener('blur', this.clearKeys);
+    document.removeEventListener('visibilitychange', this.visibilityChanged);
     document.removeEventListener('mousemove', this.mouseMove);
     this.controller.dispose();
   }
+
+  private readonly clearKeys = (): void => {
+    this.keys.clear();
+  };
+
+  private readonly visibilityChanged = (): void => {
+    if (document.hidden) this.keys.clear();
+  };
 
   private readonly pointerLockChanged = (): void => {
     if (document.pointerLockElement === this.preview.canvas) {
@@ -272,7 +285,8 @@ export class WalkSession {
       return;
     }
     if (!this.active) return;
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(event.code)) event.preventDefault();
+    if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(event.code)) return;
+    event.preventDefault();
     this.keys.add(event.code);
   };
 
