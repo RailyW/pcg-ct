@@ -47,6 +47,8 @@ export class DioramaPreview {
   private currentBundle: DioramaMesh | undefined;
   private frameId = 0;
   private rebuilds = 0;
+  private cameraMode: 'orbit' | 'walk' = 'orbit';
+  private walkFrame: ((time: number) => void) | undefined;
 
   public constructor(private readonly container: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -127,8 +129,8 @@ export class DioramaPreview {
 
   public resetCamera(): void {
     const layout = this.currentLayout;
+    this.setWalkMode(false);
     if (layout === undefined) return;
-    this.controls.enabled = true;
     const center = gridToWorld(
       { x: layout.dims.x / 2, y: 5, z: layout.dims.z / 2 },
       layout.units,
@@ -141,8 +143,12 @@ export class DioramaPreview {
     this.grid.position.z = center.z;
   }
 
-  public setWalkMode(active: boolean): void {
+  public setWalkMode(active: boolean, frame?: (time: number) => void): void {
+    this.cameraMode = active ? 'walk' : 'orbit';
+    this.walkFrame = active ? frame : undefined;
     this.controls.enabled = !active;
+    this.viewCamera.fov = active ? 72 : 42;
+    this.viewCamera.updateProjectionMatrix();
   }
 
   public setWalkPose(position: Vector3, yaw: number, pitch: number): void {
@@ -233,7 +239,11 @@ export class DioramaPreview {
 
   private readonly animate = (): void => {
     this.frameId = requestAnimationFrame(this.animate);
-    this.controls.update();
+    if (this.cameraMode === 'walk') {
+      this.walkFrame?.(performance.now());
+    } else {
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.viewCamera);
   };
 }

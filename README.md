@@ -21,7 +21,7 @@ npm run dev
 
 「中文风格预设」提供江南庭院、云上花园、山城梯田三组参数。点击「导出 GLB（含碰撞与导航）」或「导出 layout.json」下载当前场景；「重新导入 layout.json」可载入此前导出的 JSON，不重新生成随机布局。导入后仍会重建网格并重新检查可达性。
 
-「进入胶囊漫游」使用 Layout 中默认高 1.8m 的角色胶囊：WASD 移动、空格跳跃、ESC 退出。浏览器允许 Pointer Lock 时移动鼠标观察；嵌入页或无头浏览器拒绝 Pointer Lock 时仍可键盘移动，并按住左键拖动视角。掉出场景会回到入口。
+「进入胶囊漫游」使用 Layout 中默认高 1.8m 的角色胶囊，视野切换为 72°：WASD 移动、空格跳跃、ESC 退出并恢复 42° 轨道相机。视角俯仰限制为 ±85°。浏览器允许 Pointer Lock 时，提示「指针锁定模式」，直接移动鼠标观察；嵌入页、无头浏览器或其他环境拒绝 Pointer Lock 时，提示「左键拖动模式」，按住左键拖动视角，键盘移动仍然可用。掉出场景会回到入口。
 
 ```bash
 npm run typecheck       # 严格类型检查
@@ -38,10 +38,12 @@ npm run test:preview    # 真实浏览器交互、资源稳定性、漫游与截
 npm test -- --reporter=verbose
 ```
 
-`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与无头浏览器，检查中文标签、随机种子和 JSON 字节往返，在同一布局上连续重建 25 次并比较 GPU 资源计数，再验证非漫游状态的数字输入、真实点击漫游按钮后的 W/D 位移、ESC 退出后直接重进移动与浏览器错误，最后更新四个 seed 的预览图和 `docs/images/m6-m8-roaming.png`。
+`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与浏览器，检查中文标签、随机种子、JSON 字节往返和连续重建 25 次后的 GPU 资源计数。漫游验收通过真实鼠标拖动与 WASD/空格/ESC 输入检查 yaw/pitch、画面像素差异（阈值 3%）、移动方向、逐帧相机与眼睛位置、跳跃高度和落地、ESC 后轨道相机及再次进入；另在 3 个 seed 上只用真实 W 键双向走完坡道和台阶，并保存进入、左转、抬头、跳跃、坡道底/顶共 6 张 `docs/images/walk-*.png`。默认无头模式会明确拒绝 Pointer Lock，以强制覆盖左键拖动回退路径。
 
 - 浏览器不在默认位置时，通过 `CHROME_PATH` 指定可执行文件。
 - 默认使用端口 5187 和 9333；冲突时可用 `PREVIEW_PORT`、`CDP_PORT` 修改。
+- `PREVIEW_HEADED=1 npm run test:preview` 使用非 headless Chrome 实测 Pointer Lock，不模拟锁定结果；若 CDP 点击无法授权，输出会明确包含 `pointerLocked: false` 和浏览器错误，然后继续验收左键拖动回退。命令成功不等于 Pointer Lock 成功，应同时检查输出中的 `pointerLocked` 与 `pointerLockDiagnostics`。
+- `garden-001` 的默认 8 区域布局没有坡道。通道浏览器验收保持 seed 不变，通过真实面板输入使用 6 区域、3 高度档、每档 2 层、最少 1 桥的合法配置；Node 连续行走测试另行覆盖 20 个默认参数 seed 的全部坡道和台阶。
 - 无头 Linux 环境需要自行提供可运行的 Chrome/Chromium；本项目不下载浏览器。
 
 ## 生成流水线

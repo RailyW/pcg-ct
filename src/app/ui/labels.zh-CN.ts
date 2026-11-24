@@ -44,5 +44,6 @@ export const UI_LABELS = {
   exportLayout: '导出 layout.json',
   importLayout: '重新导入 layout.json',
   startWalk: '进入胶囊漫游',
-  walking: 'WASD 移动 · 空格跳跃 · ESC 退出漫游 · 未锁定鼠标时左键拖动视角',
+  walkingPointer: '漫游 · 指针锁定模式：移动鼠标转视角 · WASD 移动 · 空格跳跃 · ESC 退出',
+  walkingDrag: '漫游 · 左键拖动模式：按住左键拖动转视角 · WASD 移动 · 空格跳跃 · ESC 退出',
 } as const;
