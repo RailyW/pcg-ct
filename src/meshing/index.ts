@@ -401,6 +401,14 @@ function standingWorld(cell: GridPoint, units: LayoutUnits): WorldPoint {
   return { ...center, y: gridToWorld({ x: 0, y: cell.y, z: 0 }, units).y };
 }
 
+export function verticalEndpoints(connector: Connector): { lower: GridPoint; upper: GridPoint } | undefined {
+  if (connector.kind !== 'ladder' && connector.kind !== 'shaft') return undefined;
+  const sorted = [...connector.cells].sort((left, right) => left.y - right.y);
+  const lower = sorted[0];
+  const upper = sorted.at(-1);
+  return lower === undefined || upper === undefined ? undefined : { lower, upper };
+}
+
 function connectorNode(layout: DioramaLayout, connector: Connector, index: number, mesh?: MeshData): MeshNode {
   const kind = connector.kind[0]?.toUpperCase() + connector.kind.slice(1);
   const extras: Record<string, unknown> = {
@@ -409,14 +417,13 @@ function connectorNode(layout: DioramaLayout, connector: Connector, index: numbe
     from: connector.from,
     to: connector.to,
   };
-  if (connector.kind === 'ladder' || connector.kind === 'shaft') {
-    const sorted = [...connector.cells].sort((left, right) => left.y - right.y);
-    const lower = sorted[0];
-    const upper = sorted.at(-1);
-    if (lower !== undefined && upper !== undefined) {
-      extras.endpoints = [standingWorld(lower, layout.units), standingWorld(upper, layout.units)];
-      extras.gridEndpoints = [lower, upper];
-    }
+  const endpoints = verticalEndpoints(connector);
+  if (endpoints !== undefined) {
+    extras.endpoints = [
+      standingWorld(endpoints.lower, layout.units),
+      standingWorld(endpoints.upper, layout.units),
+    ];
+    extras.gridEndpoints = [endpoints.lower, endpoints.upper];
   }
   return {
     name: `${kind}_${String(index).padStart(2, '0')}`,
