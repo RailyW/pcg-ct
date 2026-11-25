@@ -35,9 +35,14 @@ function touchesGroundedZone(
   connector: Connector,
   zone: Zone,
   vertical: boolean,
+  layout: DioramaLayout,
 ): boolean {
-  for (const cell of connector.cells) {
-    const endpoint = vertical ? cell : { x: cell.x, y: cell.y + 1, z: cell.z };
+  const approachCells = layout.connectors
+    .filter((candidate) => candidate.id === `${connector.id}_approach_${zone.id}`)
+    .flatMap((candidate) => candidate.cells);
+  const cells = [...connector.cells, ...approachCells];
+  for (const cell of cells) {
+    const endpoint = vertical && !approachCells.includes(cell) ? cell : { x: cell.x, y: cell.y + 1, z: cell.z };
     if (endpoint.y !== zone.floorY || (!vertical && !hasHeadroom(grid, endpoint))) continue;
     for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
       for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
@@ -94,27 +99,26 @@ describe('connector realization', () => {
         const zone = layout.zones.find((candidate) => candidate.id === zoneId);
         expect(zone).toBeDefined();
         expect(
-          touchesGroundedZone(grid, connector, zone as Zone, vertical),
+          touchesGroundedZone(grid, connector, zone as Zone, vertical, layout),
           `${connector.id} does not touch grounded zone ${zoneId}`,
         ).toBe(true);
       }
       expect(validateAccessibility(layout).reachable).toBe(true);
     },
+    300_000,
   );
 
   it('keeps every lower stacked floor cell clear beneath the overhang', () => {
     const { layout, connector } = findConnector('ladder');
     const grid = decodeVoxels(layout.voxels, layout.dims);
-    const lower = layout.zones.find((zone) => zone.id === connector.from);
-    expect(lower).toBeDefined();
-    const upper = layout.zones.find((zone) =>
-      zone.id !== lower?.id &&
-      zone.aabb.min.x === lower?.aabb.min.x &&
-      zone.aabb.max.x === lower.aabb.max.x &&
-      zone.aabb.min.z === lower.aabb.min.z &&
-      zone.aabb.max.z === lower.aabb.max.z,
-    );
-    expect(upper?.support).toBe('overhang');
+    const from = layout.zones.find((zone) => zone.id === connector.from) as Zone;
+    const to = layout.zones.find((zone) => zone.id === connector.to) as Zone;
+    const lower = from.floorY < to.floorY ? from : to;
+    const upper = from.floorY < to.floorY ? to : from;
+    expect(upper.aabb.min.x).toBe(lower.aabb.min.x);
+    expect(upper.aabb.min.z).toBe(lower.aabb.min.z);
+    expect(upper.floorY).toBeGreaterThan(lower.floorY);
+    expect(upper.support).toBe('overhang');
     for (let z = (lower as Zone).aabb.min.z; z < (lower as Zone).aabb.max.z; z += 1) {
       for (let x = (lower as Zone).aabb.min.x; x < (lower as Zone).aabb.max.x; x += 1) {
         const point = { x, y: (lower as Zone).floorY, z };

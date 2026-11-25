@@ -13,11 +13,13 @@ describe('diorama parameters', () => {
       depth: 32,
       heightLayers: 24,
       edgeRoughness: 1,
-      zoneCount: 8,
+      cycleCount: 3,
+      lockCount: 2,
+      shortcutCount: 2,
+      verticality: 2,
       tierCount: 4,
       heightStepLayers: 2,
       cliffInset: 0,
-      bridgeCount: 2,
       connectorWidth: 2,
       poiCount: 2,
       maxRepairConnections: 4,
@@ -29,7 +31,7 @@ describe('diorama parameters', () => {
 
   it('accepts valid overrides without mutating the defaults', () => {
     const params = createDioramaParams({ width: 40, heightLayers: 20 });
-    expect(params).toMatchObject({ width: 40, depth: 32, heightLayers: 20, zoneCount: 8 });
+    expect(params).toMatchObject({ width: 40, depth: 32, heightLayers: 20, cycleCount: 3 });
     expect(DEFAULT_PARAMS.width).toBe(32);
   });
 

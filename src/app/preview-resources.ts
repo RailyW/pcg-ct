@@ -18,12 +18,15 @@ const VOXEL_COLORS: Record<SolidVoxelKind, number> = {
   bridge: 0x5ea4c9,
   ladder: 0xe3ce62,
   shaft: 0xa68bd4,
+  door: 0x8e6bd6,
+  wall: 0x6c7883,
 };
 
 const MARKER_COLORS: Record<MarkerKind, number> = {
   entrance: 0x54d6a2,
   goal: 0xef6f86,
   poi: 0xf2c14e,
+  key: 0xf1c40f,
 };
 
 export class PreviewResources {
@@ -31,6 +34,8 @@ export class PreviewResources {
   public readonly markerGeometry = new OctahedronGeometry(0.38, 0);
   private readonly voxelMaterials = new Map<SolidVoxelKind, MeshStandardMaterial>();
   private readonly markerMaterials = new Map<MarkerKind, MeshStandardMaterial>();
+  private readonly keyMaterials = new Map<number, MeshStandardMaterial>();
+  private readonly doorMaterials = new Map<string, MeshStandardMaterial>();
   private readonly unreachableMaterial = new MeshStandardMaterial({
     color: 0xe43f4f,
     emissive: 0x8b1220,
@@ -74,15 +79,60 @@ export class PreviewResources {
     return this.unreachableMaterial;
   }
 
+  /** Key gizmos share the paired lock colour. */
+  public keyMaterial(color: number): MeshStandardMaterial {
+    const existing = this.keyMaterials.get(color);
+    if (existing !== undefined) return existing;
+    const material = new MeshStandardMaterial({
+      color: new Color(color),
+      emissive: new Color(color),
+      emissiveIntensity: 0.32,
+      roughness: 0.42,
+    });
+    this.keyMaterials.set(color, material);
+    return material;
+  }
+
+  /** One material per door owner so opening a door only fades that door. */
+  public doorMaterial(ownerKey: string, color: number): MeshStandardMaterial {
+    const existing = this.doorMaterials.get(ownerKey);
+    if (existing !== undefined) return existing;
+    const material = new MeshStandardMaterial({
+      color: new Color(color),
+      emissive: new Color(color),
+      emissiveIntensity: 0.16,
+      roughness: 0.55,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.doorMaterials.set(ownerKey, material);
+    return material;
+  }
+
+  /** Rebuilt content starts fully opaque; opening fades a cloned material. */
+  public resetDoorMaterials(): void {
+    for (const material of this.doorMaterials.values()) {
+      material.transparent = true;
+      material.opacity = 0.92;
+      material.depthWrite = true;
+    }
+  }
+
   public get materialCount(): number {
-    return this.voxelMaterials.size + this.markerMaterials.size + 1;
+    return this.voxelMaterials.size + this.markerMaterials.size + 1 +
+      this.keyMaterials.size + this.doorMaterials.size;
   }
 
   public dispose(): void {
     this.boxGeometry.dispose();
     this.markerGeometry.dispose();
     this.unreachableMaterial.dispose();
-    const materials: Material[] = [...this.voxelMaterials.values(), ...this.markerMaterials.values()];
+    const materials: Material[] = [
+      ...this.voxelMaterials.values(),
+      ...this.markerMaterials.values(),
+      ...this.keyMaterials.values(),
+      ...this.doorMaterials.values(),
+    ];
     for (const material of materials) material.dispose();
   }
 }

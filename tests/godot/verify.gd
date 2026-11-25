@@ -24,6 +24,47 @@ func find_extras(node: Node, id: String) -> Node:
 			return found
 	return null
 
+func find_by_name(node: Node, target: String) -> Node:
+	if node.name == target:
+		return node
+	for child in node.get_children():
+		var found = find_by_name(child, target)
+		if found != null:
+			return found
+	return null
+
+func find_by_extras(node: Node, key: String, value: String) -> Node:
+	if node.has_meta("extras"):
+		var extras = node.get_meta("extras")
+		if extras is Dictionary and str(extras.get(key, "")) == value:
+			return node
+	for child in node.get_children():
+		var found = find_by_extras(child, key, value)
+		if found != null:
+			return found
+	return null
+
+# Godot imports a `-colonly` node as a StaticBody3D with a generated node name,
+# so identify independent door bodies through their preserved extras instead.
+func find_collision_owner(node: Node, key: String, value: String) -> Node:
+	if node is StaticBody3D and node.has_meta("extras"):
+		var extras = node.get_meta("extras")
+		if extras is Dictionary and str(extras.get("kind", "")) == "collision" and str(extras.get(key, "")) == value:
+			return node
+	for child in node.get_children():
+		var found = find_collision_owner(child, key, value)
+		if found != null:
+			return found
+	return null
+
+func collect_nodes_with_kind(node: Node, kind: String, output: Array) -> void:
+	if node.has_meta("extras"):
+		var extras = node.get_meta("extras")
+		if extras is Dictionary and str(extras.get("kind", "")) == kind:
+			output.append(node)
+	for child in node.get_children():
+		collect_nodes_with_kind(child, kind, output)
+
 func collect_engine_nodes(node: Node, bodies: Array, regions: Array) -> void:
 	if node is StaticBody3D:
 		bodies.append(node)
@@ -50,7 +91,8 @@ func reachable_without_vertical(layout: Dictionary, entrance_zone: String, targe
 		var current = queue[index]
 		index += 1
 		for connector in layout.connectors:
-			if connector.kind == "ladder" or connector.kind == "shaft":
+			# Drops are vertical links and are intentionally absent from nav meshes.
+			if connector.kind == "ladder" or connector.kind == "shaft" or connector.kind == "drop":
 				continue
 			var next = ""
 			if connector.from == current:
@@ -138,6 +180,11 @@ func verify_extras(instance: Node, layout: Dictionary) -> void:
 		if abs(bounds.position.z - zone.aabb.min.z * layout.units.cellSize) > 0.01:
 			fail("Zone floor Z origin differs " + zone.id)
 	for connector in layout.connectors:
+		if connector.kind == "drop":
+			# Drops are gameplay links only; they deliberately have no scene entity.
+			if find_extras(instance, connector.id) != null:
+				fail("Drop Connector must not generate an entity " + connector.id)
+			continue
 		var node = find_extras(instance, connector.id)
 		if node == null:
 			fail("Missing Connector extras " + connector.id)
@@ -150,14 +197,94 @@ func verify_extras(instance: Node, layout: Dictionary) -> void:
 		if connector.kind == "ladder" or connector.kind == "shaft":
 			if not extras.has("endpoints") or extras.endpoints.size() != 2:
 				fail("Vertical Connector lacks world endpoints " + connector.id)
+
+	# One Door_<n> visual and one independent Door_<n>-colonly StaticBody per lock.
+	for index in range(layout.locks.size()):
+		var lock = layout.locks[index]
+		var door_name = "Door_%02d" % (index + 1)
+		var door = find_by_name(instance, door_name)
+		if door == null or not door is MeshInstance3D:
+			fail("Missing Door mesh " + door_name + " for lock " + str(lock.id))
+		else:
+			var door_extras = door.get_meta("extras")
+			if str(door_extras.get("kind", "")) != "door":
+				fail("Door kind differs " + door_name)
+			if str(door_extras.get("id", "")) != str(lock.id):
+				fail("Door id differs " + door_name)
+			if str(door_extras.get("lockId", "")) != str(lock.id):
+				fail("Door lockId differs " + door_name)
+			if str(door_extras.get("keyId", "")) != str(lock.keyId):
+				fail("Door keyId differs " + door_name)
+			if int(door_extras.get("color", -1)) != int(lock.color):
+				fail("Door colour differs " + door_name)
+			if str(door_extras.get("connectorId", "")) != str(lock.connectorId):
+				fail("Door connectorId differs " + door_name)
+			if door_extras.get("gridCells", []).size() != lock.cells.size():
+				fail("Door gridCells size differs " + door_name)
+		var collision_name = door_name + "-colonly"
+		var door_body = find_collision_owner(instance, "lockId", str(lock.id))
+		if door_body == null:
+			fail("Missing independent door collision " + collision_name)
+		else:
+			if not door_body is StaticBody3D:
+				fail("Door collision is not a StaticBody3D " + collision_name)
+			var collision_extras = door_body.get_meta("extras")
+			if str(collision_extras.get("kind", "")) != "collision":
+				fail("Door collision kind differs " + collision_name)
+			if str(collision_extras.get("lockId", "")) != str(lock.id):
+				fail("Door collision lockId differs " + collision_name)
+			if str(collision_extras.get("keyId", "")) != str(lock.keyId):
+				fail("Door collision keyId differs " + collision_name)
+			if str(collision_extras.get("connectorId", "")) != str(lock.connectorId):
+				fail("Door collision connectorId differs " + collision_name)
+
+	# Horizontal shortcut doors derive from the realized connector entrance.
+	var shortcut_index = 0
+	for connector in layout.connectors:
+		if not connector.has("shortcut"):
+			continue
+		if connector.kind == "ladder" or connector.kind == "shaft" or connector.kind == "drop":
+			continue
+		shortcut_index += 1
+		var door_name = "Door_Shortcut_%02d" % shortcut_index
+		var door = find_by_name(instance, door_name)
+		if door == null or not door is MeshInstance3D:
+			fail("Missing shortcut Door mesh " + door_name + " for " + str(connector.id))
+			continue
+		var door_extras = door.get_meta("extras")
+		if str(door_extras.get("kind", "")) != "door":
+			fail("Shortcut Door kind differs " + door_name)
+		if str(door_extras.get("connectorId", "")) != str(connector.id):
+			fail("Shortcut Door connectorId differs " + door_name)
+		if str(door_extras.get("opensFrom", "")) != str(connector.shortcut.opensFrom):
+			fail("Shortcut Door opensFrom differs " + door_name)
+		var collision_name = door_name + "-colonly"
+		var door_body = find_collision_owner(instance, "connectorId", str(connector.id))
+		if door_body == null or not door_body is StaticBody3D:
+			fail("Missing independent shortcut collision " + collision_name)
+			continue
+		var collision_extras = door_body.get_meta("extras")
+		if str(collision_extras.get("kind", "")) != "collision":
+			fail("Shortcut collision kind differs " + collision_name)
+		if str(collision_extras.get("connectorId", "")) != str(connector.id):
+			fail("Shortcut collision connectorId differs " + collision_name)
+		if str(collision_extras.get("opensFrom", "")) != str(connector.shortcut.opensFrom):
+			fail("Shortcut collision opensFrom differs " + collision_name)
+
+	var marker_names = {}
 	for marker in layout.markers:
 		var node = find_extras(instance, marker.id)
 		if node == null or not node is Node3D:
 			fail("Missing Marker node " + marker.id)
 			continue
+		if marker_names.has(node.name):
+			fail("Duplicate Marker node name " + str(node.name))
+		marker_names[node.name] = true
 		var extras = node.get_meta("extras")
 		if str(extras.get("kind", "")) != marker.kind:
 			fail("Marker kind differs " + marker.id)
+		if marker.kind == "key" and str(extras.get("keyId", "")) != str(marker.keyId):
+			fail("Key Marker keyId differs " + marker.id)
 		var expected = Vector3(
 			(marker.position.x + 0.5) * layout.units.cellSize,
 			marker.position.y * layout.units.layerHeight,
@@ -165,6 +292,15 @@ func verify_extras(instance: Node, layout: Dictionary) -> void:
 		)
 		if node.global_position.distance_to(expected) > 0.001:
 			fail("Marker position differs " + marker.id + " actual=" + str(node.global_position) + " expected=" + str(expected))
+
+	var wall_nodes: Array = []
+	collect_nodes_with_kind(instance, "wall", wall_nodes)
+	for wall in wall_nodes:
+		var wall_extras = wall.get_meta("extras")
+		if wall_extras.get("gridCells", []).size() <= 0:
+			fail("Wall node has no gridCells " + str(wall.name))
+		if not str(wall.name).begins_with("Wall_"):
+			fail("Wall node name is not stable " + str(wall.name))
 
 func verify_navigation(instance: Node, layout: Dictionary, filename: String) -> void:
 	var entrance = {}
@@ -184,7 +320,9 @@ func verify_navigation(instance: Node, layout: Dictionary, filename: String) -> 
 	while NavigationServer3D.map_get_iteration_id(navigation_map) == 0 and waited < 300:
 		await process_frame
 		waited += 1
-	for frame in range(3):
+	# Repeated samples reuse one world navigation map; give the newly added region
+	# enough physics frames to upload before querying.
+	for frame in range(12):
 		await physics_frame
 	var source = NavigationServer3D.map_get_closest_point(navigation_map, entrance_node.global_position)
 	for marker in layout.markers:
@@ -248,6 +386,27 @@ func verify_sample(filename: String) -> void:
 				collision_faces += child.shape.get_faces().size() / 3
 	if collision_faces <= 0:
 		fail("Collision mesh is empty " + filename)
+
+	# Every lock owns a separate door StaticBody3D; static collision never absorbs them.
+	var door_bodies: Array = []
+	for body in bodies:
+		if not body.has_meta("extras"):
+			continue
+		var extras = body.get_meta("extras")
+		if extras is Dictionary and str(extras.get("kind", "")) == "collision" and (
+			extras.has("lockId") or extras.has("connectorId")
+		):
+			door_bodies.append(body)
+	if door_bodies.size() < layout.locks.size():
+		fail("Expected at least one independent door body per lock " + filename)
+	for lock in layout.locks:
+		var matching = 0
+		for body in door_bodies:
+			if str(body.get_meta("extras").get("lockId", "")) == str(lock.id):
+				matching += 1
+		if matching != 1:
+			fail("Expected exactly one independent door body for " + str(lock.id) + " got " + str(matching))
+
 	if regions.is_empty():
 		fail("No NavigationRegion3D " + filename)
 	var navigation_vertices = 0
@@ -259,6 +418,12 @@ func verify_sample(filename: String) -> void:
 	if navigation_vertices <= 0:
 		fail("Navigation mesh is empty " + filename)
 	verify_extras(instance, layout)
+	# The nav mesh intentionally includes lock/shortcut openings so it never marks
+	# them as permanent breaks. This acceptance run has no key AI, so it emulates
+	# reaching the end of progression by opening every door before walking paths.
+	for body in door_bodies:
+		body.collision_layer = 0
+		body.collision_mask = 0
 	if not regions.is_empty() and navigation_vertices > 0:
 		await verify_navigation(instance, layout, filename)
 	print("GODOT_SAMPLE_OK ", filename, " bodies=", bodies.size(), " collision_triangles=", collision_faces, " regions=", regions.size(), " nav_vertices=", navigation_vertices)

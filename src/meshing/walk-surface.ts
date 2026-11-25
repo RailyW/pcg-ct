@@ -14,9 +14,16 @@ function cellKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
 }
 
+/** Doors are conditional openings: navigation treats them as passable. */
+function passable(kind: string): boolean {
+  return kind === 'empty' || kind === 'door';
+}
+
 function supporting(grid: VoxelGrid, point: GridPoint): boolean {
   const kind = grid.get(point);
-  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft';
+  // Doors and sealing walls are never walk supports. The platform beneath a door
+  // still yields a surface, which keeps the post-unlock route connected.
+  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door' && kind !== 'wall';
 }
 
 function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): boolean {
@@ -24,7 +31,7 @@ function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): 
   const headroomLayers = Math.ceil(layout.agent.height / layout.units.layerHeight);
   if (standing.y + headroomLayers > layout.dims.y) return false;
   for (let offset = 0; offset < headroomLayers; offset += 1) {
-    if (grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }) !== 'empty') return false;
+    if (!passable(grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }))) return false;
   }
   return true;
 }
@@ -32,7 +39,7 @@ function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): 
 function hasSlopeHeadroom(layout: DioramaLayout, grid: VoxelGrid, surface: WalkSurface): boolean {
   const highest = Math.max(...surface.heights);
   for (let y = surface.support.y + 1; y < layout.dims.y; y += 1) {
-    if (grid.get({ x: surface.support.x, y, z: surface.support.z }) === 'empty') continue;
+    if (passable(grid.get({ x: surface.support.x, y, z: surface.support.z }))) continue;
     return (y - highest) * layout.units.layerHeight >= layout.agent.height - 1e-9;
   }
   return true;
@@ -105,7 +112,9 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
   }
   const stepLayers = Math.ceil(layout.agent.stepHeight / layout.units.layerHeight);
   for (const connector of layout.connectors) {
-    if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
+    // Drops are vertical gameplay links: they never contribute walk surfaces or
+    // navigation seams, because their source/target cells are standing-space cells.
+    if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
     for (const cell of connector.cells) connectorCells.set(cellKey(cell), connector.id);
     const endpoints = connectorPaths(connector).flatMap((path) => [path[0], path.at(-1)]);
     for (const endpoint of endpoints) {
@@ -144,7 +153,9 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
   }
 
   for (const connector of layout.connectors) {
-    if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
+    // Drops are vertical gameplay links: they never contribute walk surfaces or
+    // navigation seams, because their source/target cells are standing-space cells.
+    if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
     for (const path of connectorPaths(connector)) {
       const landings = new Set<string>();
       const pathNeighbors = new Map<string, Map<PathDirection, string>>();

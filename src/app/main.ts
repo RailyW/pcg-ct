@@ -10,12 +10,13 @@ import type { DioramaLayout, ParameterGroup, WorldPoint } from '../core';
 import { exportDioramaGlb, exportLayoutJson } from '../export';
 import { generateDiorama } from '../generation';
 import type { GenerationResult } from '../generation';
-import { buildDioramaMesh } from '../meshing';
 import type { DioramaMesh } from '../meshing';
 import { validateAccessibility } from '../validation';
 import type { CameraDebugState, PreviewDebugSummary } from './debug';
+import { LockPanel } from './lock-panel';
 import { STYLE_PRESETS } from './presets';
 import { DioramaPreview, type PreviewResourceStats } from './preview';
+import { buildPreviewScene, type PreviewSceneModel } from './preview-scene';
 import { PARAMETER_GROUP_LABELS, PARAMETER_LABELS, STYLE_PRESET_LABELS, UI_LABELS } from './ui/labels.zh-CN';
 import { WalkSession } from './walker';
 
@@ -25,15 +26,36 @@ if (viewport === null || status === null) throw new Error('Preview root elements
 const statusElement = status;
 
 const preview = new DioramaPreview(viewport);
+const lockPanel = new LockPanel(document.body);
 const params = createDioramaParams();
-const state = { seed: 'garden-001', preset: 'courtyard' };
+const state = { seed: 'garden-001', preset: 'courtyard', showOverlay: true, showLockPanel: true };
 let currentResult: GenerationResult | undefined;
 let currentBundle: DioramaMesh | undefined;
+let currentScene: PreviewSceneModel | undefined;
 let walkSession: WalkSession | undefined;
+
+const inventoryElement = document.querySelector<HTMLDivElement>('#inventory');
+const inventoryKeysElement = document.querySelector<HTMLSpanElement>('#inventory-keys');
+
+function updateInventory(keys: readonly string[]): void {
+  if (inventoryElement === null || inventoryKeysElement === null) return;
+  inventoryElement.hidden = keys.length === 0;
+  inventoryKeysElement.replaceChildren();
+  const locks = currentResult?.layout.locks ?? [];
+  for (const [index, keyId] of keys.entries()) {
+    const chip = document.createElement('span');
+    chip.className = 'inventory-key';
+    const lock = locks.find((candidate) => candidate.keyId === keyId);
+    if (lock !== undefined) chip.style.setProperty('--key-color', `#${lock.color.toString(16).padStart(6, '0')}`);
+    chip.textContent = lock === undefined ? keyId : `钥匙 ${index + 1}`;
+    inventoryKeysElement.appendChild(chip);
+  }
+}
 
 function disposeWalk(): void {
   walkSession?.dispose();
   walkSession = undefined;
+  updateInventory([]);
 }
 
 function updateStatus(message?: string): void {
@@ -53,10 +75,13 @@ function updateStatus(message?: string): void {
 }
 
 function applyResult(result: GenerationResult): void {
-  const bundle = buildDioramaMesh(result.layout);
-  preview.rebuild(result.layout, result.report, bundle);
+  const scene = buildPreviewScene(result.layout);
+  preview.rebuild(result.layout, result.report, scene);
+  lockPanel.render(result.layout);
+  lockPanel.setVisible(state.showLockPanel);
   currentResult = result;
-  currentBundle = bundle;
+  currentBundle = scene.bundle;
+  currentScene = scene;
   updateStatus();
 }
 
@@ -118,12 +143,18 @@ function startWalk(): void {
       updateStatus();
     }, (mode) => {
       updateStatus(mode === 'pointer' ? UI_LABELS.walkingPointer : UI_LABELS.walkingDrag);
-    });
+    }, updateInventory);
   }
   walkSession.start();
 }
 
 const gui = new GUI({ title: UI_LABELS.panel });
+gui.add(state, 'showOverlay').name(UI_LABELS.showOverlay).onChange((visible: boolean) => {
+  preview.setOverlayVisible(visible);
+});
+gui.add(state, 'showLockPanel').name(UI_LABELS.showLockPanel).onChange((visible: boolean) => {
+  lockPanel.setVisible(visible);
+});
 const presetOptions = Object.fromEntries(
   STYLE_PRESETS.map((preset) => [STYLE_PRESET_LABELS[preset.id] ?? preset.id, preset.id]),
 );
@@ -208,7 +239,9 @@ if (import.meta.env.DEV) {
     },
     stats: (): PreviewResourceStats => preview.getResourceStats(),
     summary: (): PreviewDebugSummary => {
-      if (currentResult === undefined || currentBundle === undefined) throw new Error('No generated layout is available.');
+      if (currentResult === undefined || currentBundle === undefined || currentScene === undefined) {
+        throw new Error('No generated layout is available.');
+      }
       return {
         seed: currentResult.layout.seed,
         reachable: currentResult.report.reachable,
@@ -217,6 +250,12 @@ if (import.meta.env.DEV) {
         connectors: currentResult.layout.connectors.length,
         visualTriangles: currentBundle.visualTriangles,
         voxelBoxTriangles: currentBundle.voxelBoxTriangles,
+        locks: currentResult.layout.locks.length,
+        keys: currentResult.layout.markers.filter((marker) => marker.kind === 'key').length,
+        shortcuts: currentResult.layout.connectors.filter((connector) => connector.shortcut !== undefined).length,
+        overlay: preview.getOverlayState(),
+        panelVisible: lockPanel.isVisible(),
+        synthesizedDoors: currentScene.synthesized,
       };
     },
     startWalk,
@@ -224,6 +263,22 @@ if (import.meta.env.DEV) {
     walkState: () => {
       if (walkSession === undefined) throw new Error('Walk mode is not active.');
       return walkSession.state();
+    },
+    inventory: () => walkSession?.inventoryKeys() ?? [],
+    doors: () => walkSession?.doorStates() ?? [],
+    overlay: () => ({
+      ...preview.getOverlayState(),
+      panelVisible: lockPanel.isVisible(),
+    }),
+    setOverlay: (visible: boolean) => {
+      state.showOverlay = visible;
+      preview.setOverlayVisible(visible);
+      gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
+    },
+    setLockPanel: (visible: boolean) => {
+      state.showLockPanel = visible;
+      lockPanel.setVisible(visible);
+      gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
     },
     placeWalker: (feet: WorldPoint, yaw: number): void => {
       if (walkSession === undefined) throw new Error('Walk mode is not active.');
@@ -253,6 +308,7 @@ if (import.meta.hot !== undefined) {
     disposeWalk();
     fileInput.remove();
     gui.destroy();
+    lockPanel.setVisible(false);
     preview.dispose();
     delete window.__DIORAMA_DEBUG__;
   });

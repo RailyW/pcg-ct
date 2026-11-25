@@ -106,6 +106,121 @@ h1 {
   background: rgb(139 31 45 / 90%);
 }
 
+.inventory {
+  position: fixed;
+  top: 28px;
+  right: 300px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border: 1px solid rgb(255 255 255 / 70%);
+  border-radius: 999px;
+  background: rgb(38 52 63 / 84%);
+  box-shadow: 0 8px 24px rgb(39 50 59 / 16%);
+  color: #f4f8fa;
+  font-size: 12px;
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.inventory[hidden] {
+  display: none;
+}
+
+.inventory-label {
+  color: #b8c7d1;
+}
+
+.inventory-keys {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.inventory-key {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--key-color, #f1c40f);
+  color: #1c2730;
+  font-weight: 650;
+}
+
+.lock-panel {
+  position: fixed;
+  left: 30px;
+  bottom: 24px;
+  width: 360px;
+  padding: 12px 14px 8px;
+  border: 1px solid rgb(255 255 255 / 72%);
+  border-radius: 16px;
+  background: rgb(247 250 252 / 86%);
+  box-shadow: 0 14px 40px rgb(55 71 84 / 14%);
+  backdrop-filter: blur(16px);
+  pointer-events: none;
+}
+
+.lock-panel[hidden] {
+  display: none;
+}
+
+.lock-panel-title {
+  color: #283946;
+  font-size: 12px;
+  font-weight: 680;
+  letter-spacing: 0.03em;
+}
+
+.lock-panel-legend {
+  margin-top: 3px;
+  color: #6b7b87;
+  font-size: 10px;
+}
+
+.lock-panel-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 4px;
+}
+
+.lock-panel-empty {
+  margin: 6px 0 4px;
+  color: #6b7b87;
+  font-size: 11px;
+}
+
+.lock-stage-line {
+  stroke: #d3dde4;
+  stroke-width: 1;
+}
+
+.lock-stage-label {
+  fill: #7b8b97;
+  font-size: 9px;
+}
+
+.lock-edge {
+  stroke-width: 1.4;
+}
+
+.lock-edge-oneWay,
+.lock-edge-shortcut {
+  stroke-linecap: round;
+}
+
+.lock-node-label {
+  fill: #4b5a66;
+  font-size: 8.5px;
+}
+
+.lock-node-key,
+.lock-node-door,
+.lock-node-marker {
+  filter: drop-shadow(0 1px 1px rgb(30 41 50 / 20%));
+}
+
 .lil-gui.root,
 .lil-gui.root .lil-gui {
   --background-color: rgb(247 250 252 / 92%);
@@ -145,6 +260,15 @@ h1 {
   }
 
   .legend {
+    display: none;
+  }
+
+  .inventory {
+    top: 16px;
+    right: 16px;
+  }
+
+  .lock-panel {
     display: none;
   }
 

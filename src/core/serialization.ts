@@ -1,21 +1,27 @@
 import type {
+  AgentSpec,
   Connector,
   DioramaLayout,
   GridDimensions,
   GridPoint,
+  LayoutLock,
   Marker,
+  ProgressionReport,
   SerializedVoxels,
   VoxelKind,
   Zone,
 } from './layout';
 import {
   CONNECTOR_KINDS,
+  CONNECTOR_TRAVERSALS,
   DIRECTIONS,
   LAYOUT_VERSION,
   MARKER_KINDS,
   VOXEL_KINDS,
   ZONE_SUPPORTS,
 } from './layout';
+import { MISSION_EDGE_KINDS, MISSION_NODE_ROLES } from './mission';
+import type { MissionEdge, MissionGraph, MissionNode } from './mission';
 import { validateDioramaParams } from './params';
 import { VoxelGrid, validateVoxelDimensions } from './voxel-grid';
 
@@ -220,6 +226,121 @@ export function decodeVoxels(value: unknown, dims: GridDimensions): VoxelGrid {
   return new VoxelGrid(dims, cells);
 }
 
+function readCells(value: unknown, dims: GridDimensions, path: string): GridPoint[] {
+  const values = readArray(value, path);
+  if (values.length === 0) fail(path, 'must contain at least one cell');
+  return values.map((cell, index) => {
+    const point = readPoint(cell, `${path}[${index}]`);
+    assertCellInside(point, dims, `${path}[${index}]`);
+    return point;
+  });
+}
+
+function readMission(value: unknown): MissionGraph {
+  const source = readRecord(value, 'layout.mission', ['nodes', 'edges']);
+  const nodeIds = new Set<string>();
+  const nodes = readArray(source.nodes, 'layout.mission.nodes').map((entry, index): MissionNode => {
+    const path = `layout.mission.nodes[${index}]`;
+    const node = readRecord(entry, path, ['id', 'role', 'progress', 'tier']);
+    const id = readString(node.id, `${path}.id`);
+    if (nodeIds.has(id)) fail(`${path}.id`, `duplicate mission node id ${id}`);
+    nodeIds.add(id);
+    const role = readEnum(node.role, MISSION_NODE_ROLES, `${path}.role`, 'mission node role');
+    const progress = readInteger(node.progress, `${path}.progress`);
+    const tier = readInteger(node.tier, `${path}.tier`);
+    if (progress < 0 || tier < 0) fail(path, 'progress and tier must not be negative');
+    return { id, role, progress, tier };
+  });
+  const keyIds = new Set(nodes.filter((node) => node.role === 'key').map((node) => node.id));
+  const edgeIds = new Set<string>();
+  const edges = readArray(source.edges, 'layout.mission.edges').map((entry, index): MissionEdge => {
+    const path = `layout.mission.edges[${index}]`;
+    const edge = readRecord(entry, path, ['id', 'from', 'to', 'kind', 'keyId', 'opensFrom']);
+    const id = readString(edge.id, `${path}.id`);
+    if (edgeIds.has(id)) fail(`${path}.id`, `duplicate mission edge id ${id}`);
+    edgeIds.add(id);
+    const from = readString(edge.from, `${path}.from`);
+    const to = readString(edge.to, `${path}.to`);
+    if (!nodeIds.has(from)) fail(`${path}.from`, `unknown mission node ${from}`);
+    if (!nodeIds.has(to)) fail(`${path}.to`, `unknown mission node ${to}`);
+    const kind = readEnum(edge.kind, MISSION_EDGE_KINDS, `${path}.kind`, 'mission edge kind');
+    if (kind === 'locked') {
+      const keyId = readString(edge.keyId, `${path}.keyId`);
+      if (!keyIds.has(keyId)) fail(`${path}.keyId`, `unknown key ${keyId}`);
+      if (edge.opensFrom !== undefined) fail(`${path}.opensFrom`, 'is only valid for shortcut edges');
+      return { id, from, to, kind, keyId };
+    }
+    if (edge.keyId !== undefined) fail(`${path}.keyId`, 'is only valid for locked edges');
+    if (kind === 'shortcut') {
+      const opensFrom = readString(edge.opensFrom, `${path}.opensFrom`);
+      if (!nodeIds.has(opensFrom)) fail(`${path}.opensFrom`, `unknown mission node ${opensFrom}`);
+      return { id, from, to, kind, opensFrom };
+    }
+    if (edge.opensFrom !== undefined) fail(`${path}.opensFrom`, 'is only valid for shortcut edges');
+    return { id, from, to, kind };
+  });
+  return { nodes, edges };
+}
+
+function readProgression(value: unknown, dims: GridDimensions, zoneIds: ReadonlySet<string>): ProgressionReport {
+  const source = readRecord(value, 'layout.validation.progression', [
+    'cellStages',
+    'keyOrder',
+    'criticalPath',
+    'zoneStages',
+    'metrics',
+  ]);
+  const cellStages = readArray(source.cellStages, 'layout.validation.progression.cellStages').map(
+    (entry, index) => {
+      const path = `layout.validation.progression.cellStages[${index}]`;
+      const item = readRecord(entry, path, ['cell', 'stage']);
+      const cell = readPoint(item.cell, `${path}.cell`);
+      assertCellInside(cell, dims, `${path}.cell`);
+      const stage = readInteger(item.stage, `${path}.stage`);
+      if (stage < 0) fail(`${path}.stage`, 'must not be negative');
+      return { cell, stage };
+    },
+  );
+  const keyOrder = readArray(source.keyOrder, 'layout.validation.progression.keyOrder').map(
+    (key, index) => readString(key, `layout.validation.progression.keyOrder[${index}]`),
+  );
+  const criticalPath = readArray(source.criticalPath, 'layout.validation.progression.criticalPath').map(
+    (entry, index) => {
+      const path = `layout.validation.progression.criticalPath[${index}]`;
+      const point = readPoint(entry, path);
+      assertCellInside(point, dims, path);
+      return point;
+    },
+  );
+  const zoneStageSource = readRecord(
+    source.zoneStages,
+    'layout.validation.progression.zoneStages',
+    [...zoneIds],
+  );
+  const zoneStages: Record<string, number> = {};
+  for (const zoneId of zoneIds) {
+    const stage = readInteger(
+      zoneStageSource[zoneId],
+      `layout.validation.progression.zoneStages.${zoneId}`,
+    );
+    if (stage < 0) fail(`layout.validation.progression.zoneStages.${zoneId}`, 'must not be negative');
+    zoneStages[zoneId] = stage;
+  }
+  const metricSource = readRecord(source.metrics, 'layout.validation.progression.metrics', [
+    'cyclomaticNumber',
+    'verticalOverlap',
+    'shortcutGain',
+    'criticalPathRatio',
+  ]);
+  const metrics = {
+    cyclomaticNumber: readNumber(metricSource.cyclomaticNumber, 'layout.validation.progression.metrics.cyclomaticNumber'),
+    verticalOverlap: readNumber(metricSource.verticalOverlap, 'layout.validation.progression.metrics.verticalOverlap'),
+    shortcutGain: readNumber(metricSource.shortcutGain, 'layout.validation.progression.metrics.shortcutGain'),
+    criticalPathRatio: readNumber(metricSource.criticalPathRatio, 'layout.validation.progression.metrics.criticalPathRatio'),
+  };
+  return { cellStages, keyOrder, criticalPath, zoneStages, metrics };
+}
+
 export function validateLayout(input: unknown): DioramaLayout {
   const source = readRecord(input, 'layout', [
     'version',
@@ -230,8 +351,10 @@ export function validateLayout(input: unknown): DioramaLayout {
     'voxels',
     'zones',
     'connectors',
+    'locks',
     'markers',
     'agent',
+    'mission',
     'validation',
   ]);
   if (source.version !== LAYOUT_VERSION) {
@@ -254,7 +377,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const zoneIds = new Set<string>();
   const zones = readArray(source.zones, 'layout.zones').map((value, index): Zone => {
     const path = `layout.zones[${index}]`;
-    const zone = readRecord(value, path, ['id', 'tier', 'aabb', 'floorY', 'support']);
+    const zone = readRecord(value, path, ['id', 'tier', 'aabb', 'floorY', 'support', 'role', 'stage']);
     const id = readString(zone.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
@@ -262,6 +385,9 @@ export function validateLayout(input: unknown): DioramaLayout {
     const tier = readInteger(zone.tier, `${path}.tier`);
     if (tier < 0) fail(`${path}.tier`, 'must not be negative');
     const support = readEnum(zone.support, ZONE_SUPPORTS, `${path}.support`, 'zone support');
+    const role = readEnum(zone.role, MISSION_NODE_ROLES, `${path}.role`, 'mission node role');
+    const stage = readInteger(zone.stage, `${path}.stage`);
+    if (stage < 0) fail(`${path}.stage`, 'must not be negative');
 
     const aabbValue = readRecord(zone.aabb, `${path}.aabb`, ['min', 'max']);
     const min = readPoint(aabbValue.min, `${path}.aabb.min`);
@@ -269,66 +395,136 @@ export function validateLayout(input: unknown): DioramaLayout {
     assertPointInside(min, dims, `${path}.aabb.min`);
     assertPointInside(max, dims, `${path}.aabb.max`);
     for (const axis of ['x', 'y', 'z'] as const) {
-      if (min[axis] >= max[axis]) {
-        fail(`${path}.aabb`, `${axis} minimum must be smaller than maximum`);
-      }
+      if (min[axis] >= max[axis]) fail(`${path}.aabb`, `${axis} minimum must be smaller than maximum`);
     }
     const floorY = readInteger(zone.floorY, `${path}.floorY`);
     if (floorY <= 0 || floorY > dims.y || floorY !== max.y) {
       fail(`${path}.floorY`, 'must be positive, inside the grid and equal to aabb.max.y');
     }
-    return { id, tier, aabb: { min, max }, floorY, support };
+    return { id, tier, aabb: { min, max }, floorY, support, role, stage };
   });
 
+  const connectorIds = new Set<string>();
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
-    const connector = readRecord(value, path, ['id', 'kind', 'from', 'to', 'cells', 'dir']);
+    const connector = readRecord(value, path, [
+      'id', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'lockId', 'shortcut',
+    ]);
     const id = readString(connector.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
+    connectorIds.add(id);
     const kind = readEnum(connector.kind, CONNECTOR_KINDS, `${path}.kind`, 'connector kind');
     const dir = readEnum(connector.dir, DIRECTIONS, `${path}.dir`, 'direction');
+    const traversal = readEnum(connector.traversal, CONNECTOR_TRAVERSALS, `${path}.traversal`, 'connector traversal');
     const from = readString(connector.from, `${path}.from`);
     const to = readString(connector.to, `${path}.to`);
     if (!zoneIds.has(from)) fail(`${path}.from`, `unknown zone ${from}`);
     if (!zoneIds.has(to)) fail(`${path}.to`, `unknown zone ${to}`);
-    const cellValues = readArray(connector.cells, `${path}.cells`);
-    if (cellValues.length === 0) fail(`${path}.cells`, 'must contain at least one cell');
-    const cells = cellValues.map((cell, cellIndex) => {
-      const point = readPoint(cell, `${path}.cells[${cellIndex}]`);
-      assertCellInside(point, dims, `${path}.cells[${cellIndex}]`);
-      return point;
-    });
-    return { id, kind, from, to, cells, dir };
+    const cells = readCells(connector.cells, dims, `${path}.cells`);
+    const lockId = connector.lockId === undefined ? undefined : readString(connector.lockId, `${path}.lockId`);
+    let shortcut: Connector['shortcut'];
+    if (connector.shortcut !== undefined) {
+      const shortcutSource = readRecord(connector.shortcut, `${path}.shortcut`, ['opensFrom']);
+      const opensFrom = readString(shortcutSource.opensFrom, `${path}.shortcut.opensFrom`);
+      if (!zoneIds.has(opensFrom)) fail(`${path}.shortcut.opensFrom`, `unknown zone ${opensFrom}`);
+      shortcut = { opensFrom };
+    }
+    if (lockId !== undefined && shortcut !== undefined) fail(path, 'a connector cannot be both a lock and a shortcut');
+    return {
+      id, kind, from, to, cells, dir, traversal,
+      ...(lockId === undefined ? {} : { lockId }),
+      ...(shortcut === undefined ? {} : { shortcut }),
+    };
   });
+
+  const lockIds = new Set<string>();
+  const locks = readArray(source.locks, 'layout.locks').map((value, index): LayoutLock => {
+    const path = `layout.locks[${index}]`;
+    const lock = readRecord(value, path, ['id', 'keyId', 'color', 'connectorId', 'cells']);
+    const id = readString(lock.id, `${path}.id`);
+    if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
+    elementIds.add(id);
+    lockIds.add(id);
+    const keyId = readString(lock.keyId, `${path}.keyId`);
+    const color = readInteger(lock.color, `${path}.color`);
+    if (color < 0 || color > 0xffffff) fail(`${path}.color`, 'must be a 24-bit RGB integer');
+    const connectorId = readString(lock.connectorId, `${path}.connectorId`);
+    if (!connectorIds.has(connectorId)) fail(`${path}.connectorId`, `unknown connector ${connectorId}`);
+    return { id, keyId, color, connectorId, cells: readCells(lock.cells, dims, `${path}.cells`) };
+  });
+  for (const [index, connector] of connectors.entries()) {
+    if (connector.lockId !== undefined && !lockIds.has(connector.lockId)) {
+      fail(`layout.connectors[${index}].lockId`, `unknown lock ${connector.lockId}`);
+    }
+  }
+  for (const [index, lock] of locks.entries()) {
+    if (connectors.find((connector) => connector.id === lock.connectorId)?.lockId !== lock.id) {
+      fail(`layout.locks[${index}].connectorId`, 'lock and connector references must be reciprocal');
+    }
+  }
 
   const markers = readArray(source.markers, 'layout.markers').map((value, index): Marker => {
     const path = `layout.markers[${index}]`;
-    const marker = readRecord(value, path, ['id', 'kind', 'position']);
+    const marker = readRecord(value, path, ['id', 'kind', 'position', 'keyId']);
     const id = readString(marker.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
     const kind = readEnum(marker.kind, MARKER_KINDS, `${path}.kind`, 'marker kind');
     const position = readPoint(marker.position, `${path}.position`);
     assertCellInside(position, dims, `${path}.position`);
-    return { id, kind, position };
+    const keyId = marker.keyId === undefined ? undefined : readString(marker.keyId, `${path}.keyId`);
+    if ((kind === 'key') !== (keyId !== undefined)) fail(path, 'key markers require keyId and other markers must omit it');
+    return { id, kind, position, ...(keyId === undefined ? {} : { keyId }) };
   });
 
-  const agent = readRecord(source.agent, 'layout.agent', ['height', 'radius', 'stepHeight']);
+  const agent = readRecord(source.agent, 'layout.agent', [
+    'height', 'radius', 'stepHeight', 'jumpLayers', 'maxDropLayers', 'jumpHeight', 'moveSpeed', 'gravity',
+  ]);
   const height = readNumber(agent.height, 'layout.agent.height');
   const radius = readNumber(agent.radius, 'layout.agent.radius');
   const stepHeight = readNumber(agent.stepHeight, 'layout.agent.stepHeight');
+  const jumpLayers = readInteger(agent.jumpLayers, 'layout.agent.jumpLayers');
+  const maxDropLayers = readInteger(agent.maxDropLayers, 'layout.agent.maxDropLayers');
+  const jumpHeight = readNumber(agent.jumpHeight, 'layout.agent.jumpHeight');
+  const moveSpeed = readNumber(agent.moveSpeed, 'layout.agent.moveSpeed');
+  const gravity = readNumber(agent.gravity, 'layout.agent.gravity');
   if (height <= 0 || radius <= 0 || stepHeight <= 0 || stepHeight > height) {
     fail('layout.agent', 'height, radius and stepHeight must be positive; stepHeight must not exceed height');
   }
+  if (jumpLayers < 0 || maxDropLayers < 0 || jumpHeight <= 0 || moveSpeed <= 0 || gravity <= 0) {
+    fail('layout.agent', 'jump layers must not be negative; jumpHeight, moveSpeed and gravity must be positive');
+  }
+  const agentSpec: AgentSpec = {
+    height, radius, stepHeight, jumpLayers, maxDropLayers, jumpHeight, moveSpeed, gravity,
+  };
 
-  const validation = readRecord(source.validation, 'layout.validation', ['reachable', 'deadZones']);
+  const mission = readMission(source.mission);
+  const missionNodeIds = new Set(mission.nodes.map((node) => node.id));
+  for (const zoneId of zoneIds) {
+    if (!missionNodeIds.has(zoneId)) fail('layout.mission.nodes', `missing node for zone ${zoneId}`);
+  }
+  for (const nodeId of missionNodeIds) {
+    if (!zoneIds.has(nodeId)) fail('layout.zones', `missing zone for mission node ${nodeId}`);
+  }
+  const missionKeys = new Set(mission.nodes.filter((node) => node.role === 'key').map((node) => node.id));
+  for (const [index, lock] of locks.entries()) {
+    if (!missionKeys.has(lock.keyId)) fail(`layout.locks[${index}].keyId`, `unknown key ${lock.keyId}`);
+  }
+  for (const [index, marker] of markers.entries()) {
+    if (marker.keyId !== undefined && !missionKeys.has(marker.keyId)) {
+      fail(`layout.markers[${index}].keyId`, `unknown key ${marker.keyId}`);
+    }
+  }
+
+  const validation = readRecord(source.validation, 'layout.validation', ['reachable', 'deadZones', 'progression']);
   const reachable = readBoolean(validation.reachable, 'layout.validation.reachable');
   const deadZones = readArray(validation.deadZones, 'layout.validation.deadZones').map((zone, index) => {
     const id = readString(zone, `layout.validation.deadZones[${index}]`);
     if (!zoneIds.has(id)) fail(`layout.validation.deadZones[${index}]`, `unknown zone ${id}`);
     return id;
   });
+  const progression = readProgression(validation.progression, dims, zoneIds);
 
   return {
     version: LAYOUT_VERSION,
@@ -339,9 +535,11 @@ export function validateLayout(input: unknown): DioramaLayout {
     voxels,
     zones,
     connectors,
+    locks,
     markers,
-    agent: { height, radius, stepHeight },
-    validation: { reachable, deadZones },
+    agent: agentSpec,
+    mission,
+    validation: { reachable, deadZones, progression },
   };
 }
 

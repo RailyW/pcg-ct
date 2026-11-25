@@ -3,9 +3,10 @@ import type { DioramaParams } from './layout';
 export type ParameterGroup =
   | 'map'
   | 'footprint'
-  | 'massing'
+  | 'plan'
+  | 'embed'
   | 'solidify'
-  | 'connect'
+  | 'shortcuts'
   | 'realize'
   | 'markers'
   | 'validate';
@@ -22,13 +23,15 @@ interface ParameterDefinition {
 export const PARAMETER_DEFINITIONS = [
   { key: 'width', group: 'map', defaultValue: 32, min: 24, max: 48, step: 1 },
   { key: 'depth', group: 'map', defaultValue: 32, min: 24, max: 48, step: 1 },
-  { key: 'heightLayers', group: 'map', defaultValue: 24, min: 16, max: 32, step: 1 },
+  { key: 'heightLayers', group: 'map', defaultValue: 24, min: 16, max: 40, step: 1 },
   { key: 'edgeRoughness', group: 'footprint', defaultValue: 1, min: 0, max: 2, step: 1 },
-  { key: 'zoneCount', group: 'massing', defaultValue: 8, min: 6, max: 9, step: 1 },
-  { key: 'tierCount', group: 'massing', defaultValue: 4, min: 3, max: 6, step: 1 },
-  { key: 'heightStepLayers', group: 'massing', defaultValue: 2, min: 1, max: 3, step: 1 },
+  { key: 'cycleCount', group: 'plan', defaultValue: 3, min: 1, max: 6, step: 1 },
+  { key: 'lockCount', group: 'plan', defaultValue: 2, min: 0, max: 4, step: 1 },
+  { key: 'shortcutCount', group: 'shortcuts', defaultValue: 2, min: 0, max: 4, step: 1 },
+  { key: 'verticality', group: 'embed', defaultValue: 2, min: 0, max: 3, step: 1 },
+  { key: 'tierCount', group: 'embed', defaultValue: 4, min: 3, max: 6, step: 1 },
+  { key: 'heightStepLayers', group: 'embed', defaultValue: 2, min: 1, max: 3, step: 1 },
   { key: 'cliffInset', group: 'solidify', defaultValue: 0, min: 0, max: 1, step: 1 },
-  { key: 'bridgeCount', group: 'connect', defaultValue: 2, min: 1, max: 2, step: 1 },
   { key: 'connectorWidth', group: 'realize', defaultValue: 2, min: 1, max: 2, step: 1 },
   { key: 'poiCount', group: 'markers', defaultValue: 2, min: 1, max: 3, step: 1 },
   { key: 'maxRepairConnections', group: 'validate', defaultValue: 4, min: 0, max: 8, step: 1 },

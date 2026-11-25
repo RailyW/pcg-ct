@@ -8,16 +8,34 @@ import {
   validateLayout,
 } from '../core';
 import type {
+  AgentSpec,
   Connector,
   DioramaLayout,
   DioramaParams,
   GridPoint,
+  LayoutLock,
+  Marker,
+  MissionEdge,
+  MissionGraph,
+  MissionNode,
+  MissionNodeRole,
   VoxelKind,
   Zone,
   ZoneSupport,
 } from '../core';
 
 const EXAMPLE_SIZE = 24;
+
+const EXAMPLE_AGENT: AgentSpec = {
+  height: 1.8,
+  radius: 0.3,
+  stepHeight: 0.5,
+  jumpLayers: 2,
+  maxDropLayers: 8,
+  jumpHeight: 1.25,
+  moveSpeed: 4.5,
+  gravity: 30,
+};
 
 export function createExampleLayout(
   seed: string,
@@ -54,6 +72,8 @@ export function createExampleLayout(
   const zones: Zone[] = [];
   const addZone = (
     id: string,
+    role: MissionNodeRole,
+    stage: number,
     tier: number,
     support: ZoneSupport,
     minX: number,
@@ -67,14 +87,14 @@ export function createExampleLayout(
     const max = point(maxX, floorY, maxZ);
     if (support === 'ground') fill(min, max, 'cliff');
     fill(point(minX, floorY - 1, minZ), max, 'platform');
-    zones.push({ id, tier, support, aabb: { min, max }, floorY });
+    zones.push({ id, role, stage, tier, support, aabb: { min, max }, floorY });
   };
 
-  addZone('zone_entry', 0, 'ground', 2, 8, 14, 20, 2);
-  addZone('zone_terrace', 1, 'ground', 11, 17, 14, 20, 4);
-  addZone('zone_upper', 2, 'ground', 8, 15, 5, 11, 8);
-  addZone('zone_overlook', 2, 'overhang', 18, 22, 5, 11, 8);
-  addZone('zone_summit', 3, 'overhang', 18, 22, 1, 4, 12);
+  addZone('zone_entry', 'entrance', 0, 0, 'ground', 2, 8, 14, 20, 2);
+  addZone('zone_terrace', 'lock', 0, 1, 'ground', 11, 17, 14, 20, 4);
+  addZone('zone_upper', 'normal', 1, 2, 'ground', 8, 15, 5, 11, 8);
+  addZone('zone_overlook', 'key', 1, 2, 'overhang', 18, 22, 5, 11, 8);
+  addZone('zone_summit', 'goal', 2, 3, 'overhang', 18, 22, 1, 4, 12);
 
   const rampCells: GridPoint[] = [];
   for (const z of [16, 17]) {
@@ -111,6 +131,17 @@ export function createExampleLayout(
     ladderCells.push(cell);
   }
 
+  const doorCells = [4, 5, 6, 7].map((y) => point(11, y, 17));
+  for (const cell of doorCells) grid.set(cell, 'door');
+
+  const lock: LayoutLock = {
+    id: 'lock_zone_overlook',
+    keyId: 'zone_overlook',
+    color: 0xe74c3c,
+    connectorId: 'ramp_entry_terrace',
+    cells: doorCells,
+  };
+
   const connectors: Connector[] = [
     {
       id: 'ramp_entry_terrace',
@@ -119,6 +150,8 @@ export function createExampleLayout(
       to: 'zone_terrace',
       cells: rampCells,
       dir: 'east',
+      traversal: 'both',
+      lockId: lock.id,
     },
     {
       id: 'stair_terrace_upper',
@@ -127,6 +160,7 @@ export function createExampleLayout(
       to: 'zone_upper',
       cells: stairCells,
       dir: 'north',
+      traversal: 'both',
     },
     {
       id: 'bridge_upper_overlook',
@@ -135,6 +169,7 @@ export function createExampleLayout(
       to: 'zone_overlook',
       cells: bridgeCells,
       dir: 'east',
+      traversal: 'both',
     },
     {
       id: 'ladder_overlook_summit',
@@ -143,8 +178,32 @@ export function createExampleLayout(
       to: 'zone_summit',
       cells: ladderCells,
       dir: 'up',
+      traversal: 'both',
     },
   ];
+
+  const missionNodes: MissionNode[] = zones.map((zone) => ({
+    id: zone.id,
+    role: zone.role,
+    progress: zone.stage,
+    tier: zone.tier,
+  }));
+  const missionEdges: MissionEdge[] = [
+    { id: 'edge_001_locked', from: 'zone_entry', to: 'zone_terrace', kind: 'locked', keyId: 'zone_overlook' },
+    { id: 'edge_002_open', from: 'zone_terrace', to: 'zone_upper', kind: 'open' },
+    { id: 'edge_003_open', from: 'zone_upper', to: 'zone_overlook', kind: 'open' },
+    { id: 'edge_004_open', from: 'zone_overlook', to: 'zone_summit', kind: 'open' },
+  ];
+  const mission: MissionGraph = { nodes: missionNodes, edges: missionEdges };
+
+  const markers: Marker[] = [
+    { id: 'marker_entrance', kind: 'entrance', position: point(4, 2, 16) },
+    { id: 'marker_poi', kind: 'poi', position: point(19, 8, 9) },
+    { id: 'marker_key_zone_overlook', kind: 'key', keyId: 'zone_overlook', position: point(20, 8, 7) },
+    { id: 'marker_goal', kind: 'goal', position: point(20, 12, 2) },
+  ];
+
+  const zoneStages = Object.fromEntries(zones.map((zone) => [zone.id, zone.stage]));
 
   return validateLayout({
     version: LAYOUT_VERSION,
@@ -155,12 +214,25 @@ export function createExampleLayout(
     voxels: encodeVoxels(grid),
     zones,
     connectors,
-    markers: [
-      { id: 'marker_entrance', kind: 'entrance', position: point(4, 2, 16) },
-      { id: 'marker_poi', kind: 'poi', position: point(20, 8, 8) },
-      { id: 'marker_goal', kind: 'goal', position: point(20, 12, 2) },
-    ],
-    agent: { height: 1.8, radius: 0.3, stepHeight: 0.5 },
-    validation: { reachable: true, deadZones: [] },
+    locks: [lock],
+    markers,
+    agent: { ...EXAMPLE_AGENT },
+    mission,
+    validation: {
+      reachable: true,
+      deadZones: [],
+      progression: {
+        cellStages: [],
+        keyOrder: ['zone_overlook'],
+        criticalPath: [],
+        zoneStages,
+        metrics: {
+          cyclomaticNumber: missionEdges.length - missionNodes.length + 1,
+          verticalOverlap: 0,
+          shortcutGain: 0,
+          criticalPathRatio: 0,
+        },
+      },
+    },
   });
 }

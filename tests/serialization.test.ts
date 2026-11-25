@@ -50,7 +50,7 @@ describe('Layout JSON boundary', () => {
     const layout = createExampleLayout('round-trip');
     const json = serializeLayout(layout);
     expect(deserializeLayout(json)).toEqual(layout);
-    expect(JSON.parse(json).version).toBe(1);
+    expect(JSON.parse(json).version).toBe(2);
     expect(JSON.parse(json).voxels.encoding).toBe('rle');
   });
 
@@ -109,9 +109,9 @@ describe('Layout JSON boundary', () => {
     expect(() => deserializeLayout('[]')).toThrow(/layout: expected an object/);
   });
 
-  it('rejects unsupported versions', () => {
-    expect(() => deserializeLayout(corruptedLayout((layout) => { layout.version = 2; }))).toThrow(
-      /layout\.version: unsupported version 2/,
+  it('rejects Layout v1 with a clear migration error', () => {
+    expect(() => deserializeLayout(corruptedLayout((layout) => { layout.version = 1; }))).toThrow(
+      /layout\.version: unsupported version 1; expected 2/,
     );
   });
 

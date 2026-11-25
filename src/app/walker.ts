@@ -8,11 +8,12 @@ import {
 } from 'three';
 import { Capsule } from 'three/addons/math/Capsule.js';
 import { Octree } from 'three/addons/math/Octree.js';
-import { cellCenterToWorld, gridToWorld } from '../core';
-import type { Connector, DioramaLayout, GridPoint, WorldPoint, Zone } from '../core';
+import { cellCenterToWorld, decodeVoxels, gridToWorld } from '../core';
+import type { Connector, DioramaLayout, GridPoint, VoxelGrid, VoxelKind, WorldPoint, Zone } from '../core';
 import { meshDataToGeometry } from '../export';
 import { verticalEndpoints } from '../meshing';
 import type { MeshData } from '../meshing';
+import { CollisionWorld, type DoorGroupState } from './collision-world';
 import type { DioramaPreview } from './preview';
 
 export interface MovementInput {
@@ -33,6 +34,7 @@ export interface WalkerState {
   climbing: boolean;
   respawns: number;
   collisionTriangles: number;
+  inventory: string[];
 }
 
 export type WalkLookMode = 'pointer' | 'drag';
@@ -40,6 +42,7 @@ export type WalkLookMode = 'pointer' | 'drag';
 export const DEFAULT_JUMP_HEIGHT = 1.25;
 
 const CLIMB_SPEED = 2;
+const CLIMB_DISMOUNT_COOLDOWN = 0.3;
 const COYOTE_TIME = 0.1;
 const JUMP_BUFFER = 0.1;
 const SAFE_GROUND_TIME = 0.2;
@@ -76,11 +79,14 @@ export class CapsuleController {
   public readonly capsule: Capsule;
   public readonly onFloorChanged: (() => void) | undefined;
   private readonly collisionObject: Mesh;
-  private readonly triangles: Triangle[] = [];
+  private triangles: Triangle[] = [];
+  private trianglesVersion = -1;
+  private readonly collisionWorld: CollisionWorld;
   private readonly triangleTester = new Octree();
   private readonly velocity = new Vector3();
   private readonly lastSafePoint = new Vector3();
   private readonly climbRoutes: ClimbRoute[] = [];
+  private readonly voxels: VoxelGrid;
   private readonly gravity: number;
   private readonly speed: number;
   private readonly jumpSpeed: number;
@@ -94,44 +100,47 @@ export class CapsuleController {
   private climbRoute: ClimbRoute | undefined;
   private readonly climbUpDirection = new Vector3();
   private climbDismounting = false;
+  private climbDismountTime = 0;
   private climbCooldown = 0;
+  private climbDetaching = false;
 
   public constructor(
     private readonly layout: DioramaLayout,
-    collision: MeshData,
+    collision: MeshData | CollisionWorld,
     options: { gravity?: number; speed?: number; jumpHeight?: number } = {},
   ) {
-    this.gravity = options.gravity ?? 30;
-    this.speed = options.speed ?? 4.5;
-    this.jumpSpeed = Math.sqrt(2 * this.gravity * (options.jumpHeight ?? DEFAULT_JUMP_HEIGHT));
+    const agent = layout.agent;
+    this.voxels = decodeVoxels(layout.voxels, layout.dims);
+    this.gravity = options.gravity ?? agent.gravity;
+    this.speed = options.speed ?? agent.moveSpeed;
+    this.jumpSpeed = Math.sqrt(2 * this.gravity * (options.jumpHeight ?? agent.jumpHeight));
+    this.collisionWorld = collision instanceof CollisionWorld
+      ? collision
+      : CollisionWorld.fromMesh(layout, collision);
     this.collisionObject = new Mesh(
-      meshDataToGeometry(collision),
+      meshDataToGeometry(this.collisionWorld.raycastMesh),
       new MeshBasicMaterial({ side: DoubleSide }),
     );
     this.collisionObject.updateMatrixWorld(true);
     // Greedy quads can span several Octree leaves. The blockouts are small enough that a
     // flat triangle list is fast and keeps every exported triangle in the collision set.
     let lowestSolidTop = Number.POSITIVE_INFINITY;
-    for (let index = 0; index < collision.indices.length; index += 3) {
-      const points = [0, 1, 2].map((corner) => {
-        const offset = (collision.indices[index + corner] as number) * 3;
-        return new Vector3(
-          collision.positions[offset] as number,
-          collision.positions[offset + 1] as number,
-          collision.positions[offset + 2] as number,
-        );
-      });
-      const triangle = new Triangle(points[0], points[1], points[2]);
-      this.triangles.push(triangle);
+    for (const triangle of this.collisionWorld.enabledTriangles()) {
       if (triangle.getNormal(new Vector3()).y >= SAFE_FLOOR_NORMAL_Y) {
-        lowestSolidTop = Math.min(lowestSolidTop, ...points.map((point) => point.y));
+        lowestSolidTop = Math.min(
+          lowestSolidTop,
+          triangle.a.y,
+          triangle.b.y,
+          triangle.c.y,
+        );
       }
     }
+    this.refreshTriangles();
     this.fallHeight = Number.isFinite(lowestSolidTop)
       ? lowestSolidTop - 3
       : -3 * layout.units.layerHeight;
-    const radius = layout.agent.radius;
-    this.capsule = new Capsule(new Vector3(0, radius, 0), new Vector3(0, layout.agent.height - radius, 0), radius);
+    const radius = agent.radius;
+    this.capsule = new Capsule(new Vector3(0, radius, 0), new Vector3(0, agent.height - radius, 0), radius);
     this.buildClimbRoutes();
   }
 
@@ -143,6 +152,7 @@ export class CapsuleController {
   }
 
   public update(deltaSeconds: number, input: MovementInput): void {
+    this.refreshTriangles();
     const delta = Math.min(Math.max(deltaSeconds, 0), 0.1);
     const steps = Math.max(1, Math.ceil(delta / (1 / 120)));
     const step = delta / steps;
@@ -174,6 +184,20 @@ export class CapsuleController {
 
   public get respawns(): number {
     return this.respawnCount;
+  }
+
+  public get collisionTriangles(): number {
+    return this.triangles.length;
+  }
+
+  public get doorStates(): DoorGroupState[] {
+    return this.collisionWorld.doorStates();
+  }
+
+  private refreshTriangles(): void {
+    if (this.trianglesVersion === this.collisionWorld.version) return;
+    this.triangles = this.collisionWorld.enabledTriangles();
+    this.trianglesVersion = this.collisionWorld.version;
   }
 
   public surfaceHeight(x: number, z: number, referenceY?: number): number | undefined {
@@ -223,21 +247,28 @@ export class CapsuleController {
         cells,
         lowerHeight: endpoints.lower.y * this.layout.units.layerHeight,
         upperHeight: endpoints.upper.y * this.layout.units.layerHeight,
-        upperTarget: this.landingTarget(connector, endpoints.upper),
+        upperTarget: this.landingTarget(endpoints.upper),
       });
     }
   }
 
-  private landingTarget(connector: Connector, endpoint: GridPoint): Vector3 | undefined {
-    for (const zoneId of [connector.from, connector.to]) {
-      const zone = this.layout.zones.find((candidate) => candidate.id === zoneId) as Zone | undefined;
-      if (zone?.floorY !== endpoint.y) continue;
+  private landingTarget(endpoint: GridPoint): Vector3 | undefined {
+    // The top connector cell is itself climbable, so the standable exit is an
+    // empty neighbour above solid support — either level with the top cell or,
+    // for stepped exits, one layer higher. Door and wall voxels are not standable.
+    for (const dy of [1, 0]) {
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-        const cell = { x: endpoint.x + dx, y: endpoint.y, z: endpoint.z + dz };
+        const cell = { x: endpoint.x + dx, y: endpoint.y + dy, z: endpoint.z + dz };
         if (
-          cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
-          cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z
-        ) return markerFeetPosition(cell, this.layout);
+          cell.x < 0 || cell.z < 0 || cell.y <= 0 ||
+          cell.x >= this.layout.dims.x || cell.z >= this.layout.dims.z ||
+          cell.y + 1 >= this.layout.dims.y
+        ) continue;
+        const kind = this.voxels.get(cell);
+        if (kind !== 'empty' && kind !== 'door') continue;
+        if (!isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y - 1, z: cell.z }))) continue;
+        if (isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y + 1, z: cell.z }))) continue;
+        return markerFeetPosition(cell, this.layout);
       }
     }
     return undefined;
@@ -254,7 +285,9 @@ export class CapsuleController {
     this.jumpBufferRemaining = 0;
     this.climbRoute = undefined;
     this.climbDismounting = false;
+    this.climbDismountTime = 0;
     this.climbCooldown = 0;
+    this.climbDetaching = false;
   }
 
   private capsuleCollision(stepStart: Capsule): CollisionResult {
@@ -321,6 +354,8 @@ export class CapsuleController {
   private enterClimb(route: ClimbRoute, direction: Vector3): void {
     this.climbRoute = route;
     this.climbDismounting = false;
+    this.climbDismountTime = 0;
+    this.climbDetaching = false;
     this.onFloor = false;
     this.climbUpDirection.copy(direction).normalize();
     const nearUpper = this.feet.y > (route.lowerHeight + route.upperHeight) / 2;
@@ -360,7 +395,7 @@ export class CapsuleController {
         towardLanding.y = 0;
         const descendingFromUpper = nearUpper && towardLanding.lengthSq() > 1e-10 &&
           direction.dot(towardLanding.normalize()) > 0;
-        if (!insideCell && !descendingFromUpper) continue;
+        if (!insideCell) continue;
         if (
           !descendingFromUpper && distance > 1e-6 &&
           direction.dot(toCenter.multiplyScalar(1 / distance)) <= 0
@@ -374,11 +409,12 @@ export class CapsuleController {
   private exitClimb(): void {
     this.climbRoute = undefined;
     this.climbDismounting = false;
+    this.climbDismountTime = 0;
   }
 
   private normalStep(delta: number, direction: Vector3): CollisionResult {
     const stepStart = this.capsule.clone();
-    const detaching = this.climbCooldown > 0;
+    const detaching = this.climbDetaching && this.climbCooldown > 0;
     this.velocity.x = detaching ? -this.climbUpDirection.x * CLIMB_SPEED : direction.x * this.speed;
     this.velocity.z = detaching ? -this.climbUpDirection.z * CLIMB_SPEED : direction.z * this.speed;
     this.coyoteRemaining = this.onFloor ? COYOTE_TIME : Math.max(0, this.coyoteRemaining - delta);
@@ -407,19 +443,53 @@ export class CapsuleController {
       this.velocity.y = -this.gravity * delta;
       this.exitClimb();
       this.climbCooldown = 0.2;
+      this.climbDetaching = true;
       this.jumpBufferRemaining = 0;
       return this.moveAndCollide(delta, stepStart);
     }
 
     if (this.climbDismounting) {
-      const toTarget = route.upperTarget?.clone().sub(this.feet) ?? new Vector3();
+      const landing = route.upperTarget;
+      const toTarget = landing?.clone().sub(this.feet) ?? new Vector3();
       toTarget.y = 0;
-      if (toTarget.lengthSq() > 1e-10) toTarget.normalize().multiplyScalar(CLIMB_SPEED);
-      this.velocity.x = toTarget.x;
-      this.velocity.z = toTarget.z;
-      this.velocity.y = Math.min(0, this.velocity.y) - this.gravity * delta;
+      const targetDistance = toTarget.length();
+      if (targetDistance > 1e-10) {
+        const approachSpeed = Math.min(CLIMB_SPEED, targetDistance / delta);
+        toTarget.multiplyScalar(approachSpeed / targetDistance);
+      }
+      this.climbDismountTime += delta;
+      const holdHeight = Math.max(route.upperHeight, landing?.y ?? route.upperHeight) + 0.02;
+      const needsLift = landing !== undefined && this.feet.y < holdHeight - 0.01;
+      if (
+        landing !== undefined && !needsLift && targetDistance <= 0.12 &&
+        Math.abs(this.feet.y - landing.y) <= 0.1
+      ) {
+        this.place(landing);
+        this.climbCooldown = CLIMB_DISMOUNT_COOLDOWN;
+        return this.normalStep(delta, direction);
+      }
+      const holding = landing !== undefined && this.climbDismountTime < 1.5 &&
+        (needsLift || targetDistance > 0.12);
+      if (holding && needsLift) {
+        // Clear the lip vertically before translating: sliding sideways into a
+        // step's side face wedges the capsule and sends it back down the shaft.
+        this.velocity.x = 0;
+        this.velocity.z = 0;
+        this.velocity.y = Math.min(CLIMB_SPEED, (holdHeight - this.feet.y) / delta);
+      } else if (holding) {
+        this.velocity.x = toTarget.x;
+        this.velocity.z = toTarget.z;
+        this.velocity.y = 0;
+      } else {
+        this.velocity.x = toTarget.x;
+        this.velocity.z = toTarget.z;
+        this.velocity.y = Math.min(0, this.velocity.y) - this.gravity * delta;
+      }
       const collision = this.moveAndCollide(delta, stepStart);
-      if (this.onFloor && this.feet.y >= route.upperHeight - 0.1) this.exitClimb();
+      if (this.onFloor && this.feet.y >= route.upperHeight - 0.1) {
+        this.climbCooldown = CLIMB_DISMOUNT_COOLDOWN;
+        this.exitClimb();
+      }
       return collision;
     }
 
@@ -451,7 +521,7 @@ export class CapsuleController {
     const direction = input.direction.clone();
     direction.y = 0;
     if (direction.lengthSq() > 1) direction.normalize();
-    if (!this.climbing && this.climbCooldown <= 0) {
+    if (!this.climbing && this.climbCooldown <= 0 && !this.jumpHeld) {
       const route = this.findClimbRoute(direction);
       if (route !== undefined) this.enterClimb(route, direction);
     }
@@ -469,10 +539,21 @@ export function markerFeetPosition(point: GridPoint, layout: DioramaLayout): Vec
   return new Vector3(center.x, boundary.y, center.z);
 }
 
+const PICKUP_RADIUS = 0.8;
+const SHORTCUT_CONTACT_RADIUS = 1.2;
+
+/** Voxels a capsule can stand on; ladder and shaft cells stay open to climb through. */
+function isSupportVoxel(kind: VoxelKind): boolean {
+  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door';
+}
+
 /** Pointer-lock session; physics remains in CapsuleController for deterministic acceptance probes. */
 export class WalkSession {
   private readonly controller: CapsuleController;
+  private readonly collisionWorld: CollisionWorld;
   private readonly keys = new Set<string>();
+  private readonly inventory = new Set<string>();
+  private readonly openedShortcuts = new Set<string>();
   private readonly entrance: GridPoint;
   private active = false;
   private pointerLocked = false;
@@ -482,18 +563,18 @@ export class WalkSession {
 
   public constructor(
     private readonly preview: DioramaPreview,
-    layout: DioramaLayout,
+    private readonly layout: DioramaLayout,
     private readonly onExit: () => void,
     private readonly onLookModeChange: (mode: WalkLookMode) => void,
+    private readonly onInventoryChanged: (keys: readonly string[]) => void = () => {},
   ) {
     const entrance = layout.markers.find((marker) => marker.kind === 'entrance');
     if (entrance === undefined) throw new Error('Walk mode requires an entrance marker.');
     this.entrance = entrance.position;
-    this.controller = new CapsuleController(layout, preview.collisionMesh);
-    const feet = markerFeetPosition(this.entrance, layout);
-    const supportHeight = feet.y;
-    feet.y = this.controller.surfaceHeight(feet.x, feet.z, supportHeight) ?? supportHeight;
-    this.controller.spawn(feet);
+    const scene = preview.sceneModel;
+    this.collisionWorld = new CollisionWorld(layout, scene.bundle, scene.doors, scene.wallCells);
+    this.controller = new CapsuleController(layout, this.collisionWorld);
+    this.spawnAtEntrance();
     document.addEventListener('pointerlockchange', this.pointerLockChanged);
     document.addEventListener('pointerlockerror', this.pointerLockError);
     window.addEventListener('keydown', this.keyDown, { capture: true });
@@ -508,6 +589,8 @@ export class WalkSession {
     (document.activeElement as HTMLElement | null)?.blur();
     this.active = true;
     this.keys.clear();
+    this.resetMission();
+    this.spawnAtEntrance();
     this.lastTime = performance.now();
     this.onLookModeChange('drag');
     this.preview.setWalkMode(true, this.animate);
@@ -527,6 +610,7 @@ export class WalkSession {
     if (document.pointerLockElement === this.preview.canvas) document.exitPointerLock();
     this.preview.setWalkMode(false);
     this.preview.resetCamera();
+    this.onInventoryChanged([]);
     this.onExit();
   }
 
@@ -547,7 +631,8 @@ export class WalkSession {
       onFloor: this.controller.grounded,
       climbing: this.controller.climbing,
       respawns: this.controller.respawns,
-      collisionTriangles: this.preview.collisionMesh.indices.length / 3,
+      collisionTriangles: this.controller.collisionTriangles,
+      inventory: this.inventoryKeys(),
     };
   }
 
@@ -557,6 +642,102 @@ export class WalkSession {
     this.yaw = yaw;
     this.pitch = 0;
     this.preview.setWalkPose(this.controller.eye, this.yaw, this.pitch);
+  }
+
+  public inventoryKeys(): string[] {
+    return [...this.inventory].sort();
+  }
+
+  public doorStates(): DoorGroupState[] {
+    return this.controller.doorStates;
+  }
+
+  private spawnAtEntrance(): void {
+    const feet = markerFeetPosition(this.entrance, this.layout);
+    const supportHeight = feet.y;
+    feet.y = this.controller.surfaceHeight(feet.x, feet.z, supportHeight) ?? supportHeight;
+    this.controller.spawn(feet);
+    this.preview.setWalkPose(this.controller.eye, this.yaw, this.pitch);
+  }
+
+  private resetMission(): void {
+    this.inventory.clear();
+    this.openedShortcuts.clear();
+    for (const lock of this.layout.locks) {
+      this.collisionWorld.setLockOpen(lock.id, false);
+      this.preview.setDoorOpen(`lock:${lock.id}`, false);
+    }
+    for (const connector of this.layout.connectors) {
+      if (connector.shortcut === undefined) continue;
+      this.collisionWorld.setShortcutOpen(connector.id, false);
+      this.preview.setDoorOpen(`shortcut:${connector.id}`, false);
+    }
+    this.onInventoryChanged(this.inventoryKeys());
+  }
+
+  private updateMissionState(): void {
+    const agent = this.layout.agent;
+    const feet = this.controller.feet;
+    const pickup = new Vector3(feet.x, feet.y + agent.height * 0.5, feet.z);
+    let changed = false;
+    for (const marker of this.layout.markers) {
+      if (marker.kind !== 'key' || marker.keyId === undefined || this.inventory.has(marker.keyId)) continue;
+      const anchor = gridToWorld(
+        { x: marker.position.x + 0.5, y: marker.position.y, z: marker.position.z + 0.5 },
+        this.layout.units,
+      );
+      const keyPoint = new Vector3(anchor.x, anchor.y + agent.height * 0.5, anchor.z);
+      if (pickup.distanceTo(keyPoint) > PICKUP_RADIUS) continue;
+      this.inventory.add(marker.keyId);
+      changed = true;
+    }
+    for (const lock of this.layout.locks) {
+      const open = this.inventory.has(lock.keyId);
+      if (this.collisionWorld.isLockOpen(lock.id) === open) continue;
+      this.collisionWorld.setLockOpen(lock.id, open);
+      this.preview.setDoorOpen(`lock:${lock.id}`, open);
+    }
+    for (const connector of this.layout.connectors) {
+      if (connector.shortcut === undefined || this.openedShortcuts.has(connector.id)) continue;
+      if (!this.canOpenShortcut(connector, feet)) continue;
+      this.openedShortcuts.add(connector.id);
+      this.collisionWorld.setShortcutOpen(connector.id, true);
+      this.preview.setDoorOpen(`shortcut:${connector.id}`, true);
+    }
+    if (changed) this.onInventoryChanged(this.inventoryKeys());
+  }
+
+  private canOpenShortcut(connector: Connector, feet: Vector3): boolean {
+    const opensFrom = connector.shortcut?.opensFrom;
+    if (opensFrom === undefined) return false;
+    const fromZone = this.layout.zones.find((zone) => zone.id === opensFrom);
+    const otherZone = this.layout.zones.find(
+      (zone) => zone.id === (connector.from === opensFrom ? connector.to : connector.from),
+    );
+    if (fromZone === undefined) return false;
+    const zoneCenter = (zone: Zone): Vector3 => new Vector3(
+      ((zone.aabb.min.x + zone.aabb.max.x) / 2) * this.layout.units.cellSize,
+      feet.y,
+      ((zone.aabb.min.z + zone.aabb.max.z) / 2) * this.layout.units.cellSize,
+    );
+    const insideFrom = feet.x >= fromZone.aabb.min.x - 0.5 &&
+      feet.x <= fromZone.aabb.max.x + 0.5 &&
+      feet.z >= fromZone.aabb.min.z - 0.5 &&
+      feet.z <= fromZone.aabb.max.z + 0.5;
+    const doorCells: GridPoint[] = connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop'
+      ? []
+      : (this.preview.sceneModel.doors.find((owner) => owner.connectorId === connector.id)?.cells ?? []);
+    if (doorCells.length === 0) return insideFrom;
+    const doorCenter = new Vector3();
+    for (const cell of doorCells) {
+      doorCenter.add(new Vector3(cell.x + 0.5, feet.y, cell.z + 0.5));
+    }
+    doorCenter.multiplyScalar(1 / doorCells.length);
+    if (Math.hypot(feet.x - doorCenter.x, feet.z - doorCenter.z) > SHORTCUT_CONTACT_RADIUS) return false;
+    if (otherZone === undefined) return insideFrom;
+    const fromDistance = Math.hypot(feet.x - zoneCenter(fromZone).x, feet.z - zoneCenter(fromZone).z);
+    const otherDistance = Math.hypot(feet.x - zoneCenter(otherZone).x, feet.z - zoneCenter(otherZone).z);
+    return fromDistance <= otherDistance + 0.5;
   }
 
   public dispose(): void {
@@ -627,6 +808,7 @@ export class WalkSession {
     if (this.keys.has('KeyD')) direction.add(right);
     if (this.keys.has('KeyA')) direction.sub(right);
     this.controller.update(delta, { direction, jump: this.keys.has('Space') });
+    this.updateMissionState();
     this.preview.setWalkPose(this.controller.eye, this.yaw, this.pitch);
   };
 }

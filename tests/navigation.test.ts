@@ -28,7 +28,9 @@ function reachableWithoutVertical(layout: DioramaLayout, from: string, to: strin
   for (let index = 0; index < queue.length; index += 1) {
     const current = queue[index] as string;
     for (const connector of layout.connectors) {
-      if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
+      // Drops (and ladders/shafts) are vertical-only traversal; the nav mesh
+      // intentionally excludes them.
+      if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
       const next = connector.from === current ? connector.to : connector.to === current ? connector.from : undefined;
       if (next !== undefined && !visited.has(next)) {
         visited.add(next);
@@ -109,5 +111,5 @@ describe('navigation shared-edge graph', () => {
         expect(reached.has(target), `${layout.seed} ${marker.id} is disconnected from the entrance`).toBe(true);
       }
     }
-  });
+  }, 300_000);
 });

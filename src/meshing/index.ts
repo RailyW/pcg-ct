@@ -1,4 +1,4 @@
-import { cellCenterToWorld, decodeVoxels, gridToWorld } from '../core';
+import { cellCenterToWorld, decodeVoxels, gridToWorld, shortcutDoorCells } from '../core';
 import type {
   Connector,
   DioramaLayout,
@@ -79,7 +79,28 @@ function solid(grid: VoxelGrid, point: GridPoint): boolean {
     point.z >= grid.dims.z
   ) return false;
   const kind = grid.get(point);
-  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft';
+  // Doors are exported as independent Door_<n> meshes/collision nodes. Static
+  // geometry treats their cells as open so the surrounding frames and the floor
+  // beneath them survive when a door is opened at runtime.
+  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door';
+}
+
+/** Door-local occlusion: inside a Door_<n> mesh, door cells still hide one another. */
+function solidIncludingDoor(grid: VoxelGrid, point: GridPoint): boolean {
+  if (gridCell(grid, point) === 'door') return true;
+  return solid(grid, point);
+}
+
+function gridCell(grid: VoxelGrid, point: GridPoint) {
+  if (
+    point.x < 0 ||
+    point.y < 0 ||
+    point.z < 0 ||
+    point.x >= grid.dims.x ||
+    point.y >= grid.dims.y ||
+    point.z >= grid.dims.z
+  ) return 'empty' as const;
+  return grid.get(point);
 }
 
 function sharedEdgeMatches(
@@ -94,6 +115,7 @@ function exposedFaces(
   cell: GridPoint,
   surfaces: ReadonlyMap<string, WalkSurface>,
   stepLayers: number,
+  isSolid: (grid: VoxelGrid, point: GridPoint) => boolean = solid,
 ): Face[] {
   const neighbors: readonly [FaceDirection, GridPoint][] = [
     ['top', { ...cell, y: cell.y + 1 }],
@@ -104,7 +126,7 @@ function exposedFaces(
     ['west', { ...cell, x: cell.x - 1 }],
   ];
   return neighbors.filter(([direction, neighbor]) => {
-    if (solid(grid, neighbor)) return false;
+    if (isSolid(grid, neighbor)) return false;
     const currentSurface = surfaces.get(pointKey(cell));
     if (direction === 'top' || direction === 'bottom' || currentSurface === undefined) return true;
     // The lower cell's sloped top replaces this higher cell's exposed riser.
@@ -209,6 +231,7 @@ function buildGroupMesh(
   grid: VoxelGrid,
   cells: GridPoint[],
   surfaces: ReadonlyMap<string, WalkSurface>,
+  isSolid: (grid: VoxelGrid, point: GridPoint) => boolean = solid,
 ): MeshData | undefined {
   const builder = new MeshBuilder();
   const horizontal = new Map<string, Face[]>();
@@ -220,6 +243,7 @@ function buildGroupMesh(
       cell,
       surfaces,
       Math.ceil(layout.agent.stepHeight / layout.units.layerHeight),
+      isSolid,
     )) {
       if (face.direction === 'top' || face.direction === 'bottom') {
         const plane = flatTopHeight(face, surfaces);
@@ -428,7 +452,8 @@ function connectorNode(layout: DioramaLayout, connector: Connector, index: numbe
   return {
     name: `${kind}_${String(index).padStart(2, '0')}`,
     kind: 'connector',
-    voxelKind: connector.kind,
+    // Drops are not emitted as nodes today, but keep the type honest for the helper.
+    voxelKind: connector.kind === 'drop' ? undefined : connector.kind,
     extras,
     mesh,
     children: [],
@@ -438,11 +463,18 @@ function connectorNode(layout: DioramaLayout, connector: Connector, index: numbe
 function markerNode(marker: Marker, units: LayoutUnits): MeshNode {
   const suffix = marker.kind === 'poi'
     ? marker.id.replace('marker_poi_', 'Poi_')
-    : marker.kind[0]?.toUpperCase() + marker.kind.slice(1);
+    : marker.kind === 'key'
+      ? `Key_${marker.keyId ?? marker.id}`
+      : marker.kind[0]?.toUpperCase() + marker.kind.slice(1);
   return {
     name: `Marker_${suffix}`,
     kind: 'marker',
-    extras: { kind: marker.kind, id: marker.id, gridPosition: marker.position },
+    extras: {
+      kind: marker.kind,
+      id: marker.id,
+      gridPosition: marker.position,
+      ...(marker.keyId === undefined ? {} : { keyId: marker.keyId }),
+    },
     position: standingWorld(marker.position, units),
     children: [],
   };
@@ -459,6 +491,186 @@ function groupNode(group: GroupSpec, mesh?: MeshData): MeshNode {
   };
 }
 
+/** Shared colour for shortcut doors, which have no LayoutLock of their own. */
+const SHORTCUT_DOOR_COLOR = 0x0ea5e9;
+
+interface DoorOwnerSpec {
+  name: string;
+  cells: GridPoint[];
+  extras: Record<string, unknown>;
+  collisionName: string;
+  collisionExtras: Record<string, unknown>;
+}
+
+function copyCells(cells: readonly GridPoint[]): GridPoint[] {
+  return cells.map((cell) => ({ ...cell }));
+}
+
+function insideGridCell(grid: VoxelGrid, point: GridPoint): boolean {
+  return (
+    point.x >= 0 &&
+    point.y >= 0 &&
+    point.z >= 0 &&
+    point.x < grid.dims.x &&
+    point.y < grid.dims.y &&
+    point.z < grid.dims.z
+  );
+}
+
+/**
+ * Doors are owned semantically: one node per LayoutLock plus one per horizontal
+ * shortcut. Voxel order is irrelevant; names come from the layout arrays so they
+ * stay stable across both generation and serialization round-trips.
+ */
+function doorOwnerSpecs(layout: DioramaLayout, grid: VoxelGrid): {
+  owners: DoorOwnerSpec[];
+  cellOwners: Map<string, string>;
+} {
+  const owners: DoorOwnerSpec[] = [];
+  const cellOwners = new Map<string, string>();
+  const claim = (cells: readonly GridPoint[], owner: string): void => {
+    for (const cell of cells) {
+      if (!insideGridCell(grid, cell) || grid.get(cell) !== 'door') continue;
+      const key = pointKey(cell);
+      const existing = cellOwners.get(key);
+      if (existing !== undefined && existing !== owner) {
+        throw new Error(`Door voxel ${key} is claimed by both ${existing} and ${owner}.`);
+      }
+      cellOwners.set(key, owner);
+    }
+  };
+
+  for (const [index, lock] of layout.locks.entries()) {
+    const name = `Door_${String(index + 1).padStart(2, '0')}`;
+    const declared = copyCells(lock.cells);
+    const cells = declared.filter((cell) => insideGridCell(grid, cell) && grid.get(cell) === 'door');
+    claim(declared, name);
+    owners.push({
+      name,
+      cells,
+      extras: {
+        kind: 'door',
+        id: lock.id,
+        lockId: lock.id,
+        keyId: lock.keyId,
+        color: lock.color,
+        connectorId: lock.connectorId,
+        gridCells: declared,
+      },
+      collisionName: `${name}-colonly`,
+      collisionExtras: {
+        kind: 'collision',
+        id: `${lock.id}_collision`,
+        lockId: lock.id,
+        keyId: lock.keyId,
+        connectorId: lock.connectorId,
+        gridCells: copyCells(declared),
+      },
+    });
+  }
+
+  let shortcutIndex = 0;
+  for (const connector of layout.connectors) {
+    if (connector.shortcut === undefined) continue;
+    const derived = shortcutDoorCells(connector);
+    if (derived.length === 0) continue;
+    const cells = derived.filter((cell) => insideGridCell(grid, cell) && grid.get(cell) === 'door');
+    if (cells.length === 0) continue;
+    shortcutIndex += 1;
+    const name = `Door_Shortcut_${String(shortcutIndex).padStart(2, '0')}`;
+    claim(derived, name);
+    owners.push({
+      name,
+      cells,
+      extras: {
+        kind: 'door',
+        id: `door_${connector.id}`,
+        connectorId: connector.id,
+        opensFrom: connector.shortcut.opensFrom,
+        color: SHORTCUT_DOOR_COLOR,
+        gridCells: cells.map((cell) => ({ ...cell })),
+      },
+      collisionName: `${name}-colonly`,
+      collisionExtras: {
+        kind: 'collision',
+        id: `door_${connector.id}_collision`,
+        connectorId: connector.id,
+        opensFrom: connector.shortcut.opensFrom,
+        gridCells: cells.map((cell) => ({ ...cell })),
+      },
+    });
+  }
+
+  return { owners, cellOwners };
+}
+
+function groupWallCells(cells: readonly GridPoint[]): GridPoint[][] {
+  const lookup = new Map(cells.map((cell) => [pointKey(cell), cell]));
+  const visited = new Set<string>();
+  const groups: GridPoint[][] = [];
+  const neighborOffsets = [
+    { x: 0, y: 0, z: -1 },
+    { x: 0, y: 0, z: 1 },
+    { x: -1, y: 0, z: 0 },
+    { x: 1, y: 0, z: 0 },
+    { x: 0, y: -1, z: 0 },
+    { x: 0, y: 1, z: 0 },
+  ] as const;
+  for (const start of cells) {
+    const startKey = pointKey(start);
+    if (visited.has(startKey)) continue;
+    visited.add(startKey);
+    const group: GridPoint[] = [];
+    const queue: GridPoint[] = [start];
+    for (let index = 0; index < queue.length; index += 1) {
+      const current = queue[index] as GridPoint;
+      group.push(current);
+      for (const offset of neighborOffsets) {
+        const neighbor = { x: current.x + offset.x, y: current.y + offset.y, z: current.z + offset.z };
+        const key = pointKey(neighbor);
+        const match = lookup.get(key);
+        if (match === undefined || visited.has(key)) continue;
+        visited.add(key);
+        queue.push(match);
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+function doorNode(spec: DoorOwnerSpec, mesh?: MeshData): MeshNode {
+  return {
+    name: spec.name,
+    kind: 'door',
+    voxelKind: 'door',
+    extras: spec.extras,
+    mesh,
+    children: [],
+  };
+}
+
+function doorCollisionNode(spec: DoorOwnerSpec, mesh: MeshData): MeshNode {
+  return {
+    name: spec.collisionName,
+    kind: 'collision',
+    extras: spec.collisionExtras,
+    mesh,
+    children: [],
+  };
+}
+
+function wallNode(name: string, cells: GridPoint[], mesh?: MeshData): MeshNode {
+  return {
+    name,
+    kind: 'wall',
+    voxelKind: 'wall',
+    extras: { kind: 'wall', id: name.toLowerCase(), gridCells: copyCells(cells) },
+    mesh,
+    children: [],
+  };
+}
+
 export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
   const grid = decodeVoxels(layout.voxels, layout.dims);
   const walkSurfaces = buildWalkSurfaces(layout, grid);
@@ -467,6 +679,8 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
   for (const connector of layout.connectors) {
     for (const cell of connector.cells) connectorCells.set(pointKey(cell), connector);
   }
+  const doors = doorOwnerSpecs(layout, grid);
+  const wallCells: GridPoint[] = [];
 
   const base: GroupSpec = {
     name: 'Base',
@@ -497,7 +711,8 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
   }
   const connectorGroups = new Map<string, GroupSpec>();
   for (const [index, connector] of layout.connectors.entries()) {
-    if (connector.kind === 'ladder' || connector.kind === 'shaft') continue;
+    // Ladder/shaft geometry is procedural; drops are gameplay links with no entity.
+    if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
     connectorGroups.set(connector.id, {
       name: connectorNode(layout, connector, index).name,
       kind: 'connector',
@@ -522,6 +737,16 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
           const parts = zone === undefined ? undefined : zoneParts.get(zone.id);
           if (parts === undefined) throw new Error(`No Zone owns voxel (${x}, ${y}, ${z}).`);
           parts[kind === 'platform' ? 'floor' : 'cliff'].cells.push(cell);
+          continue;
+        }
+        if (kind === 'door') {
+          if (!doors.cellOwners.has(pointKey(cell))) {
+            throw new Error(`No LayoutLock or shortcut owns door voxel (${x}, ${y}, ${z}).`);
+          }
+          continue;
+        }
+        if (kind === 'wall') {
+          wallCells.push(cell);
           continue;
         }
         const connector = connectorCells.get(pointKey(cell));
@@ -567,11 +792,31 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
   }
 
   for (const [index, connector] of layout.connectors.entries()) {
+    if (connector.kind === 'drop') continue;
     const vertical = connector.kind === 'ladder' || connector.kind === 'shaft';
     const mesh = vertical
       ? verticalMesh(layout, connector)
       : buildGroupMesh(layout, grid, connectorGroups.get(connector.id)?.cells ?? [], surfaces);
     const node = connectorNode(layout, connector, index, mesh);
+    addVisual(node);
+    root.children.push(node);
+  }
+
+  for (const spec of doors.owners) {
+    // Door-local meshing keeps internal faces hidden, while the shared static
+    // collision excludes these cells entirely.
+    const mesh = spec.cells.length === 0
+      ? undefined
+      : buildGroupMesh(layout, grid, spec.cells, surfaces, solidIncludingDoor);
+    const visual = doorNode(spec, mesh);
+    addVisual(visual);
+    root.children.push(visual);
+    if (mesh !== undefined) root.children.push(doorCollisionNode(spec, mesh));
+  }
+
+  for (const [index, cells] of groupWallCells(wallCells).entries()) {
+    const name = `Wall_${String(index + 1).padStart(2, '0')}`;
+    const node = wallNode(name, cells, buildGroupMesh(layout, grid, cells, surfaces));
     addVisual(node);
     root.children.push(node);
   }
