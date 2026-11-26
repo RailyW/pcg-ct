@@ -29,6 +29,9 @@ export type MarkerKind = (typeof MARKER_KINDS)[number];
 export const ZONE_SUPPORTS = ['ground', 'overhang'] as const;
 export type ZoneSupport = (typeof ZONE_SUPPORTS)[number];
 
+export const ZONE_ENCLOSURES = ['none', 'courtyard', 'hall'] as const;
+export type ZoneEnclosure = (typeof ZONE_ENCLOSURES)[number];
+
 export const DIRECTIONS = ['north', 'south', 'east', 'west', 'up', 'down'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
 
@@ -70,7 +73,6 @@ export interface DioramaParams {
   cliffInset: number;
   connectorWidth: number;
   poiCount: number;
-  maxRepairConnections: number;
 }
 
 export interface SerializedVoxels {
@@ -92,10 +94,12 @@ export interface Zone {
   support: ZoneSupport;
   role: MissionNodeRole;
   stage: number;
+  enclosure: ZoneEnclosure;
 }
 
 export interface Connector {
   id: string;
+  edgeId: string;
   kind: ConnectorKind;
   from: string;
   to: string;
@@ -133,6 +137,17 @@ export interface AgentSpec {
   gravity: number;
 }
 
+export const DEFAULT_AGENT_SPEC: Readonly<AgentSpec> = Object.freeze({
+  height: 1.8,
+  radius: 0.3,
+  stepHeight: 0.5,
+  jumpLayers: 2,
+  maxDropLayers: 8,
+  jumpHeight: 1.25,
+  moveSpeed: 4.5,
+  gravity: 30,
+});
+
 export interface CellStage {
   cell: GridPoint;
   stage: number;
@@ -153,10 +168,25 @@ export interface ProgressionReport {
   metrics: ProgressionMetrics;
 }
 
+export interface ValidationIssue {
+  code: 'unreachable' | 'lock-bypass' | 'one-way-trap' | 'key-behind-lock' | 'ineffective-shortcut';
+  message: string;
+  cells?: GridPoint[];
+}
+
+export interface Degradation {
+  feature: 'vista' | 'altRoute' | 'shortcutLoop' | 'lock' | 'cycle' | 'shortcut';
+  requested: number;
+  realized: number;
+  reason: string;
+}
+
 export interface ValidationSummary {
   reachable: boolean;
   deadZones: string[];
   progression: ProgressionReport;
+  degradations: Degradation[];
+  issues: ValidationIssue[];
 }
 
 export interface DioramaLayout {

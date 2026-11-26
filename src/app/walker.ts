@@ -8,8 +8,8 @@ import {
 } from 'three';
 import { Capsule } from 'three/addons/math/Capsule.js';
 import { Octree } from 'three/addons/math/Octree.js';
-import { cellCenterToWorld, decodeVoxels, gridToWorld } from '../core';
-import type { Connector, DioramaLayout, GridPoint, VoxelGrid, VoxelKind, WorldPoint, Zone } from '../core';
+import { canOpenShortcut as canOpenShortcutCell, cellCenterToWorld, decodeVoxels, gridToWorld, isKeyPickupCell } from '../core';
+import type { Connector, DioramaLayout, GridPoint, VoxelGrid, VoxelKind, WorldPoint } from '../core';
 import { meshDataToGeometry } from '../export';
 import { verticalEndpoints } from '../meshing';
 import type { MeshData } from '../meshing';
@@ -41,8 +41,26 @@ export type WalkLookMode = 'pointer' | 'drag';
 
 export const DEFAULT_JUMP_HEIGHT = 1.25;
 
-const CLIMB_SPEED = 2;
-const CLIMB_DISMOUNT_COOLDOWN = 0.3;
+const CLIMB_TUNING = Object.freeze({
+  /** Existing controller contract: two metres per second along the ladder. */
+  speed: 2,
+  /** 0.3 s prevents immediate reattachment after a successful dismount. */
+  dismountCooldown: 0.3,
+  /** 0.2 s separates a Space detach from the next grab. */
+  detachCooldown: 0.2,
+  /** 1.5 s bounds automatic lip clearance before ordinary gravity resumes. */
+  dismountTimeout: 1.5,
+  /** 0.12 m is the horizontal arrival tolerance; arrival never teleports the capsule. */
+  arrivalTolerance: 0.12,
+  /** 0.1 m vertical tolerance matches the existing floor-contact tolerance. */
+  verticalTolerance: 0.1,
+  /** 0.02 m lifts the feet just above the lip before horizontal collision movement. */
+  lipClearance: 0.02,
+  /** The input must point at least 60 degrees toward the climbing face. */
+  attachmentDot: 0.5,
+  /** Climb volume padding = radius + 0.1 m from the capsule contract. */
+  volumePadding: 0.1,
+});
 const COYOTE_TIME = 0.1;
 const JUMP_BUFFER = 0.1;
 const SAFE_GROUND_TIME = 0.2;
@@ -62,6 +80,8 @@ interface ClimbRoute {
   lowerHeight: number;
   upperHeight: number;
   upperTarget: Vector3 | undefined;
+  lowerFacing: Vector3;
+  upperFacing: Vector3;
 }
 
 interface Contact {
@@ -225,7 +245,7 @@ export class CapsuleController {
   }
 
   private buildClimbRoutes(): void {
-    const expansion = this.layout.agent.radius + 0.1;
+    const expansion = this.layout.agent.radius + CLIMB_TUNING.volumePadding;
     for (const connector of this.layout.connectors) {
       const endpoints = verticalEndpoints(connector);
       if (endpoints === undefined) continue;
@@ -243,16 +263,36 @@ export class CapsuleController {
           max: new Vector3(max.x + expansion, max.y, max.z + expansion),
         };
       });
+      const fromZone = this.layout.zones.find((zone) => zone.id === connector.from);
+      const toZone = this.layout.zones.find((zone) => zone.id === connector.to);
+      const lowerZone = fromZone !== undefined && toZone !== undefined
+        ? (fromZone.floorY <= toZone.floorY ? fromZone : toZone)
+        : undefined;
+      const upperZone = fromZone !== undefined && toZone !== undefined
+        ? (fromZone.floorY > toZone.floorY ? fromZone : toZone)
+        : undefined;
+      const facing = (endpoint: GridPoint, zone: typeof lowerZone): Vector3 => {
+        const center = cellCenterToWorld(endpoint, this.layout.units);
+        if (zone === undefined) return new Vector3();
+        const direction = new Vector3(
+          center.x - ((zone.aabb.min.x + zone.aabb.max.x) / 2) * this.layout.units.cellSize,
+          0,
+          center.z - ((zone.aabb.min.z + zone.aabb.max.z) / 2) * this.layout.units.cellSize,
+        );
+        return direction.lengthSq() > 1e-10 ? direction.normalize() : direction;
+      };
       this.climbRoutes.push({
         cells,
         lowerHeight: endpoints.lower.y * this.layout.units.layerHeight,
         upperHeight: endpoints.upper.y * this.layout.units.layerHeight,
-        upperTarget: this.landingTarget(endpoints.upper),
+        upperTarget: this.landingTarget(endpoints.upper, connector),
+        lowerFacing: facing(endpoints.lower, lowerZone),
+        upperFacing: facing(endpoints.upper, upperZone),
       });
     }
   }
 
-  private landingTarget(endpoint: GridPoint): Vector3 | undefined {
+  private landingTarget(endpoint: GridPoint, connector: Connector): Vector3 | undefined {
     // The top connector cell is itself climbable, so the standable exit is an
     // empty neighbour above solid support — either level with the top cell or,
     // for stepped exits, one layer higher. Door and wall voxels are not standable.
@@ -266,6 +306,18 @@ export class CapsuleController {
         ) continue;
         const kind = this.voxels.get(cell);
         if (kind !== 'empty' && kind !== 'door') continue;
+        const belongsToEndpoint = this.layout.zones.some((zone) =>
+          (zone.id === connector.from || zone.id === connector.to) && cell.y === zone.floorY &&
+          cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
+          cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
+        const belongsToConnection = this.layout.connectors.some((candidate) =>
+          candidate.edgeId === connector.edgeId && candidate.cells.some((owned) => {
+            const standing = candidate.kind === 'ladder' || candidate.kind === 'shaft' || candidate.kind === 'drop'
+              ? owned
+              : { ...owned, y: owned.y + 1 };
+            return standing.x === cell.x && standing.y === cell.y && standing.z === cell.z;
+          }));
+        if (!belongsToEndpoint && !belongsToConnection) continue;
         if (!isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y - 1, z: cell.z }))) continue;
         if (isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y + 1, z: cell.z }))) continue;
         return markerFeetPosition(cell, this.layout);
@@ -391,15 +443,9 @@ export class CapsuleController {
           position.z >= cell.source.z * this.layout.units.cellSize &&
           position.z <= (cell.source.z + 1) * this.layout.units.cellSize;
         const nearUpper = feet.y > (route.lowerHeight + route.upperHeight) / 2;
-        const towardLanding = route.upperTarget?.clone().sub(feet) ?? new Vector3();
-        towardLanding.y = 0;
-        const descendingFromUpper = nearUpper && towardLanding.lengthSq() > 1e-10 &&
-          direction.dot(towardLanding.normalize()) > 0;
         if (!insideCell) continue;
-        if (
-          !descendingFromUpper && distance > 1e-6 &&
-          direction.dot(toCenter.multiplyScalar(1 / distance)) <= 0
-        ) continue;
+        const ladderFacing = nearUpper ? route.upperFacing : route.lowerFacing;
+        if (direction.dot(ladderFacing) <= CLIMB_TUNING.attachmentDot) continue;
         if (best === undefined || distance < best.distance) best = { route, distance };
       }
     }
@@ -415,8 +461,8 @@ export class CapsuleController {
   private normalStep(delta: number, direction: Vector3): CollisionResult {
     const stepStart = this.capsule.clone();
     const detaching = this.climbDetaching && this.climbCooldown > 0;
-    this.velocity.x = detaching ? -this.climbUpDirection.x * CLIMB_SPEED : direction.x * this.speed;
-    this.velocity.z = detaching ? -this.climbUpDirection.z * CLIMB_SPEED : direction.z * this.speed;
+    this.velocity.x = detaching ? -this.climbUpDirection.x * CLIMB_TUNING.speed : direction.x * this.speed;
+    this.velocity.z = detaching ? -this.climbUpDirection.z * CLIMB_TUNING.speed : direction.z * this.speed;
     this.coyoteRemaining = this.onFloor ? COYOTE_TIME : Math.max(0, this.coyoteRemaining - delta);
     if (this.jumpBufferRemaining > 0 && (this.onFloor || this.coyoteRemaining > 0)) {
       this.velocity.y = this.jumpSpeed;
@@ -439,10 +485,10 @@ export class CapsuleController {
     const route = this.climbRoute as ClimbRoute;
     const stepStart = this.capsule.clone();
     if (jumpPressed) {
-      this.velocity.copy(this.climbUpDirection).multiplyScalar(-CLIMB_SPEED);
+      this.velocity.copy(this.climbUpDirection).multiplyScalar(-CLIMB_TUNING.speed);
       this.velocity.y = -this.gravity * delta;
       this.exitClimb();
-      this.climbCooldown = 0.2;
+      this.climbCooldown = CLIMB_TUNING.detachCooldown;
       this.climbDetaching = true;
       this.jumpBufferRemaining = 0;
       return this.moveAndCollide(delta, stepStart);
@@ -454,28 +500,28 @@ export class CapsuleController {
       toTarget.y = 0;
       const targetDistance = toTarget.length();
       if (targetDistance > 1e-10) {
-        const approachSpeed = Math.min(CLIMB_SPEED, targetDistance / delta);
+        const approachSpeed = Math.min(CLIMB_TUNING.speed, targetDistance / delta);
         toTarget.multiplyScalar(approachSpeed / targetDistance);
       }
       this.climbDismountTime += delta;
-      const holdHeight = Math.max(route.upperHeight, landing?.y ?? route.upperHeight) + 0.02;
+      const holdHeight = Math.max(route.upperHeight, landing?.y ?? route.upperHeight) + CLIMB_TUNING.lipClearance;
       const needsLift = landing !== undefined && this.feet.y < holdHeight - 0.01;
       if (
-        landing !== undefined && !needsLift && targetDistance <= 0.12 &&
-        Math.abs(this.feet.y - landing.y) <= 0.1
+        landing !== undefined && !needsLift && targetDistance <= CLIMB_TUNING.arrivalTolerance &&
+        Math.abs(this.feet.y - landing.y) <= CLIMB_TUNING.verticalTolerance
       ) {
-        this.place(landing);
-        this.climbCooldown = CLIMB_DISMOUNT_COOLDOWN;
+        this.climbCooldown = CLIMB_TUNING.dismountCooldown;
+        this.exitClimb();
         return this.normalStep(delta, direction);
       }
-      const holding = landing !== undefined && this.climbDismountTime < 1.5 &&
-        (needsLift || targetDistance > 0.12);
+      const holding = landing !== undefined && this.climbDismountTime < CLIMB_TUNING.dismountTimeout &&
+        (needsLift || targetDistance > CLIMB_TUNING.arrivalTolerance);
       if (holding && needsLift) {
         // Clear the lip vertically before translating: sliding sideways into a
         // step's side face wedges the capsule and sends it back down the shaft.
         this.velocity.x = 0;
         this.velocity.z = 0;
-        this.velocity.y = Math.min(CLIMB_SPEED, (holdHeight - this.feet.y) / delta);
+        this.velocity.y = Math.min(CLIMB_TUNING.speed, (holdHeight - this.feet.y) / delta);
       } else if (holding) {
         this.velocity.x = toTarget.x;
         this.velocity.z = toTarget.z;
@@ -486,8 +532,8 @@ export class CapsuleController {
         this.velocity.y = Math.min(0, this.velocity.y) - this.gravity * delta;
       }
       const collision = this.moveAndCollide(delta, stepStart);
-      if (this.onFloor && this.feet.y >= route.upperHeight - 0.1) {
-        this.climbCooldown = CLIMB_DISMOUNT_COOLDOWN;
+      if (this.onFloor && this.feet.y >= route.upperHeight - CLIMB_TUNING.verticalTolerance) {
+        this.climbCooldown = CLIMB_TUNING.dismountCooldown;
         this.exitClimb();
       }
       return collision;
@@ -509,7 +555,7 @@ export class CapsuleController {
 
     this.velocity.x = 0;
     this.velocity.z = 0;
-    this.velocity.y = vertical * CLIMB_SPEED;
+    this.velocity.y = vertical * CLIMB_TUNING.speed;
     const collision = this.moveAndCollide(delta, stepStart);
     if (this.feet.y <= route.lowerHeight + 1e-4 && vertical < 0) this.exitClimb();
     return collision;
@@ -521,7 +567,7 @@ export class CapsuleController {
     const direction = input.direction.clone();
     direction.y = 0;
     if (direction.lengthSq() > 1) direction.normalize();
-    if (!this.climbing && this.climbCooldown <= 0 && !this.jumpHeld) {
+    if (!this.climbing && this.climbCooldown <= 0) {
       const route = this.findClimbRoute(direction);
       if (route !== undefined) this.enterClimb(route, direction);
     }
@@ -538,9 +584,6 @@ export function markerFeetPosition(point: GridPoint, layout: DioramaLayout): Vec
   const boundary = gridToWorld({ x: 0, y: point.y, z: 0 }, layout.units);
   return new Vector3(center.x, boundary.y, center.z);
 }
-
-const PICKUP_RADIUS = 0.8;
-const SHORTCUT_CONTACT_RADIUS = 1.2;
 
 /** Voxels a capsule can stand on; ladder and shaft cells stay open to climb through. */
 function isSupportVoxel(kind: VoxelKind): boolean {
@@ -676,18 +719,16 @@ export class WalkSession {
   }
 
   private updateMissionState(): void {
-    const agent = this.layout.agent;
     const feet = this.controller.feet;
-    const pickup = new Vector3(feet.x, feet.y + agent.height * 0.5, feet.z);
+    const feetCell = {
+      x: Math.floor(feet.x / this.layout.units.cellSize),
+      y: Math.round(feet.y / this.layout.units.layerHeight),
+      z: Math.floor(feet.z / this.layout.units.cellSize),
+    };
     let changed = false;
     for (const marker of this.layout.markers) {
       if (marker.kind !== 'key' || marker.keyId === undefined || this.inventory.has(marker.keyId)) continue;
-      const anchor = gridToWorld(
-        { x: marker.position.x + 0.5, y: marker.position.y, z: marker.position.z + 0.5 },
-        this.layout.units,
-      );
-      const keyPoint = new Vector3(anchor.x, anchor.y + agent.height * 0.5, anchor.z);
-      if (pickup.distanceTo(keyPoint) > PICKUP_RADIUS) continue;
+      if (!isKeyPickupCell(feetCell, marker)) continue;
       this.inventory.add(marker.keyId);
       changed = true;
     }
@@ -699,45 +740,12 @@ export class WalkSession {
     }
     for (const connector of this.layout.connectors) {
       if (connector.shortcut === undefined || this.openedShortcuts.has(connector.id)) continue;
-      if (!this.canOpenShortcut(connector, feet)) continue;
+      if (!canOpenShortcutCell(feetCell, connector, this.layout.zones)) continue;
       this.openedShortcuts.add(connector.id);
       this.collisionWorld.setShortcutOpen(connector.id, true);
       this.preview.setDoorOpen(`shortcut:${connector.id}`, true);
     }
     if (changed) this.onInventoryChanged(this.inventoryKeys());
-  }
-
-  private canOpenShortcut(connector: Connector, feet: Vector3): boolean {
-    const opensFrom = connector.shortcut?.opensFrom;
-    if (opensFrom === undefined) return false;
-    const fromZone = this.layout.zones.find((zone) => zone.id === opensFrom);
-    const otherZone = this.layout.zones.find(
-      (zone) => zone.id === (connector.from === opensFrom ? connector.to : connector.from),
-    );
-    if (fromZone === undefined) return false;
-    const zoneCenter = (zone: Zone): Vector3 => new Vector3(
-      ((zone.aabb.min.x + zone.aabb.max.x) / 2) * this.layout.units.cellSize,
-      feet.y,
-      ((zone.aabb.min.z + zone.aabb.max.z) / 2) * this.layout.units.cellSize,
-    );
-    const insideFrom = feet.x >= fromZone.aabb.min.x - 0.5 &&
-      feet.x <= fromZone.aabb.max.x + 0.5 &&
-      feet.z >= fromZone.aabb.min.z - 0.5 &&
-      feet.z <= fromZone.aabb.max.z + 0.5;
-    const doorCells: GridPoint[] = connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop'
-      ? []
-      : (this.preview.sceneModel.doors.find((owner) => owner.connectorId === connector.id)?.cells ?? []);
-    if (doorCells.length === 0) return insideFrom;
-    const doorCenter = new Vector3();
-    for (const cell of doorCells) {
-      doorCenter.add(new Vector3(cell.x + 0.5, feet.y, cell.z + 0.5));
-    }
-    doorCenter.multiplyScalar(1 / doorCells.length);
-    if (Math.hypot(feet.x - doorCenter.x, feet.z - doorCenter.z) > SHORTCUT_CONTACT_RADIUS) return false;
-    if (otherZone === undefined) return insideFrom;
-    const fromDistance = Math.hypot(feet.x - zoneCenter(fromZone).x, feet.z - zoneCenter(fromZone).z);
-    const otherDistance = Math.hypot(feet.x - zoneCenter(otherZone).x, feet.z - zoneCenter(otherZone).z);
-    return fromDistance <= otherDistance + 0.5;
   }
 
   public dispose(): void {

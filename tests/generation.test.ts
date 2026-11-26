@@ -68,11 +68,10 @@ describe('deterministic Layout v2 generation pipeline', () => {
   }>([
     { overrides: { cycleCount: 4 }, unchanged: ['footprint'] },
     { overrides: { verticality: 3 }, unchanged: ['footprint', 'plan'] },
-    { overrides: { cliffInset: 1 }, unchanged: ['footprint', 'plan', 'embed'] },
-    { overrides: { connectorWidth: 1 }, unchanged: ['footprint', 'plan', 'embed', 'solidify'] },
-    { overrides: { shortcutCount: 3 }, unchanged: ['footprint', 'plan', 'embed', 'solidify', 'realize'] },
-    { overrides: { poiCount: 3 }, unchanged: ['footprint', 'plan', 'embed', 'solidify', 'realize', 'shortcuts', 'seal'] },
-    { overrides: { maxRepairConnections: 0 }, unchanged: ['footprint', 'plan', 'embed', 'solidify', 'realize', 'shortcuts', 'seal', 'markers'] },
+    { overrides: { cliffInset: 1 }, unchanged: ['footprint', 'plan', 'embed', 'shortcuts'] },
+    { overrides: { connectorWidth: 1 }, unchanged: ['footprint', 'plan'] },
+    { overrides: { shortcutCount: 3 }, unchanged: ['footprint', 'plan', 'embed'] },
+    { overrides: { poiCount: 3 }, unchanged: ['footprint', 'plan', 'embed', 'shortcuts', 'solidify', 'realize', 'enclose'] },
   ])('keeps earlier pass outputs unchanged for $overrides', ({ overrides, unchanged }) => {
     const baseline = generateDiorama('pass-isolation');
     const changed = generateDiorama('pass-isolation', overrides);

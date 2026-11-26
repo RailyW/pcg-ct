@@ -572,7 +572,7 @@ function doorOwnerSpecs(layout: DioramaLayout, grid: VoxelGrid): {
   let shortcutIndex = 0;
   for (const connector of layout.connectors) {
     if (connector.shortcut === undefined) continue;
-    const derived = shortcutDoorCells(connector);
+    const derived = shortcutDoorCells(connector, layout.zones);
     if (derived.length === 0) continue;
     const cells = derived.filter((cell) => insideGridCell(grid, cell) && grid.get(cell) === 'door');
     if (cells.length === 0) continue;

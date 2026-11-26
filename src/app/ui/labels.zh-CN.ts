@@ -14,7 +14,6 @@ export const PARAMETER_LABELS: Record<keyof DioramaParams, string> = {
   cliffInset: '崖壁内缩（格）',
   connectorWidth: '通道最大宽度（格）',
   poiCount: '兴趣点数量',
-  maxRepairConnections: '最大补救连接数',
 };
 
 export const PARAMETER_GROUP_LABELS: Record<ParameterGroup, string> = {
@@ -26,7 +25,6 @@ export const PARAMETER_GROUP_LABELS: Record<ParameterGroup, string> = {
   shortcuts: '近路补全',
   realize: '通道实现',
   markers: '标记点',
-  validate: '可达性修复',
 };
 
 export const STYLE_PRESET_LABELS: Record<string, string> = {

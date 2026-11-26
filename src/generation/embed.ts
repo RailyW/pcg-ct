@@ -1,433 +1,445 @@
-import type {
-  MissionEdge,
-  MissionGraph,
-  MissionNode,
-  Rng,
-} from '../core';
+import type { MissionEdge, MissionGraph, MissionNode, Rng, Zone } from '../core';
 import { availableTierCount } from './plan';
+import { collectConservativeSurfaces, templateSatisfiesIsolation } from './isolation';
+import {
+  BASE_FLOOR,
+  PLOT_SIZE,
+  PLOT_STRIDE,
+  createConnectionTemplates,
+  createPort,
+  directionBetween,
+  oppositeDirection,
+  placeTemplate,
+  pointKey,
+  portKey,
+} from './templates';
+import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
+import { headroomLayers, stackGapLayers } from '../validation/physics';
 import type { GenContext, GenerationPass } from './types';
 
-const PLOT_SIZE = 6;
-const FLOOR_CLEARANCE = 5;
-const LOCK_COLORS = [0xe74c3c, 0x3498db, 0xf1c40f, 0x9b59b6] as const;
+export const EMBED_NODE_BUDGET = 20000;
+export const EMBED_WEIGHTS = Object.freeze({
+  stackedPair: 1,
+  risingEdge: 1,
+  goalHighestTier: 2,
+  usedColumn: -1,
+});
 
-interface Slot {
+interface Column {
   plotX: number;
   plotZ: number;
+  minX: number;
+  minZ: number;
+}
+
+export interface EmbedSlot {
+  column: Column;
   tier: number;
 }
 
-function slotKey(slot: Slot): string {
-  return `${slot.plotX},${slot.plotZ},${slot.tier}`;
-}
+export type EmbedAssignment = ReadonlyMap<string, EmbedSlot>;
 
-function plotKey(slot: Slot): string {
-  return `${slot.plotX},${slot.plotZ}`;
-}
-
-class DisjointSets {
-  private readonly parents = new Map<string, string>();
-
-  public constructor(ids: readonly string[]) {
-    for (const id of ids) this.parents.set(id, id);
+function columns(ctx: GenContext): Column[] {
+  let minX = ctx.dims.x;
+  let minZ = ctx.dims.z;
+  let maxX = 0;
+  let maxZ = 0;
+  for (let z = 0; z < ctx.dims.z; z += 1) {
+    for (let x = 0; x < ctx.dims.x; x += 1) {
+      if (ctx.footprint[x + ctx.dims.x * z] === 0) continue;
+      minX = Math.min(minX, x);
+      minZ = Math.min(minZ, z);
+      maxX = Math.max(maxX, x + 1);
+      maxZ = Math.max(maxZ, z + 1);
+    }
   }
-
-  public find(id: string): string {
-    const parent = this.parents.get(id) as string;
-    if (parent === id) return id;
-    const root = this.find(parent);
-    this.parents.set(id, root);
-    return root;
-  }
-
-  public union(left: string, right: string): void {
-    this.parents.set(this.find(right), this.find(left));
-  }
-}
-
-function shuffled<T>(values: readonly T[], rng: Rng): T[] {
-  const result = [...values];
-  for (let index = result.length - 1; index > 0; index -= 1) {
-    const other = rng.int(0, index + 1);
-    [result[index], result[other]] = [result[other] as T, result[index] as T];
+  const countX = Math.floor((maxX - minX - PLOT_SIZE) / PLOT_STRIDE) + 1;
+  const countZ = Math.floor((maxZ - minZ - PLOT_SIZE) / PLOT_STRIDE) + 1;
+  if (countX <= 0 || countZ <= 0) return [];
+  const startX = minX + Math.floor((maxX - minX - ((countX - 1) * PLOT_STRIDE + PLOT_SIZE)) / 2);
+  const startZ = minZ + Math.floor((maxZ - minZ - ((countZ - 1) * PLOT_STRIDE + PLOT_SIZE)) / 2);
+  const result: Column[] = [];
+  for (let plotZ = 0; plotZ < countZ; plotZ += 1) {
+    for (let plotX = 0; plotX < countX; plotX += 1) {
+      const column = { plotX, plotZ, minX: startX + plotX * PLOT_STRIDE, minZ: startZ + plotZ * PLOT_STRIDE };
+      let valid = true;
+      for (let z = column.minZ; z < column.minZ + PLOT_SIZE && valid; z += 1) {
+        for (let x = column.minX; x < column.minX + PLOT_SIZE; x += 1) {
+          if (ctx.footprint[x + ctx.dims.x * z] === 0) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (valid) result.push(column);
+    }
   }
   return result;
 }
 
-function fixedTiers(graph: MissionGraph, tierCount: number): Map<string, number> | undefined {
-  const fixed = new Map<string, number>();
-  const set = (id: string, tier: number): boolean => {
-    if (tier >= tierCount) return false;
-    const previous = fixed.get(id);
-    if (previous !== undefined && previous !== tier) return false;
-    fixed.set(id, tier);
-    return true;
+function sameColumn(left: EmbedSlot, right: EmbedSlot): boolean {
+  return left.column === right.column;
+}
+
+function adjacent(left: EmbedSlot, right: EmbedSlot): boolean {
+  return Math.abs(left.column.plotX - right.column.plotX) +
+    Math.abs(left.column.plotZ - right.column.plotZ) === 1;
+}
+
+function makeZone(ctx: GenContext, node: MissionNode, slot: EmbedSlot): Zone {
+  const floorY = BASE_FLOOR + slot.tier * ctx.params.heightStepLayers;
+  return {
+    id: node.id,
+    tier: slot.tier,
+    role: node.role,
+    stage: ctx.missionStages.get(node.id) ?? 0,
+    support: 'overhang',
+    enclosure: 'none',
+    floorY,
+    aabb: {
+      min: { x: slot.column.minX, y: floorY - 1, z: slot.column.minZ },
+      max: { x: slot.column.minX + PLOT_SIZE, y: floorY, z: slot.column.minZ + PLOT_SIZE },
+    },
   };
-  const entrance = graph.nodes.find((candidate) => candidate.role === 'entrance');
-  const goal = graph.nodes.find((candidate) => candidate.role === 'goal');
-  if (entrance !== undefined && !set(entrance.id, 0)) return undefined;
-  if (goal !== undefined && !set(goal.id, tierCount - 1)) return undefined;
-  return fixed;
 }
 
-function incidentEdges(graph: MissionGraph, nodeId: string): MissionEdge[] {
-  return graph.edges.filter((edge) => edge.from === nodeId || edge.to === nodeId);
+function insideZoneVolume(ctx: GenContext, cell: { x: number; y: number; z: number }, zone: Zone): boolean {
+  if (cell.x < zone.aabb.min.x || cell.x >= zone.aabb.max.x ||
+    cell.z < zone.aabb.min.z || cell.z >= zone.aabb.max.z) return false;
+  const minimum = zone.support === 'ground' ? 0 : zone.floorY - 1;
+  return cell.y >= minimum && cell.y < zone.floorY + headroomLayers(ctx.agent);
 }
 
-function assignTiers(graph: MissionGraph, tierCount: number, rng: Rng): Map<string, number> | undefined {
-  const assignment = fixedTiers(graph, tierCount);
-  if (assignment === undefined) return undefined;
-  const lockTriples = graph.edges.filter((edge) => edge.kind === 'locked' && edge.keyId !== undefined).map((edge) => ({
-    base: edge.from,
-    key: edge.keyId as string,
-    lock: edge.to,
+function withGroundSupports(zones: Zone[]): void {
+  for (const zone of zones) {
+    zone.support = zones.every((other) => other === zone ||
+      other.aabb.min.x !== zone.aabb.min.x || other.aabb.min.z !== zone.aabb.min.z ||
+      other.floorY >= zone.floorY) ? 'ground' : 'overhang';
+    zone.aabb.min.y = zone.support === 'ground' ? 0 : zone.floorY - 1;
+  }
+}
+
+function zoneList(ctx: GenContext, assignment: EmbedAssignment): Zone[] {
+  const zones = ctx.mission.nodes.filter((node) => assignment.has(node.id))
+    .map((node) => makeZone(ctx, node, assignment.get(node.id) as EmbedSlot));
+  withGroundSupports(zones);
+  return zones;
+}
+
+function compatibleZoneGeometry(ctx: GenContext, assignment: EmbedAssignment): boolean {
+  const zones = zoneList(ctx, assignment);
+  for (const zone of zones) {
+    for (const connection of ctx.connections.values()) {
+      for (const cell of connection.cells) {
+        if (insideZoneVolume(ctx, cell, zone) && !connection.portCells.has(pointKey(cell))) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function placementsForEdge(
+  ctx: GenContext,
+  edge: MissionEdge,
+  assignment: EmbedAssignment,
+  connections: ReadonlyMap<string, PlacedConnection>,
+  usedPorts: ReadonlySet<string>,
+  rng: Rng,
+): PlacedConnection[] {
+  const fromSlot = assignment.get(edge.from);
+  const toSlot = assignment.get(edge.to);
+  if (fromSlot === undefined || toSlot === undefined) return [];
+  const relation = sameColumn(fromSlot, toSlot) ? 'same-column' : adjacent(fromSlot, toSlot) ? 'adjacent' : undefined;
+  if (relation === undefined) return [];
+  if (edge.kind === 'oneWay' && fromSlot.tier <= toSlot.tier) return [];
+  const from = makeZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.from) as MissionNode, fromSlot);
+  const to = makeZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.to) as MissionNode, toSlot);
+  const deltaLayers = Math.abs(from.floorY - to.floorY);
+  const templates = createConnectionTemplates(ctx.agent).filter((template) => template.applies({
+    relation,
+    deltaLayers,
+    edgeKind: edge.kind,
   }));
-  let visits = 0;
-  const canAssign = (current: MissionNode, tier: number): boolean => {
-    for (const edge of incidentEdges(graph, current.id)) {
-      const other = assignment.get(edge.from === current.id ? edge.to : edge.from);
-      if (other === undefined) continue;
-      const source = edge.from === current.id ? tier : other;
-      const target = edge.to === current.id ? tier : other;
-      if (edge.kind === 'oneWay' && source <= target) return false;
-      if (edge.kind === 'shortcut' && source !== target + 1) return false;
+  if (templates.length === 0) return [];
+  const sides: PortSide[] = relation === 'adjacent'
+    ? [directionBetween(from, to)]
+    : ['north', 'east', 'south', 'west'];
+  const result: PlacedConnection[] = [];
+  const zones = zoneList(ctx, assignment);
+  for (const side of sides) {
+    for (const slot of [0, 1] as const) {
+      const fromPort = createPort(from, side, slot, ctx.params.connectorWidth);
+      const toPort = createPort(to, relation === 'adjacent' ? oppositeDirection(side) : side, slot, ctx.params.connectorWidth);
+      if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) continue;
+      for (const template of templates) {
+        const placement: TemplatePlacement = {
+          edge,
+          from,
+          to,
+          fromPort,
+          toPort,
+          relation,
+          deltaLayers,
+          direction: relation === 'same-column' ? 'up' : side,
+          connectorWidth: ctx.params.connectorWidth,
+          agent: ctx.agent,
+          units: { cellSize: 1, layerHeight: 0.5, up: 'Y' },
+          dims: ctx.dims,
+          rng,
+        };
+        let candidate: PlacedConnection;
+        try {
+          candidate = placeTemplate(template, placement);
+        } catch {
+          continue;
+        }
+        let valid = true;
+        for (const other of connections.values()) {
+          if (other.template.id === candidate.template.id && other.placement.edge.id === edge.id) continue;
+          for (const cell of candidate.cells) {
+            if (other.cellKeys.has(pointKey(cell))) {
+              valid = false;
+              break;
+            }
+          }
+          if (!valid) break;
+        }
+        if (!valid) continue;
+        for (const zone of zones) {
+          for (const cell of candidate.cells) {
+            if (insideZoneVolume(ctx, cell, zone) && !candidate.portCells.has(pointKey(cell))) {
+              valid = false;
+              break;
+            }
+          }
+          if (!valid) break;
+        }
+        if (!valid) continue;
+        const nextConnections = new Map(connections);
+        nextConnections.set(edge.id, candidate);
+        const surfaces = collectConservativeSurfaces({ ...ctx, zones, connections: nextConnections });
+        if (![...nextConnections.values()].every((connection) =>
+          templateSatisfiesIsolation(connection, surfaces, ctx.agent))) continue;
+        result.push(candidate);
+      }
     }
-    for (const triple of lockTriples) {
-      if (current.id !== triple.base && current.id !== triple.key && current.id !== triple.lock) continue;
-      const base = current.id === triple.base ? tier : assignment.get(triple.base);
-      const key = current.id === triple.key ? tier : assignment.get(triple.key);
-      const lock = current.id === triple.lock ? tier : assignment.get(triple.lock);
-      if (base !== undefined && key !== undefined && base >= key) return false;
-      if (key !== undefined && lock !== undefined && key >= lock) return false;
-    }
-    return true;
-  };
-  const tiers = Array.from({ length: tierCount }, (_, tier) => tier);
-  const visit = (): boolean => {
-    if (assignment.size === graph.nodes.length) return true;
-    if (visits >= 10000) return false;
-    visits += 1;
-    const unassigned = graph.nodes.filter((candidate) => !assignment.has(candidate.id));
-    unassigned.sort((left, right) => {
-      const leftConnections = incidentEdges(graph, left.id).filter((edge) => assignment.has(edge.from === left.id ? edge.to : edge.from)).length;
-      const rightConnections = incidentEdges(graph, right.id).filter((edge) => assignment.has(edge.from === right.id ? edge.to : edge.from)).length;
-      const leftLock = lockTriples.some((triple) => triple.base === left.id || triple.key === left.id || triple.lock === left.id) ? 1 : 0;
-      const rightLock = lockTriples.some((triple) => triple.base === right.id || triple.key === right.id || triple.lock === right.id) ? 1 : 0;
-      return rightConnections - leftConnections || rightLock - leftLock || left.progress - right.progress || left.id.localeCompare(right.id);
-    });
-    const current = unassigned[0] as MissionNode;
-    const candidates = shuffled(tiers, rng.fork(`tier_${current.id}_${visits}`));
-    candidates.sort((left, right) => Math.abs(left - current.tier) - Math.abs(right - current.tier));
-    for (const tier of candidates) {
-      if (!canAssign(current, tier)) continue;
-      assignment.set(current.id, tier);
-      const deadEnd = graph.nodes.some((candidate) =>
-        !assignment.has(candidate.id) && !tiers.some((candidateTier) => canAssign(candidate, candidateTier)));
-      if (!deadEnd && visit()) return true;
-      assignment.delete(current.id);
-    }
-    return false;
-  };
-  return visit() ? assignment : undefined;
+  }
+  return result;
 }
 
-function assignmentScore(graph: MissionGraph, assignment: ReadonlyMap<string, Slot>, verticality: number): number {
+export function embedScore(
+  graph: MissionGraph,
+  assignment: EmbedAssignment,
+  connections: ReadonlyMap<string, PlacedConnection>,
+  verticality: number,
+  highestTier: number,
+): number {
   const slots = [...assignment.values()];
-  if (slots.length === 0) return Number.NEGATIVE_INFINITY;
-  const plots = new Set(slots.map(plotKey));
   let stackedPairs = 0;
   for (let left = 0; left < slots.length; left += 1) {
     for (let right = left + 1; right < slots.length; right += 1) {
-      if (plotKey(slots[left] as Slot) === plotKey(slots[right] as Slot)) stackedPairs += 1;
+      if (sameColumn(slots[left] as EmbedSlot, slots[right] as EmbedSlot)) stackedPairs += 1;
     }
   }
-  const minX = Math.min(...slots.map((slot) => slot.plotX));
-  const maxX = Math.max(...slots.map((slot) => slot.plotX));
-  const minZ = Math.min(...slots.map((slot) => slot.plotZ));
-  const maxZ = Math.max(...slots.map((slot) => slot.plotZ));
-  const area = Math.max(1, (maxX - minX + 1) * (maxZ - minZ + 1));
-  let spiral = 0;
-  let longEdges = 0;
+  let risingEdges = 0;
   for (const edge of graph.edges) {
+    if (!connections.has(edge.id)) continue;
     const from = assignment.get(edge.from);
     const to = assignment.get(edge.to);
-    if (from === undefined || to === undefined) continue;
-    if (plotKey(from) === plotKey(to) && from.tier < to.tier) spiral += 1;
-    if (Math.abs(from.plotX - to.plotX) + Math.abs(from.plotZ - to.plotZ) > 1) longEdges += 1;
+    const fromNode = graph.nodes.find((node) => node.id === edge.from);
+    const toNode = graph.nodes.find((node) => node.id === edge.to);
+    if (from !== undefined && to !== undefined && fromNode !== undefined && toNode !== undefined &&
+      toNode.progress > fromNode.progress && to.tier > from.tier) risingEdges += 1;
   }
-  const goal = graph.nodes.find((candidate) => candidate.role === 'goal');
-  const goalSlot = goal === undefined ? undefined : assignment.get(goal.id);
-  const centerX = (minX + maxX) / 2;
-  const centerZ = (minZ + maxZ) / 2;
-  const goalCenter = goalSlot === undefined ? 0 : 1 / (1 + Math.abs(goalSlot.plotX - centerX) + Math.abs(goalSlot.plotZ - centerZ));
-  return verticality * 8 * stackedPairs / slots.length + 12 / area + spiral * 0.5 + goalCenter - plots.size / slots.length - longEdges * 2;
+  const goal = graph.nodes.find((node) => node.role === 'goal');
+  const goalTier = goal === undefined ? undefined : assignment.get(goal.id)?.tier;
+  const columnsUsed = new Set(slots.map((slot) => slot.column)).size;
+  return EMBED_WEIGHTS.stackedPair * verticality * stackedPairs +
+    EMBED_WEIGHTS.risingEdge * risingEdges +
+    (goalTier === highestTier ? EMBED_WEIGHTS.goalHighestTier : 0) +
+    EMBED_WEIGHTS.usedColumn * columnsUsed;
 }
 
-function embedAttempt(
-  graph: MissionGraph,
-  ctx: GenContext,
-  rng: Rng,
-  maximumOpenTierDifference = Number.POSITIVE_INFINITY,
-): Map<string, Slot> | undefined {
-  const tierCount = availableTierCount(ctx.params);
-  const fixed = assignTiers(graph, tierCount, rng.fork('tier_assignment'));
-  if (fixed === undefined) return undefined;
-  const groups = new DisjointSets(graph.nodes.map((candidate) => candidate.id));
-  for (const edge of graph.edges) {
-    if (edge.kind === 'locked' && edge.keyId !== undefined) {
-      groups.union(edge.from, edge.to);
-      groups.union(edge.from, edge.keyId);
-    }
-  }
-  const lockTriples = graph.edges.filter((edge) => edge.kind === 'locked' && edge.keyId !== undefined).map((edge) => ({
-    base: edge.from,
-    key: edge.keyId as string,
-    lock: edge.to,
-  }));
-  const plotCountX = Math.floor(ctx.dims.x / PLOT_SIZE);
-  const plotCountZ = Math.floor(ctx.dims.z / PLOT_SIZE);
-  const allSlots: Slot[] = [];
-  for (let plotZ = 0; plotZ < plotCountZ; plotZ += 1) {
-    for (let plotX = 0; plotX < plotCountX; plotX += 1) {
-      for (let tier = 0; tier < tierCount; tier += 1) allSlots.push({ plotX, plotZ, tier });
-    }
-  }
-  const assignment = new Map<string, Slot>();
-  const used = new Set<string>();
-  let visits = 0;
-  const maximumVisits = 50000;
+interface SearchState {
+  assignment: Map<string, EmbedSlot>;
+  connections: Map<string, PlacedConnection>;
+  usedPorts: Set<string>;
+}
 
-  const candidatesFor = (current: MissionNode): Slot[] => {
-    const groupMembers = graph.nodes.filter((candidate) => groups.find(candidate.id) === groups.find(current.id) && assignment.has(candidate.id));
-    const requiredPlot = groupMembers.length === 0 ? undefined : assignment.get((groupMembers[0] as MissionNode).id);
-    const candidates = shuffled(allSlots, rng.fork(`slot_${current.id}_${visits}`)).filter((slot) => {
-      if (used.has(slotKey(slot))) return false;
-      const fixedTier = fixed.get(current.id);
-      if (fixedTier !== undefined && slot.tier !== fixedTier) return false;
-      if (requiredPlot !== undefined && plotKey(requiredPlot) !== plotKey(slot)) return false;
-      for (const edge of incidentEdges(graph, current.id)) {
-        const otherId = edge.from === current.id ? edge.to : edge.from;
-        const other = assignment.get(otherId);
-        if (other === undefined) continue;
-        const plotDistance = Math.abs(slot.plotX - other.plotX) + Math.abs(slot.plotZ - other.plotZ);
-        const maximumPlotDistance = edge.kind === 'open' ? 2 : 1;
-        if (plotDistance > maximumPlotDistance) return false;
-        if (edge.kind === 'shortcut' && plotDistance !== 1) return false;
-        if (plotDistance === 1 && edge.kind !== 'shortcut' && Math.abs(slot.tier - other.tier) > maximumOpenTierDifference) return false;
-        if (edge.kind === 'oneWay' || edge.kind === 'shortcut') {
-          const source = edge.from === current.id ? slot : other;
-          const target = edge.to === current.id ? slot : other;
-          if (source.tier <= target.tier) return false;
-          if (edge.kind === 'shortcut' && source.tier !== target.tier + 1) return false;
+interface SlotCandidate {
+  slot: EmbedSlot;
+  added: PlacedConnection[];
+  score: number;
+  tie: number;
+  order: string;
+}
+
+function bfsDepths(graph: MissionGraph): Map<string, number> {
+  const entrance = graph.nodes.find((node) => node.role === 'entrance');
+  const depths = new Map<string, number>();
+  if (entrance === undefined) return depths;
+  depths.set(entrance.id, 0);
+  const queue = [entrance.id];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const current = queue[cursor] as string;
+    for (const edge of graph.edges) {
+      const next = edge.from === current ? edge.to : edge.to === current ? edge.from : undefined;
+      if (next === undefined || depths.has(next)) continue;
+      depths.set(next, (depths.get(current) as number) + 1);
+      queue.push(next);
+    }
+  }
+  for (const node of graph.nodes) if (!depths.has(node.id)) depths.set(node.id, graph.nodes.length);
+  return depths;
+}
+
+function searchEmbed(ctx: GenContext, rng: Rng): boolean {
+  const allColumns = columns(ctx);
+  const tierCount = availableTierCount(ctx.params, ctx.agent);
+  const slots = allColumns.flatMap((column) => Array.from({ length: tierCount }, (_, tier) => ({ column, tier })));
+  if (slots.length === 0) return false;
+  const state: SearchState = { assignment: new Map(), connections: new Map(), usedPorts: new Set() };
+  const depths = bfsDepths(ctx.mission);
+  const stackGap = stackGapLayers(ctx.agent);
+  const embedRng = rng.fork('embed');
+  let visits = 0;
+
+  const candidatesFor = (node: MissionNode, visit: number): SlotCandidate[] => {
+    const candidates: SlotCandidate[] = [];
+    for (const slot of slots) {
+      let occupied = false;
+      for (const [otherId, other] of state.assignment) {
+        if (otherId !== node.id && other.column === slot.column && other.tier === slot.tier) occupied = true;
+        if (other.column === slot.column &&
+          Math.abs(other.tier - slot.tier) * ctx.params.heightStepLayers < stackGap) occupied = true;
+      }
+      if (occupied) continue;
+      state.assignment.set(node.id, slot);
+      const edges = ctx.mission.edges.filter((edge) =>
+        (edge.from === node.id && state.assignment.has(edge.to)) ||
+        (edge.to === node.id && state.assignment.has(edge.from)));
+      const added: PlacedConnection[] = [];
+      const localPorts = new Set<string>();
+      let selectedAdded: PlacedConnection[] | undefined;
+      const combine = (index: number): boolean => {
+        if (index === edges.length) {
+          selectedAdded = [...added];
+          return true;
         }
+        const edge = edges[index] as MissionEdge;
+        const ports = new Set([...state.usedPorts, ...localPorts]);
+        const plans = placementsForEdge(ctx, edge, state.assignment, new Map([
+          ...state.connections,
+          ...added.map((connection) => [connection.placement.edge.id, connection] as const),
+        ]), ports, rng);
+        let any = false;
+        for (const plan of plans) {
+          added.push(plan);
+          localPorts.add(portKey(plan.placement.fromPort));
+          localPorts.add(portKey(plan.placement.toPort));
+          if (combine(index + 1)) any = true;
+          localPorts.delete(portKey(plan.placement.fromPort));
+          localPorts.delete(portKey(plan.placement.toPort));
+          added.pop();
+        }
+        return any;
+      };
+      if (combine(0) && selectedAdded !== undefined) {
+        const chosen = selectedAdded as PlacedConnection[];
+        const connectionMap = new Map(state.connections);
+        for (const connection of chosen) connectionMap.set(connection.placement.edge.id, connection);
+        candidates.push({
+          slot,
+          added: chosen,
+          score: embedScore(ctx.mission, state.assignment, connectionMap, ctx.params.verticality, tierCount - 1),
+          tie: embedRng.fork(`tie_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
+          order: `${slot.column.plotZ}:${slot.column.plotX}:${slot.tier}`,
+        });
       }
-      for (const triple of lockTriples) {
-        if (current.id !== triple.base && current.id !== triple.key && current.id !== triple.lock) continue;
-        const base = current.id === triple.base ? slot : assignment.get(triple.base);
-        const key = current.id === triple.key ? slot : assignment.get(triple.key);
-        const lock = current.id === triple.lock ? slot : assignment.get(triple.lock);
-        if (base !== undefined && key !== undefined && base.tier >= key.tier) return false;
-        if (key !== undefined && lock !== undefined && key.tier >= lock.tier) return false;
-      }
-      return true;
-    });
-    candidates.sort((left, right) => {
-      const leftVertical = incidentEdges(graph, current.id).filter((edge) => {
-        const other = assignment.get(edge.from === current.id ? edge.to : edge.from);
-        return other !== undefined && plotKey(other) === plotKey(left);
-      }).length;
-      const rightVertical = incidentEdges(graph, current.id).filter((edge) => {
-        const other = assignment.get(edge.from === current.id ? edge.to : edge.from);
-        return other !== undefined && plotKey(other) === plotKey(right);
-      }).length;
-      return (rightVertical - leftVertical) * ctx.params.verticality;
-    });
+      state.assignment.delete(node.id);
+    }
+    candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
     return candidates;
   };
 
-  const visit = (): boolean => {
-    if (assignment.size === graph.nodes.length) return true;
-    if (visits >= maximumVisits) return false;
-    visits += 1;
-    let current: MissionNode | undefined;
-    let candidates: Slot[] | undefined;
-    for (const candidate of graph.nodes) {
-      if (assignment.has(candidate.id)) continue;
-      const candidateSlots = candidatesFor(candidate);
-      if (candidateSlots.length === 0) return false;
-      if (candidates === undefined || candidateSlots.length < candidates.length ||
-        (candidateSlots.length === candidates.length && candidate.id.localeCompare((current as MissionNode).id) < 0)) {
-        current = candidate;
-        candidates = candidateSlots;
-      }
+  const apply = (node: MissionNode, candidate: SlotCandidate): void => {
+    state.assignment.set(node.id, candidate.slot);
+    for (const connection of candidate.added) {
+      state.connections.set(connection.placement.edge.id, connection);
+      state.usedPorts.add(portKey(connection.placement.fromPort));
+      state.usedPorts.add(portKey(connection.placement.toPort));
     }
-    if (current === undefined || candidates === undefined) return false;
-    for (const slot of candidates) {
-      assignment.set(current.id, slot);
-      used.add(slotKey(slot));
-      if (visit()) return true;
-      assignment.delete(current.id);
-      used.delete(slotKey(slot));
-      if (visits >= maximumVisits) break;
+  };
+  const undo = (node: MissionNode, candidate: SlotCandidate): void => {
+    state.assignment.delete(node.id);
+    for (const connection of candidate.added) {
+      state.connections.delete(connection.placement.edge.id);
+      state.usedPorts.delete(portKey(connection.placement.fromPort));
+      state.usedPorts.delete(portKey(connection.placement.toPort));
+    }
+  };
+
+  const visit = (): boolean => {
+    if (state.assignment.size === ctx.mission.nodes.length) {
+      ctx.zones = zoneList(ctx, state.assignment);
+      ctx.connections = new Map(state.connections);
+      return compatibleZoneGeometry(ctx, state.assignment);
+    }
+    if (visits >= EMBED_NODE_BUDGET) return false;
+    visits += 1;
+    const remaining = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
+    const depth = Math.min(...remaining.map((node) => depths.get(node.id) ?? ctx.mission.nodes.length));
+    const level = remaining.filter((node) => (depths.get(node.id) ?? ctx.mission.nodes.length) === depth);
+    const choices = level.map((node) => ({ node, candidates: candidatesFor(node, visits) }))
+      .sort((left, right) => left.candidates.length - right.candidates.length || left.node.id.localeCompare(right.node.id));
+    const selected = choices[0];
+    if (selected === undefined || selected.candidates.length === 0) return false;
+    for (const candidate of selected.candidates) {
+      apply(selected.node, candidate);
+      const forward = ctx.mission.nodes.every((node) => state.assignment.has(node.id) || candidatesFor(node, visits).length > 0);
+      if (forward && visit()) return true;
+      undo(selected.node, candidate);
+      if (visits >= EMBED_NODE_BUDGET) break;
     }
     return false;
   };
-  return visit() ? assignment : undefined;
+  return visit();
 }
 
-function simplifyMission(graph: MissionGraph): string | undefined {
-  const shortcut = graph.edges.find((edge) => edge.kind === 'shortcut');
-  if (shortcut !== undefined) {
-    graph.edges = graph.edges.filter((edge) => edge !== shortcut);
-    return 'shortcutLoop';
-  }
-  const vista = graph.nodes.find((candidate) => candidate.role === 'vista');
-  if (vista !== undefined) {
-    const edges = incidentEdges(graph, vista.id);
-    if (edges.length === 2) {
-      const [first, second] = edges as [MissionEdge, MissionEdge];
-      const from = first.from === vista.id ? first.to : first.from;
-      const to = second.from === vista.id ? second.to : second.from;
-      graph.nodes = graph.nodes.filter((candidate) => candidate.id !== vista.id);
-      graph.edges = graph.edges.filter((edge) => !edges.includes(edge));
-      graph.edges.push({ id: `edge_fallback_${graph.edges.length}`, from, to, kind: 'open' });
-      return 'vista';
-    }
-  }
-  for (const candidate of graph.nodes) {
-    if (candidate.role !== 'normal') continue;
-    const incident = incidentEdges(graph, candidate.id);
-    if (incident.length !== 2) continue;
-    const edges = incident.filter((edge) => edge.kind === 'open');
-    if (edges.length !== 2) continue;
-    const [first, second] = edges as [MissionEdge, MissionEdge];
-    const from = first.from === candidate.id ? first.to : first.from;
-    const to = second.from === candidate.id ? second.to : second.from;
-    if (!graph.edges.some((edge) => edge.kind === 'open' && ((edge.from === from && edge.to === to) || (edge.from === to && edge.to === from)))) continue;
-    graph.nodes = graph.nodes.filter((missionNode) => missionNode.id !== candidate.id);
-    graph.edges = graph.edges.filter((edge) => !edges.includes(edge));
-    return 'altRoute';
-  }
-  return undefined;
-}
-
-function fallbackAssignment(graph: MissionGraph, ctx: GenContext): Map<string, Slot> {
-  const result = new Map<string, Slot>();
-  const tierCount = availableTierCount(ctx.params);
-  const fixed = fixedTiers(graph, tierCount) ?? new Map<string, number>();
-  const used = new Set<string>();
-  for (const [index, missionNode] of graph.nodes.entries()) {
-    const plotX = index % Math.floor(ctx.dims.x / PLOT_SIZE);
-    const plotZ = Math.floor(index / Math.floor(ctx.dims.x / PLOT_SIZE)) % Math.floor(ctx.dims.z / PLOT_SIZE);
-    let tier = fixed.get(missionNode.id) ?? index % tierCount;
-    while (used.has(`${plotX},${plotZ},${tier}`)) tier = (tier + 1) % tierCount;
-    const slot = { plotX, plotZ, tier };
-    result.set(missionNode.id, slot);
-    used.add(slotKey(slot));
-  }
-  return result;
-}
-
-function materialize(ctx: GenContext, assignment: ReadonlyMap<string, Slot>): void {
-  ctx.zones = [];
+export function embedMission(ctx: GenContext, rng: Rng): boolean {
+  if (!searchEmbed(ctx, rng)) return false;
   ctx.placements.clear();
+  for (const zone of ctx.zones) {
+    ctx.placements.set(zone.id, {
+      zoneId: zone.id,
+      plotX: (zone.aabb.min.x - Math.min(...ctx.zones.map((candidate) => candidate.aabb.min.x))) / PLOT_STRIDE,
+      plotZ: (zone.aabb.min.z - Math.min(...ctx.zones.map((candidate) => candidate.aabb.min.z))) / PLOT_STRIDE,
+    });
+  }
+  for (const node of ctx.mission.nodes) node.tier = ctx.zones.find((zone) => zone.id === node.id)?.tier ?? 0;
   ctx.connectors = [];
   ctx.locks = [];
-  ctx.unrealized = [];
-  ctx.unrealizedLocks = [];
-  for (const missionNode of ctx.mission.nodes) {
-    const slot = assignment.get(missionNode.id) as Slot;
-    missionNode.tier = slot.tier;
-    const plotWidth = Math.min(PLOT_SIZE, ctx.dims.x - slot.plotX * PLOT_SIZE);
-    const plotDepth = Math.min(PLOT_SIZE, ctx.dims.z - slot.plotZ * PLOT_SIZE);
-    const maximumSize = Math.max(2, Math.min(4, plotWidth - 2, plotDepth - 2));
-    const dropTarget = ctx.mission.edges.some((edge) => edge.kind === 'oneWay' && edge.to === missionNode.id);
-    const size = missionNode.role === 'key' ? 2 : dropTarget ? maximumSize : Math.max(2, maximumSize - (slot.tier % 3));
-    const floorY = 2 + slot.tier * FLOOR_CLEARANCE;
-    const minX = slot.plotX * PLOT_SIZE + 1;
-    const minZ = slot.plotZ * PLOT_SIZE + 1;
-    ctx.zones.push({
-      id: missionNode.id,
-      tier: slot.tier,
-      role: missionNode.role,
-      stage: 0,
-      support: slot.tier === 0 ? 'ground' : 'overhang',
-      floorY,
-      aabb: {
-        min: { x: minX, y: slot.tier === 0 ? 1 : floorY - 1, z: minZ },
-        max: { x: minX + size, y: floorY, z: minZ + size },
-      },
-    });
-    ctx.placements.set(missionNode.id, {
-      zoneId: missionNode.id,
-      plotX: slot.plotX,
-      plotZ: slot.plotZ,
-      verticalSide: 'west',
-    });
+  return true;
+}
+
+export function shortcutPlacements(ctx: GenContext, edge: MissionEdge, rng: Rng): PlacedConnection[] {
+  const availableColumns = columns(ctx);
+  const assignment = new Map<string, EmbedSlot>();
+  for (const zone of ctx.zones) {
+    const column = availableColumns.find((candidate) => candidate.minX === zone.aabb.min.x && candidate.minZ === zone.aabb.min.z);
+    if (column !== undefined) assignment.set(zone.id, { column, tier: zone.tier });
   }
-  for (const edge of ctx.mission.edges) {
-    const from = ctx.zones.find((zone) => zone.id === edge.from);
-    const to = ctx.zones.find((zone) => zone.id === edge.to);
-    if (from === undefined || to === undefined) continue;
-    const samePlot = ctx.placements.get(from.id)?.plotX === ctx.placements.get(to.id)?.plotX &&
-      ctx.placements.get(from.id)?.plotZ === ctx.placements.get(to.id)?.plotZ;
-    const lockId = edge.kind === 'locked' ? `lock_${edge.keyId}` : undefined;
-    ctx.connectors.push({
-      id: edge.id,
-      kind: edge.kind === 'oneWay' ? 'drop' : samePlot ? 'ladder' : 'bridge',
-      from: edge.from,
-      to: edge.to,
-      cells: [],
-      dir: samePlot ? 'up' : 'east',
-      traversal: edge.kind === 'oneWay' ? 'oneWay' : 'both',
-      ...(lockId === undefined ? {} : { lockId }),
-      ...(edge.kind === 'shortcut' && edge.opensFrom !== undefined ? { shortcut: { opensFrom: edge.opensFrom } } : {}),
-    });
-    if (edge.kind === 'locked' && edge.keyId !== undefined && lockId !== undefined) {
-      ctx.locks.push({
-        id: lockId,
-        keyId: edge.keyId,
-        color: LOCK_COLORS[ctx.locks.length % LOCK_COLORS.length] as number,
-        connectorId: edge.id,
-        cells: [],
-      });
-    }
+  const usedPorts = new Set<string>();
+  for (const connection of ctx.connections.values()) {
+    usedPorts.add(portKey(connection.placement.fromPort));
+    usedPorts.add(portKey(connection.placement.toPort));
   }
+  return placementsForEdge(ctx, edge, assignment, ctx.connections, usedPorts, rng);
 }
 
 export const embedPass: GenerationPass = {
   id: 'embed',
-  run(ctx: GenContext): void {
-    let best: Map<string, Slot> | undefined;
-    let bestScore = Number.NEGATIVE_INFINITY;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      const candidate = embedAttempt(ctx.mission, ctx, ctx.rng.fork('embed').fork(`attempt_${attempt}`));
-      if (candidate === undefined) continue;
-      const score = assignmentScore(ctx.mission, candidate, ctx.params.verticality);
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
-    while (best === undefined) {
-      const removed = simplifyMission(ctx.mission);
-      if (removed === undefined) break;
-      ctx.diagnostics.push({ code: 'embed-pattern-fallback', severity: 'warning', message: `Removed one ${removed} pattern after embedding attempts failed.` });
-      best = embedAttempt(ctx.mission, ctx, ctx.rng.fork('embed').fork(`fallback_${removed}`));
-    }
-    if (best === undefined) {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        best = embedAttempt(ctx.mission, ctx, ctx.rng.fork('embed').fork(`relaxed_${attempt}`));
-        if (best !== undefined) {
-          ctx.diagnostics.push({ code: 'embed-relaxed-height', severity: 'warning', message: 'Used relaxed ramp heights while preserving all lock and one-way constraints.' });
-          break;
-        }
-      }
-    }
-    if (best === undefined) {
-      best = fallbackAssignment(ctx.mission, ctx);
-      ctx.diagnostics.push({ code: 'embed-constructive-fallback', severity: 'warning', message: 'Used the non-throwing constructive embedding fallback.' });
-    }
-    materialize(ctx, best);
+  run(ctx): void {
+    if (!embedMission(ctx, ctx.rng)) throw new Error(`Unable to embed mission within ${EMBED_NODE_BUDGET} node expansions.`);
   },
 };

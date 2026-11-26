@@ -108,7 +108,7 @@ function createStepLayout(
         grid.set({ x, y: floorY - 1, z }, 'platform');
       }
     }
-    zones.push({ id, role: 'normal', stage: 0, tier, support: 'ground', aabb: { min, max }, floorY });
+    zones.push({ id, role: 'normal', stage: 0, tier, support: 'ground', enclosure: 'none', aabb: { min, max }, floorY });
   };
   addGroundZone('zone_low', 2, 5, 2, 0);
   addGroundZone('zone_high', 5, 8, 2 + riseLayers, 1);
@@ -119,7 +119,7 @@ function createStepLayout(
       role: 'normal',
       stage: 1,
       tier: 2,
-      support: 'overhang',
+      support: 'overhang', enclosure: 'none',
       aabb: { min: { x: 3, y: 6, z: 4 }, max: { x: 4, y: 7, z: 5 } },
       floorY: 7,
     });
@@ -136,6 +136,7 @@ function createStepLayout(
     for (const y of [2, 3]) grid.set({ x: 5, y, z: 4 }, 'empty');
     connectors.push({
       id: 'connector_shaft_step_exit',
+      edgeId: 'connector_shaft_step_exit',
       kind: 'shaft',
       from: 'zone_low',
       to: 'zone_high',
@@ -183,6 +184,8 @@ function createStepLayout(
         zoneStages,
         metrics: { cyclomaticNumber: 0, verticalOverlap: 0, shortcutGain: 0, criticalPathRatio: 0 },
       },
+      degradations: [],
+      issues: [],
     },
   };
 }

@@ -1,9 +1,9 @@
-export { buildConnectionCandidates, connectPass, createConnector } from './connect';
-export { embedPass } from './embed';
+export { embedMission, embedPass, embedScore, EMBED_NODE_BUDGET, EMBED_WEIGHTS } from './embed';
 export { footprintPass } from './footprint';
+export { enclosePass, computeEnclosures, canCoarselyReach } from './isolation';
 export { createMissionMarkers, markersPass } from './markers';
 export { CYCLE_PATTERNS, planMission } from './mission';
-export { planPass } from './plan';
+export { availableTierCount, planPass } from './plan';
 export {
   GENERATION_PASSES,
   contextToLayout,
@@ -12,10 +12,20 @@ export {
   type GenerationResult,
   type PassTrace,
 } from './pipeline';
-export { realizeConnector, realizePass } from './realize';
-export { sealPass } from './seal';
+export { realizePass } from './realize';
 export { shortcutsPass } from './shortcuts';
 export { solidifyPass } from './solidify';
+export {
+  BASE_FLOOR,
+  GUTTER,
+  PLOT_SIZE,
+  PLOT_STRIDE,
+  createConnectionTemplates,
+  createPort,
+  instantiatePlacedConnection,
+  placeTemplate,
+} from './templates';
+export type { ConnectionTemplate, OccupancyBox, PlacedConnection, TemplatePlacement, TemplatePort } from './templates';
 export { validatePass } from './validate';
 export type {
   ConnectionCandidate,

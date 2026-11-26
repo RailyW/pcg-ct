@@ -7,6 +7,10 @@ import type {
   Rng,
 } from '../../core';
 
+export interface MissionPlanParams extends Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'> {
+  patternLimits?: Partial<Record<'vista' | 'altRoute' | 'shortcutLoop', number>>;
+}
+
 export interface CycleBudget {
   lockCount: number;
 }
@@ -266,7 +270,7 @@ function weightedPattern(
 
 export function planMission(
   rootRng: Rng,
-  params: Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'>,
+  params: MissionPlanParams,
 ): MissionPlan {
   const rng = rootRng.fork('plan');
   const graph: MissionGraph = { nodes: [], edges: [] };
@@ -290,7 +294,11 @@ export function planMission(
   for (let step = 0; step < params.cycleCount; step += 1) {
     const requiredLocks = params.lockCount - appliedLocks;
     const budget = { lockCount: requiredLocks };
-    let candidates = [...CYCLE_PATTERNS];
+    let candidates = [...CYCLE_PATTERNS].filter((pattern) => {
+      if (pattern.id === 'lockKey') return true;
+      const limit = params.patternLimits?.[pattern.id];
+      return limit === undefined || appliedPatterns.filter((id) => id === pattern.id).length < limit;
+    });
     if (requiredLocks > 0) {
       candidates = candidates.filter((pattern) => pattern.id === 'lockKey');
     }
@@ -302,7 +310,7 @@ export function planMission(
     });
     let viable = findViable(candidates);
     if (requiredLocks > 0 && viable.length === 0 && step + 1 + requiredLocks <= params.cycleCount) {
-      candidates = CYCLE_PATTERNS.filter((pattern) => pattern.id !== 'lockKey');
+      candidates = candidates.filter((pattern) => pattern.id !== 'lockKey');
       viable = findViable(candidates, true);
     }
     if (viable.length === 0) {

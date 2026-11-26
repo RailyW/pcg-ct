@@ -38,9 +38,9 @@ function oneWayTrapScene(): ValidationScene {
   const dims = { x: 16, y: 16, z: 16 };
   const grid = new VoxelGrid(dims);
   const zones: Zone[] = [
-    { id: 'start', tier: 2, role: 'entrance', stage: 0, support: 'overhang', floorY: 10, aabb: { min: { x: 2, y: 9, z: 2 }, max: { x: 6, y: 10, z: 6 } } },
-    { id: 'goal', tier: 2, role: 'goal', stage: 0, support: 'overhang', floorY: 10, aabb: { min: { x: 8, y: 9, z: 2 }, max: { x: 12, y: 10, z: 6 } } },
-    { id: 'pit', tier: 0, role: 'normal', stage: 0, support: 'ground', floorY: 2, aabb: { min: { x: 2, y: 1, z: 8 }, max: { x: 6, y: 2, z: 12 } } },
+    { id: 'start', tier: 2, role: 'entrance', stage: 0, support: 'overhang', enclosure: 'none', floorY: 10, aabb: { min: { x: 2, y: 9, z: 2 }, max: { x: 6, y: 10, z: 6 } } },
+    { id: 'goal', tier: 2, role: 'goal', stage: 0, support: 'overhang', enclosure: 'none', floorY: 10, aabb: { min: { x: 8, y: 9, z: 2 }, max: { x: 12, y: 10, z: 6 } } },
+    { id: 'pit', tier: 0, role: 'normal', stage: 0, support: 'ground', enclosure: 'none', floorY: 2, aabb: { min: { x: 2, y: 1, z: 8 }, max: { x: 6, y: 2, z: 12 } } },
   ];
   for (const zone of zones) platform(grid, zone);
   const bridgeCells: GridPoint[] = [{ x: 6, y: 9, z: 4 }, { x: 7, y: 9, z: 4 }];
@@ -57,8 +57,8 @@ function oneWayTrapScene(): ValidationScene {
     agent,
     locks: [],
     connectors: [
-      { id: 'goal_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both' },
-      { id: 'pit_drop', kind: 'drop', from: 'start', to: 'pit', cells: [{ x: 5, y: 10, z: 5 }, { x: 5, y: 2, z: 8 }], dir: 'down', traversal: 'oneWay' },
+      { id: 'goal_bridge', edgeId: 'goal_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both' },
+      { id: 'pit_drop', edgeId: 'pit_drop', kind: 'drop', from: 'start', to: 'pit', cells: [{ x: 5, y: 10, z: 5 }, { x: 5, y: 2, z: 8 }], dir: 'down', traversal: 'oneWay' },
     ],
     mission: {
       nodes: zones.map((zone) => ({ id: zone.id, role: zone.role, progress: zone.id === 'pit' ? 1 : 0, tier: zone.tier })),
@@ -74,8 +74,8 @@ function lockedScene(keyBehindOwnLock: boolean): ValidationScene {
   const dims = { x: 16, y: 12, z: 8 };
   const grid = new VoxelGrid(dims);
   const zones: Zone[] = [
-    { id: 'start', tier: 0, role: 'entrance', stage: 0, support: 'ground', floorY: 2, aabb: { min: { x: 2, y: 1, z: 4 }, max: { x: 6, y: 2, z: 5 } } },
-    { id: 'goal', tier: 1, role: 'goal', stage: 1, support: 'ground', floorY: 2, aabb: { min: { x: 10, y: 1, z: 4 }, max: { x: 14, y: 2, z: 5 } } },
+    { id: 'start', tier: 0, role: 'entrance', stage: 0, support: 'ground', enclosure: 'none', floorY: 2, aabb: { min: { x: 2, y: 1, z: 4 }, max: { x: 6, y: 2, z: 5 } } },
+    { id: 'goal', tier: 1, role: 'goal', stage: 1, support: 'ground', enclosure: 'none', floorY: 2, aabb: { min: { x: 10, y: 1, z: 4 }, max: { x: 14, y: 2, z: 5 } } },
   ];
   for (const zone of zones) platform(grid, zone);
   const bridgeCells: GridPoint[] = [6, 7, 8, 9].map((x) => ({ x, y: 1, z: 4 }));
@@ -88,7 +88,7 @@ function lockedScene(keyBehindOwnLock: boolean): ValidationScene {
     zones,
     agent,
     connectors: [
-      { id: 'locked_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both', lockId: 'lock' },
+      { id: 'locked_bridge', edgeId: 'locked_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both', lockId: 'lock' },
     ],
     locks: [{ id: 'lock', keyId: 'key', color: 0xff0000, connectorId: 'locked_bridge', cells: doorCells }],
     markers: [
@@ -116,7 +116,7 @@ describe('Layout v2 progression and counterexample validation', () => {
   it('rejects a key placed behind its own lock', () => {
     const report = validateScene(lockedScene(true));
     expect(report.reachable).toBe(false);
-    expect(report.diagnostics.some((diagnostic) => diagnostic.code === 'key-behind-own-lock')).toBe(true);
+    expect(report.diagnostics.some((diagnostic) => diagnostic.code === 'key-behind-lock')).toBe(true);
   });
 
   it('seals a relaxed jump bypass and detects the counterexample when its walls are removed', () => {
@@ -124,7 +124,7 @@ describe('Layout v2 progression and counterexample validation', () => {
     for (let index = 0; index < 16 && selected === undefined; index += 1) {
       const candidate = createGenerationContext(`seal-counterexample-${index}`);
       for (const pass of GENERATION_PASSES) {
-        if (pass.id === 'seal' || pass.id === 'markers' || pass.id === 'validate') continue;
+        if (pass.id === 'enclose' || pass.id === 'markers' || pass.id === 'validate') continue;
         pass.run(candidate);
       }
       if (validateScene(validationScene(candidate)).breaches.length > 0) selected = candidate;
@@ -132,7 +132,7 @@ describe('Layout v2 progression and counterexample validation', () => {
     if (selected === undefined) throw new Error('No deterministic relaxed-bypass fixture found.');
     const ctx = selected;
 
-    const seal = GENERATION_PASSES.find((pass) => pass.id === 'seal');
+    const seal = GENERATION_PASSES.find((pass) => pass.id === 'enclose');
     if (seal === undefined) throw new Error('Missing seal pass.');
     seal.run(ctx);
     const sealed = validateScene(validationScene(ctx));
@@ -152,8 +152,8 @@ describe('Layout v2 progression and counterexample validation', () => {
 
   it('rejects a one-way drop into a dead-end pit', () => {
     const scene = oneWayTrapScene();
-    const graph = buildTraversalGraph(scene, 'strict').graph;
-    const solve = solveProgression(scene, graph, 0, 0, 0);
+    const graph = buildTraversalGraph(scene, 'strict');
+    const solve = solveProgression(graph, scene);
     expect(solve.reached.has('5,2,8')).toBe(true);
     const report = validateScene(scene);
     expect(report.reachable).toBe(false);
