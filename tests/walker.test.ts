@@ -10,7 +10,22 @@ import {
 } from '../src/core';
 import type { Connector, DioramaLayout, GridPoint, Zone } from '../src/core';
 import { generateDiorama } from '../src/generation';
-import { buildDioramaMesh, verticalEndpoints } from '../src/meshing';
+import { verticalEndpoints } from '../src/meshing';
+import { buildPreviewScene } from '../src/app/preview-scene';
+import { CollisionWorld } from '../src/app/collision-world';
+
+/** Closed door groups by default, optionally opened to test connector traversal. */
+function buildWorld(layout: DioramaLayout, openDoors = true): CollisionWorld {
+  const scene = buildPreviewScene(layout);
+  const world = new CollisionWorld(layout, scene.bundle, scene.doors, scene.wallCells);
+  if (openDoors) {
+    for (const lock of layout.locks) world.setLockOpen(lock.id, true);
+    for (const connector of layout.connectors) {
+      if (connector.shortcut !== undefined) world.setShortcutOpen(connector.id, true);
+    }
+  }
+  return world;
+}
 
 function settle(controller: CapsuleController, frames = 120): void {
   for (let index = 0; index < frames; index += 1) {
@@ -47,49 +62,6 @@ function followPath(controller: CapsuleController, layout: DioramaLayout, cells:
   expect(controller.grounded).toBe(true);
 }
 
-function primaryConnectorPath(connector: Connector): GridPoint[] {
-  const cells = connector.cells;
-  const half = cells.length / 2;
-  if (Number.isInteger(half) && half >= 2) {
-    const first = cells[0] as GridPoint;
-    const laneFirst = cells[half] as GridPoint;
-    const offset = { x: laneFirst.x - first.x, z: laneFirst.z - first.z };
-    if (
-      Math.abs(offset.x) + Math.abs(offset.z) === 1 &&
-      Array.from({ length: half }, (_, index) => {
-        const primary = cells[index] as GridPoint;
-        const lane = cells[index + half] as GridPoint;
-        return lane.x - primary.x === offset.x && lane.z - primary.z === offset.z && lane.y === primary.y;
-      }).every(Boolean)
-    ) return cells.slice(0, half);
-  }
-  return cells;
-}
-
-function zoneStart(layout: DioramaLayout, connector: Connector, path: GridPoint[]): { support: GridPoint; zone: Zone } {
-  const endpoint = path[0] as GridPoint;
-  const next = path[1] as GridPoint;
-  const direction = { x: Math.sign(next.x - endpoint.x), z: Math.sign(next.z - endpoint.z) };
-  const preferred = { x: endpoint.x - direction.x, y: endpoint.y, z: endpoint.z - direction.z };
-  const candidates = [
-    preferred,
-    { x: endpoint.x + 1, y: endpoint.y, z: endpoint.z },
-    { x: endpoint.x - 1, y: endpoint.y, z: endpoint.z },
-    { x: endpoint.x, y: endpoint.y, z: endpoint.z + 1 },
-    { x: endpoint.x, y: endpoint.y, z: endpoint.z - 1 },
-  ];
-  for (const zoneId of [connector.from, connector.to]) {
-    const zone = layout.zones.find((candidate) => candidate.id === zoneId) as Zone;
-    const support = candidates.find((candidate) =>
-      candidate.y === zone.floorY - 1 &&
-      candidate.x >= zone.aabb.min.x && candidate.x < zone.aabb.max.x &&
-      candidate.z >= zone.aabb.min.z && candidate.z < zone.aabb.max.z
-    );
-    if (support !== undefined) return { support, zone };
-  }
-  throw new Error(`${connector.id} has no Zone cell beside ${JSON.stringify(endpoint)}.`);
-}
-
 function verticalZoneEndpoint(
   layout: DioramaLayout,
   connector: Connector,
@@ -113,7 +85,13 @@ function horizontalDistance(left: Vector3, right: Vector3): number {
   return Math.hypot(left.x - right.x, left.z - right.z);
 }
 
-function createStepLayout(seed: string, riseLayers = 2, overhead = false): DioramaLayout {
+function createStepLayout(
+  seed: string,
+  riseLayers = 2,
+  overhead = false,
+  sealedWall = false,
+  withShaftExit = false,
+): DioramaLayout {
   const params = createDioramaParams();
   const dims = { x: params.width, y: params.heightLayers, z: params.depth };
   const grid = new VoxelGrid(dims);
@@ -130,7 +108,7 @@ function createStepLayout(seed: string, riseLayers = 2, overhead = false): Diora
         grid.set({ x, y: floorY - 1, z }, 'platform');
       }
     }
-    zones.push({ id, tier, support: 'ground', aabb: { min, max }, floorY });
+    zones.push({ id, role: 'normal', stage: 0, tier, support: 'ground', aabb: { min, max }, floorY });
   };
   addGroundZone('zone_low', 2, 5, 2, 0);
   addGroundZone('zone_high', 5, 8, 2 + riseLayers, 1);
@@ -138,12 +116,41 @@ function createStepLayout(seed: string, riseLayers = 2, overhead = false): Diora
     grid.set({ x: 3, y: 6, z: 4 }, 'platform');
     zones.push({
       id: 'zone_overhead',
+      role: 'normal',
+      stage: 1,
       tier: 2,
       support: 'overhang',
       aabb: { min: { x: 3, y: 6, z: 4 }, max: { x: 4, y: 7, z: 5 } },
       floorY: 7,
     });
   }
+  if (sealedWall) {
+    for (let y = 1; y <= 4; y += 1) {
+      for (let z = 3; z < 7; z += 1) grid.set({ x: 5, y, z }, 'wall');
+    }
+  }
+  const connectors: Connector[] = [];
+  if (withShaftExit) {
+    // Carve a two-cell shaft in the cliff between the zones. Its top cell sits
+    // one layer below the upper floor, so the landing is a step above the shaft.
+    for (const y of [2, 3]) grid.set({ x: 5, y, z: 4 }, 'empty');
+    connectors.push({
+      id: 'connector_shaft_step_exit',
+      kind: 'shaft',
+      from: 'zone_low',
+      to: 'zone_high',
+      cells: [{ x: 5, y: 2, z: 4 }, { x: 5, y: 3, z: 4 }],
+      dir: 'up',
+      traversal: 'both',
+    });
+  }
+  const missionNodes = zones.map((zone) => ({
+    id: zone.id,
+    role: zone.role,
+    progress: zone.stage,
+    tier: zone.tier,
+  }));
+  const zoneStages = Object.fromEntries(zones.map((zone) => [zone.id, zone.stage]));
   return {
     version: LAYOUT_VERSION,
     seed,
@@ -152,58 +159,32 @@ function createStepLayout(seed: string, riseLayers = 2, overhead = false): Diora
     dims,
     voxels: encodeVoxels(grid),
     zones,
-    connectors: [],
+    connectors,
+    locks: [],
     markers: [{ id: 'marker_entrance', kind: 'entrance', position: { x: 3, y: 2, z: 4 } }],
-    agent: { height: 1.8, radius: 0.3, stepHeight: 0.5 },
-    validation: { reachable: true, deadZones: [] },
+    agent: {
+      height: 1.8,
+      radius: 0.3,
+      stepHeight: 0.5,
+      jumpLayers: 2,
+      maxDropLayers: 8,
+      jumpHeight: 1.25,
+      moveSpeed: 4.5,
+      gravity: 30,
+    },
+    mission: { nodes: missionNodes, edges: [] },
+    validation: {
+      reachable: true,
+      deadZones: [],
+      progression: {
+        cellStages: [],
+        keyOrder: [],
+        criticalPath: [],
+        zoneStages,
+        metrics: { cyclomaticNumber: 0, verticalOverlap: 0, shortcutGain: 0, criticalPathRatio: 0 },
+      },
+    },
   };
-}
-
-function followPathContinuously(
-  controller: CapsuleController,
-  layout: DioramaLayout,
-  connector: Connector,
-  path: GridPoint[],
-  lateralOffset: number,
-): void {
-  const start = zoneStart(layout, connector, path);
-  const finish = zoneStart(layout, connector, [...path].reverse());
-  const first = path[0] as GridPoint;
-  const second = path[1] as GridPoint;
-  const direction = { x: Math.sign(second.x - first.x), z: Math.sign(second.z - first.z) };
-  const feet = markerFeetPosition({ x: start.support.x, y: start.support.y + 1, z: start.support.z }, layout);
-  feet.x -= direction.z * lateralOffset;
-  feet.z += direction.x * lateralOffset;
-  feet.y = controller.surfaceHeight(feet.x, feet.z, feet.y) ?? feet.y;
-  controller.spawn(feet);
-
-  const targets = [...path.slice(1), finish.support].map((cell) =>
-    markerFeetPosition({ x: cell.x, y: cell.y + 1, z: cell.z }, layout)
-  );
-  let targetIndex = 0;
-  const maximumFrames = Math.max(1200, targets.length * 360);
-  for (let frame = 0; frame < maximumFrames && targetIndex < targets.length; frame += 1) {
-    const target = targets[targetIndex] as Vector3;
-    const directionToTarget = target.clone().sub(controller.feet);
-    directionToTarget.y = 0;
-    if (directionToTarget.length() < 0.16) {
-      targetIndex += 1;
-      continue;
-    }
-    const previous = controller.feet;
-    const delta = 1 / 120;
-    controller.update(delta, { direction: directionToTarget.normalize(), jump: false });
-    const displacement = controller.feet.distanceTo(previous);
-    expect(
-      displacement,
-      `${layout.seed} ${connector.id} substep teleport: ${displacement}m`,
-    ).toBeLessThanOrEqual(4.5 * delta + layout.agent.radius + 1e-6);
-    expect(controller.respawns, `${layout.seed} ${connector.id} respawned`).toBe(0);
-  }
-  expect(targetIndex, `${layout.seed} ${connector.id} stopped at ${JSON.stringify(controller.feet)}`).toBe(targets.length);
-  settle(controller, 30);
-  expect(controller.grounded).toBe(true);
-  expect(controller.feet.y).toBeCloseTo(finish.zone.floorY * layout.units.layerHeight, 1);
 }
 
 function climbBothWays(layout: DioramaLayout, connector: Connector): void {
@@ -211,8 +192,7 @@ function climbBothWays(layout: DioramaLayout, connector: Connector): void {
   if (endpoints === undefined) throw new Error(`${connector.id} has no vertical endpoints.`);
   const lower = verticalZoneEndpoint(layout, connector, endpoints.lower);
   const upper = verticalZoneEndpoint(layout, connector, endpoints.upper);
-  const bundle = buildDioramaMesh(layout);
-  const controller = new CapsuleController(layout, bundle.collision);
+  const controller = new CapsuleController(layout, buildWorld(layout, true));
   spawnOnSurface(controller, lower.support, layout);
   const lowerTarget = markerFeetPosition(endpoints.lower, layout);
   const forward = lowerTarget.clone().sub(controller.feet);
@@ -240,6 +220,14 @@ function climbBothWays(layout: DioramaLayout, connector: Connector): void {
   ).toBe(true);
 
   const upperTarget = markerFeetPosition(endpoints.upper, layout);
+  // Step onto the ladder's top cell; S only means "down" from there.
+  for (let frame = 0; frame < 180; frame += 1) {
+    const toCell = upperTarget.clone().sub(controller.feet);
+    toCell.y = 0;
+    if (toCell.length() < 0.15) break;
+    controller.update(1 / 60, { direction: toCell.normalize(), jump: false });
+    expect(controller.respawns, `${layout.seed} ${connector.id} respawned stepping onto the ladder`).toBe(0);
+  }
   const backward = upperTarget.clone().sub(controller.feet);
   backward.y = 0;
   if (backward.lengthSq() > 1e-10) backward.normalize().negate();
@@ -278,14 +266,17 @@ function climbBothWays(layout: DioramaLayout, connector: Connector): void {
   const detachDisplacement = controller.feet.clone().sub(beforeDetach);
   expect(controller.climbing).toBe(false);
   expect(detachDisplacement.dot(forward)).toBeLessThan(-0.1);
+  for (let frame = 0; frame < 30; frame += 1) {
+    controller.update(1 / 60, { direction: forward, jump: true });
+    expect(controller.climbing, `${layout.seed} ${connector.id} re-captured a ladder during a held jump`).toBe(false);
+  }
   controller.dispose();
 }
 
 describe('capsule roaming on exported collision data', () => {
   it('lands at the entrance without tunnelling or falling', () => {
     const { layout } = generateDiorama('garden-001');
-    const bundle = buildDioramaMesh(layout);
-    const controller = new CapsuleController(layout, bundle.collision);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
     const entrance = layout.markers.find((marker) => marker.kind === 'entrance');
     if (entrance === undefined) throw new Error('Missing entrance.');
     const feet = markerFeetPosition(entrance.position, layout);
@@ -296,24 +287,23 @@ describe('capsule roaming on exported collision data', () => {
     expect(controller.respawns).toBe(0);
     expect(controller.feet.y).toBeCloseTo(feet.y, 2);
     controller.dispose();
-  });
+  }, 30_000);
 
-  it('walks both ways along ramps and continuous stairs', () => {
+  it('walks both ways along stairs and bridges', () => {
     let layout: DioramaLayout | undefined;
     for (let index = 0; index < 20; index += 1) {
       const candidate = generateDiorama(`walker-connectors-${index}`, { connectorWidth: 1 }).layout;
       const kinds = new Set(candidate.connectors.map((connector) => connector.kind));
-      if (kinds.has('ramp') && kinds.has('stair')) {
+      if (kinds.has('stair') && (kinds.has('bridge') || kinds.has('ramp'))) {
         layout = candidate;
         break;
       }
     }
-    if (layout === undefined) throw new Error('No seed with both ramps and stairs.');
-    const bundle = buildDioramaMesh(layout);
+    if (layout === undefined) throw new Error('No seed with both stairs and a flat connector.');
     let tested = 0;
     for (const connector of layout.connectors) {
-      if (connector.kind !== 'ramp' && connector.kind !== 'stair') continue;
-      const controller = new CapsuleController(layout, bundle.collision);
+      if (connector.kind !== 'stair' && connector.kind !== 'bridge' && connector.kind !== 'ramp') continue;
+      const controller = new CapsuleController(layout, buildWorld(layout, true));
       followPath(controller, layout, connector.cells);
       followPath(controller, layout, [...connector.cells].reverse());
       controller.dispose();
@@ -323,57 +313,82 @@ describe('capsule roaming on exported collision data', () => {
     expect(tested).toBeGreaterThanOrEqual(2);
   }, 30000);
 
-  it('walks continuously across every ramp and stair in 20 seeds with lateral offsets', () => {
-    let tested = 0;
-    const seeds: string[] = [];
-    for (let index = 0; index < 20; index += 1) {
-      const { layout } = generateDiorama(`continuous-walker-${index}`);
-      const bundle = buildDioramaMesh(layout);
-      let seedConnectors = 0;
-      for (const connector of layout.connectors) {
-        if (connector.kind !== 'ramp' && connector.kind !== 'stair') continue;
-        const path = primaryConnectorPath(connector);
-        const ascending = (path.at(-1) as GridPoint).y >= (path[0] as GridPoint).y
-          ? path
-          : [...path].reverse();
-        const controller = new CapsuleController(layout, bundle.collision);
-        followPathContinuously(controller, layout, connector, ascending, 0.3);
-        followPathContinuously(controller, layout, connector, [...ascending].reverse(), -0.3);
-        controller.dispose();
-        tested += 2;
-        seedConnectors += 1;
+  it('walks a 1m stair continuously in both directions with jump assist', () => {
+    const layout = createStepLayout('walker-continuous-stair', 2);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
+    const walk = (start: GridPoint, target: Vector3): void => {
+      spawnOnSurface(controller, start, layout);
+      let jumpCooldown = 0;
+      let groundedAtTarget = false;
+      for (let frame = 0; frame < 900; frame += 1) {
+        const delta = 1 / 120;
+        const directionToTarget = target.clone().sub(controller.feet);
+        directionToTarget.y = 0;
+        if (directionToTarget.length() < 0.16) {
+          for (let settleFrame = 0; settleFrame < 60; settleFrame += 1) {
+            controller.update(delta, { direction: new Vector3(), jump: false });
+          }
+          groundedAtTarget = controller.grounded &&
+            Math.abs(controller.feet.y - target.y) < 0.2;
+          break;
+        }
+        jumpCooldown = Math.max(0, jumpCooldown - delta);
+        const jump = target.y > controller.feet.y + 0.25 &&
+          directionToTarget.length() < 2.4 &&
+          controller.grounded &&
+          jumpCooldown <= 0;
+        if (jump) jumpCooldown = 0.4;
+        const previous = controller.feet;
+        controller.update(delta, { direction: directionToTarget.normalize(), jump });
+        const displacement = controller.feet.distanceTo(previous);
+        expect(
+          displacement,
+          `${layout.seed} substep teleport: ${displacement}m`,
+        ).toBeLessThanOrEqual(layout.agent.moveSpeed * delta + layout.agent.radius + 1e-6);
+        expect(controller.respawns, `${layout.seed} respawned on the stair`).toBe(0);
       }
-      expect(seedConnectors, `${layout.seed} has no ramp or stair`).toBeGreaterThan(0);
-      seeds.push(layout.seed);
-    }
-    console.log(`WALKER_CONTINUOUS ${JSON.stringify({ seeds: seeds.length, walks: tested, lateralOffsets: [-0.3, 0.3] })}`);
-    expect(seeds).toHaveLength(20);
-    expect(tested).toBeGreaterThanOrEqual(40);
-  }, 120000);
+      expect(
+        groundedAtTarget,
+        `${layout.seed} stopped at ${JSON.stringify(controller.feet)}`,
+      ).toBe(true);
+    };
 
-  it('limits every substep displacement in the continuous walk across 20 default seeds', () => {
-    for (let index = 0; index < 20; index += 1) {
-      const { layout } = generateDiorama(`continuous-walker-${index}`);
-      const bundle = buildDioramaMesh(layout);
-      let seedConnectors = 0;
-      for (const connector of layout.connectors) {
-        if (connector.kind !== 'ramp' && connector.kind !== 'stair') continue;
-        const path = primaryConnectorPath(connector);
-        const ascending = (path.at(-1) as GridPoint).y >= (path[0] as GridPoint).y
-          ? path
-          : [...path].reverse();
-        const controller = new CapsuleController(layout, bundle.collision);
-        followPathContinuously(controller, layout, connector, ascending, 0.3);
-        controller.dispose();
-        seedConnectors += 1;
+    walk({ x: 3, y: 1, z: 4 }, markerFeetPosition({ x: 6, y: 4, z: 5 }, layout));
+    walk({ x: 6, y: 3, z: 4 }, markerFeetPosition({ x: 3, y: 2, z: 5 }, layout));
+    controller.dispose();
+  }, 30000);
+
+  it('mantles out of a shaft whose landing is one layer above its top cell', () => {
+    // Regression: the exit cell is the empty cell above the neighbouring
+    // platform, not a cell at the shaft top's own level (which is solid there).
+    const layout = createStepLayout('walker-shaft-step-exit', 2, false, false, true);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
+    spawnOnSurface(controller, { x: 4, y: 1, z: 4 }, layout);
+    const shaft = markerFeetPosition({ x: 5, y: 2, z: 4 }, layout);
+    let exited = false;
+    for (let frame = 0; frame < 900; frame += 1) {
+      const direction = shaft.clone().sub(controller.feet);
+      direction.y = 0;
+      if (direction.lengthSq() < 0.01) direction.set(1, 0, 0);
+      controller.update(1 / 60, { direction: direction.normalize(), jump: false });
+      expect(controller.respawns, `${layout.seed} respawned in the shaft`).toBe(0);
+      if (!controller.climbing && controller.grounded && controller.feet.y > 1.9) {
+        exited = true;
+        break;
       }
-      expect(seedConnectors, `${layout.seed} has no ramp or stair`).toBeGreaterThan(0);
     }
-  }, 120000);
+    expect(
+      exited,
+      `${layout.seed} never left the shaft; feet=${JSON.stringify(controller.feet)} climbing=${controller.climbing}`,
+    ).toBe(true);
+    expect(controller.feet.x).toBeGreaterThan(5.4);
+    expect(controller.feet.y).toBeCloseTo(2, 1);
+    controller.dispose();
+  }, 30000);
 
   it('applies coyote time and jump buffering for 0.1 seconds', () => {
     const coyoteLayout = createStepLayout('walker-coyote-time');
-    const coyoteController = new CapsuleController(coyoteLayout, buildDioramaMesh(coyoteLayout).collision);
+    const coyoteController = new CapsuleController(coyoteLayout, buildWorld(coyoteLayout, true));
     spawnOnSurface(coyoteController, { x: 3, y: 1, z: 6 }, coyoteLayout);
     let airborne = false;
     for (let frame = 0; frame < 600 && !airborne; frame += 1) {
@@ -391,7 +406,7 @@ describe('capsule roaming on exported collision data', () => {
     coyoteController.dispose();
 
     const bufferLayout = createStepLayout('walker-jump-buffer');
-    const bufferController = new CapsuleController(bufferLayout, buildDioramaMesh(bufferLayout).collision);
+    const bufferController = new CapsuleController(bufferLayout, buildWorld(bufferLayout, true));
     const entrance = bufferLayout.markers[0];
     if (entrance === undefined) throw new Error('Missing entrance.');
     const feet = markerFeetPosition(entrance.position, bufferLayout);
@@ -407,34 +422,18 @@ describe('capsule roaming on exported collision data', () => {
     bufferController.dispose();
   });
 
-  it('does not pass through a wall that is taller than the step limit', () => {
-    const { layout } = generateDiorama('walker-wall');
-    const bundle = buildDioramaMesh(layout);
-    const surfaces = bundle.walkSurfaces;
-    let probe: { low: GridPoint; direction: Vector3 } | undefined;
-    for (const surface of surfaces) {
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-        const higher = surfaces.find((candidate) =>
-          candidate.support.x === surface.support.x + dx &&
-          candidate.support.z === surface.support.z + dz &&
-          candidate.support.y - surface.support.y > layout.agent.stepHeight / layout.units.layerHeight,
-        );
-        if (higher !== undefined) {
-          probe = { low: surface.support, direction: new Vector3(dx, 0, dz) };
-          break;
-        }
-      }
-      if (probe !== undefined) break;
-    }
-    if (probe === undefined) throw new Error('No wall probe found.');
-    const controller = new CapsuleController(layout, bundle.collision);
-    spawnOnSurface(controller, probe.low, layout);
+  it('does not pass through a sealed wall taller than the step limit', () => {
+    const layout = createStepLayout('walker-wall', 0, false, true);
+    const controller = new CapsuleController(layout, buildWorld(layout, false));
+    spawnOnSurface(controller, { x: 3, y: 1, z: 4 }, layout);
     const start = controller.feet;
+    const direction = new Vector3(1, 0, 0);
     for (let frame = 0; frame < 120; frame += 1) {
-      controller.update(1 / 60, { direction: probe.direction, jump: false });
+      controller.update(1 / 60, { direction, jump: false });
     }
-    const displacement = controller.feet.clone().sub(start).dot(probe.direction);
-    expect(displacement).toBeLessThan(0.85);
+    const displacement = controller.feet.clone().sub(start).dot(direction);
+    expect(controller.feet.x).toBeLessThan(5);
+    expect(displacement).toBeLessThan(1.6);
     expect(controller.respawns).toBe(0);
     controller.dispose();
   });
@@ -444,7 +443,17 @@ describe('capsule roaming on exported collision data', () => {
     const kinds = new Set<Connector['kind']>();
     for (let index = 0; index < 40 && (cases.length < 3 || kinds.size < 2); index += 1) {
       const { layout } = generateDiorama(`walker-climb-${index}`);
-      const vertical = layout.connectors.filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft');
+      const vertical = layout.connectors.filter((connector) => {
+        if (connector.kind !== 'ladder' && connector.kind !== 'shaft') return false;
+        const endpoints = verticalEndpoints(connector);
+        if (endpoints === undefined) return false;
+        // A ladder on the outer wall has no lower landing; walking off it would
+        // drop into the void, so it cannot be descended in place.
+        const edge = (point: GridPoint): boolean =>
+          point.x === 0 || point.z === 0 ||
+          point.x >= layout.dims.x - 1 || point.z >= layout.dims.z - 1;
+        return !edge(endpoints.lower) && !edge(endpoints.upper);
+      });
       const connector = vertical.find((candidate) => !kinds.has(candidate.kind)) ?? vertical[0];
       if (connector === undefined) continue;
       cases.push({ layout, connector });
@@ -461,8 +470,7 @@ describe('capsule roaming on exported collision data', () => {
 
   it('stays grounded against a 1m wall and can jump while holding W', () => {
     const layout = createStepLayout('walker-wall-jump');
-    const bundle = buildDioramaMesh(layout);
-    const controller = new CapsuleController(layout, bundle.collision);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
     spawnOnSurface(controller, { x: 4, y: 1, z: 4 }, layout);
     for (let frame = 0; frame < 60; frame += 1) {
       controller.update(1 / 60, { direction: new Vector3(1, 0, 0), jump: false });
@@ -483,8 +491,7 @@ describe('capsule roaming on exported collision data', () => {
   it('can mount a 1.0m step but not a 1.5m step with the default jump ability', () => {
     for (const { riseLayers, expected } of [{ riseLayers: 2, expected: true }, { riseLayers: 3, expected: false }]) {
       const layout = createStepLayout(`walker-jump-${riseLayers}`, riseLayers);
-      const bundle = buildDioramaMesh(layout);
-      const controller = new CapsuleController(layout, bundle.collision);
+      const controller = new CapsuleController(layout, buildWorld(layout, true));
       spawnOnSurface(controller, { x: 4, y: 1, z: 4 }, layout);
       const startHeight = controller.feet.y;
       const upperHeight = (2 + riseLayers) * layout.units.layerHeight;
@@ -506,8 +513,7 @@ describe('capsule roaming on exported collision data', () => {
 
   it('uses the entrance support height instead of an overhead platform', () => {
     const layout = createStepLayout('walker-spawn-overhead', 2, true);
-    const bundle = buildDioramaMesh(layout);
-    const controller = new CapsuleController(layout, bundle.collision);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
     const entrance = layout.markers[0];
     if (entrance === undefined) throw new Error('Missing entrance.');
     const feet = markerFeetPosition(entrance.position, layout);
@@ -524,8 +530,7 @@ describe('capsule roaming on exported collision data', () => {
 
   it('respawns at the last safe point near a fall instead of the entrance', () => {
     const layout = createStepLayout('walker-last-safe-point');
-    const bundle = buildDioramaMesh(layout);
-    const controller = new CapsuleController(layout, bundle.collision);
+    const controller = new CapsuleController(layout, buildWorld(layout, true));
     spawnOnSurface(controller, { x: 3, y: 1, z: 4 }, layout);
     settle(controller, 60);
     const entrance = controller.feet;

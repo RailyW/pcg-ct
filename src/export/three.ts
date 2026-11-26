@@ -21,6 +21,8 @@ export const VOXEL_COLORS: Record<SolidVoxelKind, number> = {
   bridge: 0x5ea4c9,
   ladder: 0xe3ce62,
   shaft: 0xa68bd4,
+  door: 0x8e6bd6,
+  wall: 0x6c7883,
 };
 
 export function meshDataToGeometry(mesh: MeshData): BufferGeometry {
@@ -47,7 +49,7 @@ export function meshNodeToObject3D(node: MeshNode, materialFor: MeshMaterialFact
 }
 
 export function createExportObject(bundle: DioramaMesh): Group {
-  const materials = new Map<SolidVoxelKind, MeshStandardMaterial>();
+  const materials = new Map<string, MeshStandardMaterial>();
   const materialFor = (node: MeshNode): Material => {
     if (node.kind === 'collision') {
       return new MeshStandardMaterial({ color: 0x777777, side: BackSide });
@@ -57,15 +59,20 @@ export function createExportObject(bundle: DioramaMesh): Group {
     }
     const kind = node.voxelKind;
     if (kind === undefined) throw new Error(`Mesh node ${node.name} has no voxel material.`);
-    let material = materials.get(kind);
+    // Each lock paints its own door; other kinds reuse the shared palette.
+    const color = kind === 'door' && typeof node.extras.color === 'number'
+      ? node.extras.color
+      : VOXEL_COLORS[kind];
+    const key = `${kind}:${String(color)}`;
+    let material = materials.get(key);
     if (material === undefined) {
       material = new MeshStandardMaterial({
-        color: new Color(VOXEL_COLORS[kind]),
+        color: new Color(color),
         roughness: 0.78,
         metalness: 0.02,
         side: FrontSide,
       });
-      materials.set(kind, material);
+      materials.set(key, material);
     }
     return material;
   };

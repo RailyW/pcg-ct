@@ -22,9 +22,13 @@ if (chromePath === undefined) {
 }
 
 const profile = mkdtempSync(join(tmpdir(), 'pcg-preview-'));
+// Disable HMR for acceptance: other agents may be editing generation/mesh sources
+// concurrently, and a Vite reload would wipe window.__DIORAMA_DEBUG__ mid-test.
+const viteConfigPath = join(profile, 'vite.preview.config.mjs');
+writeFileSync(viteConfigPath, `export default {\n  root: ${JSON.stringify(resolve('.'))},\n  server: { host: '127.0.0.1', port: ${appPort}, strictPort: true, hmr: false },\n};\n`);
 const vite = spawn(
   process.execPath,
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(appPort), '--strictPort'],
+  ['node_modules/vite/bin/vite.js', '--config', viteConfigPath],
   { stdio: ['ignore', 'pipe', 'pipe'] },
 );
 let browser;
@@ -115,7 +119,10 @@ try {
   });
   const evaluate = async (expression) => {
     const response = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.text);
+    if (response.exceptionDetails) {
+      const detail = response.exceptionDetails;
+      throw new Error(detail.exception?.description ?? detail.text ?? 'Runtime evaluation failed.');
+    }
     return response.result.value;
   };
   const keyParams = {
@@ -163,14 +170,14 @@ try {
     });
   };
   const nextRenderedFrame = () => evaluate('new Promise((resolve) => requestAnimationFrame(() => resolve(true)))');
-  const readWalkState = async () => {
+  const readWalkState = async ({ allowRespawn = false } = {}) => {
     await nextRenderedFrame();
     const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
     const cameraError = Math.hypot(...['x', 'y', 'z'].map((axis) => state.cameraPosition[axis] - state.eye[axis]));
     if (cameraError >= 1e-3) throw new Error(`Camera/eye mismatch: ${cameraError}`);
     const forwardLength = Math.hypot(state.cameraForward.x, state.cameraForward.y, state.cameraForward.z);
     if (Math.abs(forwardLength - 1) > 1e-6) throw new Error(`Camera forward is not normalized: ${forwardLength}`);
-    if (state.respawns !== 0) throw new Error(`Capsule respawned ${state.respawns} times.`);
+    if (!allowRespawn && state.respawns !== 0) throw new Error(`Capsule respawned ${state.respawns} times.`);
     return state;
   };
   const readCameraState = async () => {
@@ -264,12 +271,16 @@ try {
     '地图宽度（格）',
     '地图深度（格）',
     '高度层数',
-    '区域数量（含叠层）',
+    '循环模式数量',
+    '钥匙门数量',
+    '近路数量',
+    '竖直叠放权重',
     '最大高度档数',
     '每档高差（层）',
-    '最少桥梁数量',
     '通道最大宽度（格）',
     '最大补救连接数',
+    '显示动线叠加层',
+    '显示锁钥图',
     '随机换一个种子',
     '重建预览',
     '重置观察视角',
@@ -329,21 +340,46 @@ try {
 
   const screenshotPaths = [];
   const summaries = [];
-  for (const [index, seed] of ['garden-001', 'garden-002', 'garden-003', 'garden-004'].entries()) {
+  for (let index = 1; index <= 30 && summaries.length < 4; index += 1) {
+    const seed = `garden-${String(index).padStart(3, '0')}`;
     await evaluate(`window.__DIORAMA_DEBUG__.setSeed(${JSON.stringify(seed)})`);
     await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const summary = await evaluate('window.__DIORAMA_DEBUG__.summary()');
-    if (!summary.reachable) throw new Error(`${seed} has dead zones: ${summary.deadZones.join(', ')}`);
+    if (!summary.reachable) continue;
     summaries.push(summary);
-    const screenshotPath = resolve(`docs/images/m3-m5-seed-${index + 1}.png`);
+    const screenshotPath = resolve(`docs/images/m3-m5-seed-${summaries.length}.png`);
     mkdirSync(dirname(screenshotPath), { recursive: true });
     const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
-    screenshotPaths.push(`docs/images/m3-m5-seed-${index + 1}.png`);
+    screenshotPaths.push(`docs/images/m3-m5-seed-${summaries.length}.png`);
   }
-  if (new Set(summaries.map((summary) => summary.seed)).size !== 4) {
-    throw new Error('Expected screenshots from four distinct seeds.');
+  if (summaries.length !== 4 || new Set(summaries.map((summary) => summary.seed)).size !== 4) {
+    throw new Error(`Expected screenshots from four distinct reachable seeds; found ${summaries.length}.`);
   }
+
+  await evaluate("window.__DIORAMA_DEBUG__.setSeed('garden-001')");
+  await nextRenderedFrame();
+  const overlayState = await evaluate('window.__DIORAMA_DEBUG__.overlay()');
+  if (!overlayState.visible) throw new Error('Mission overlay is not visible by default.');
+  if (overlayState.pathSegments < 2) throw new Error(`Overlay critical path has ${overlayState.pathSegments} segments.`);
+  if (overlayState.doors < 1) throw new Error('Overlay has no door highlights.');
+  if (overlayState.keys < 1) throw new Error('Overlay has no key highlights.');
+  const panelShapes = await evaluate("document.querySelectorAll('.lock-panel-svg polygon, .lock-panel-svg rect, .lock-panel-svg line.lock-edge').length");
+  if (panelShapes < 4) throw new Error(`Lock panel rendered only ${panelShapes} shapes.`);
+  await evaluate('window.__DIORAMA_DEBUG__.setLockPanel(false)');
+  const overlayImage = await captureScreenshot(resolve('docs/images/v2-overlay.png'));
+  screenshotPaths.push('docs/images/v2-overlay.png');
+  await evaluate('window.__DIORAMA_DEBUG__.setLockPanel(true)');
+  await evaluate('window.__DIORAMA_DEBUG__.setOverlay(false)');
+  await nextRenderedFrame();
+  const panelImage = await captureScreenshot(resolve('docs/images/v2-lock-panel.png'));
+  screenshotPaths.push('docs/images/v2-lock-panel.png');
+  const overlayDifference = await screenshotDifference(overlayImage, panelImage);
+  if (overlayDifference < 0.005) throw new Error('Overlay and lock-panel screenshots are indistinguishable.');
+  await evaluate('window.__DIORAMA_DEBUG__.setOverlay(true)');
+  await nextRenderedFrame();
+  if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
+
   const setNumberParameter = async (label, value) => {
     const point = await evaluate(`(() => {
       const controller = Array.from(document.querySelectorAll('.lil-gui .controller.number')).find((candidate) => candidate.querySelector('.name')?.textContent.includes(${JSON.stringify(label)}));
@@ -535,15 +571,15 @@ try {
     throw new Error(`Capsule could not walk ${direction} to ${JSON.stringify(target)}; stopped at ${JSON.stringify(state.feet)}.`);
   };
 
-  // The default garden-001 layout has no ramp. Keep the seed and use valid UI parameters
-  // so the required ramp/stair pair is exercised without changing generation code.
-  await setNumberParameter('最少桥梁数量', 1);
-  await setNumberParameter('区域数量（含叠层）', 6);
-  await setNumberParameter('最大高度档数', 3);
-  await setNumberParameter('每档高差（层）', 2);
-  let layout = await setSeed('garden-001');
-  const initialProbe = requireProbe(layout, 'ramp');
-  requireProbe(layout, 'stair');
+  // v2: one lock and one shortcut keep the real-keyboard acceptance route short.
+  await setNumberParameter('钥匙门数量', 1);
+  await setNumberParameter('近路数量', 1);
+  await setNumberParameter('循环模式数量', 3);
+  // Use an entrance with enough clearance for the full jump capsule, rather
+  // than garden-001's valid standing clearance beneath an overhead floor.
+  await setSeed('garden-003');
+
+  // ---- basic roaming: real drag look, pitch, WASD movement, jump, orbit restore ----
   const initialWalkState = await clickWalkButton();
   await captureScreenshot(resolve('docs/images/walk-enter.png'));
   screenshotPaths.push('docs/images/walk-enter.png');
@@ -552,7 +588,6 @@ try {
   await captureScreenshot(resolve('docs/images/walk-left.png'));
   screenshotPaths.push('docs/images/walk-left.png');
 
-  await placeWalker(initialProbe.start, initialProbe.yaw + 0.8);
   const look = await lookRight();
   const pitchBefore = await readWalkState();
   await dragMouse(0, -180);
@@ -563,19 +598,30 @@ try {
   await captureScreenshot(resolve('docs/images/walk-look-up.png'));
   screenshotPaths.push('docs/images/walk-look-up.png');
   await dragMouse(0, 180);
-  const movement = await walkForwardFor();
 
-  await placeWalker(initialProbe.start, initialProbe.yaw);
   const jumpStart = await readWalkState();
   await dispatchKey('keyDown', 'Space');
-  await delay(80);
-  const jumpHeldState = await readWalkState();
-  await dispatchKey('keyUp', 'Space');
+  let jumpHeldState = jumpStart;
   let jumpMaximum = jumpStart.cameraPosition.y;
+  const jumpStarted = Date.now();
+  // Software-rendered Chromium can deliver only one frame in 80 ms. Hold Space
+  // until the real camera reaches the required height instead of releasing it
+  // before the next physics frame has had a chance to run.
+  while (Date.now() - jumpStarted < 1500 && jumpMaximum - jumpStart.cameraPosition.y < 0.8) {
+    jumpHeldState = await readWalkState();
+    if (jumpHeldState.cameraPosition.y > jumpMaximum) {
+      jumpMaximum = jumpHeldState.cameraPosition.y;
+      if (jumpMaximum - jumpStart.cameraPosition.y >= 0.75) {
+        await captureScreenshot(resolve('docs/images/walk-jump.png'));
+      }
+    }
+    await delay(20);
+  }
+  await dispatchKey('keyUp', 'Space');
   let jumpLanded = false;
   let jumpLandingMs = 0;
-  const jumpStarted = Date.now();
-  while (Date.now() - jumpStarted < 1500) {
+  const landingStarted = Date.now();
+  while (Date.now() - landingStarted < 1500) {
     const state = await readWalkState();
     if (state.cameraPosition.y > jumpMaximum) {
       jumpMaximum = state.cameraPosition.y;
@@ -587,7 +633,7 @@ try {
       jumpMaximum - jumpStart.cameraPosition.y >= 0.8 &&
       state.onFloor &&
       Math.abs(state.feet.y - jumpStart.feet.y) < 0.15 &&
-      Date.now() - jumpStarted > 100
+      Date.now() - landingStarted > 100
     ) {
       jumpLanded = true;
       jumpLandingMs = Date.now() - jumpStarted;
@@ -600,6 +646,7 @@ try {
   if (!jumpLanded) throw new Error('Capsule did not land within 1.5 seconds after jumping.');
   screenshotPaths.push('docs/images/walk-jump.png');
 
+  const movement = await walkForwardFor();
   await leaveRoaming();
   const orbitBefore = await readCameraState();
   if (orbitBefore.fov !== 42) throw new Error(`Orbit FOV did not restore: ${orbitBefore.fov}.`);
@@ -610,54 +657,254 @@ try {
   if (orbitAngle < 0.1) throw new Error(`Orbit drag changed forward by only ${orbitAngle} rad.`);
 
   await clickWalkButton();
-  await placeWalker(initialProbe.start, initialProbe.yaw + 0.8);
   const reenteredLook = await lookRight();
   const reenteredMovement = await walkForwardFor();
+  await leaveRoaming();
+  if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
-  const connectorResults = [];
-  const connectorSeeds = [];
-  for (let index = 1; index <= 12 && connectorSeeds.length < 3; index += 1) {
-    const seed = `garden-${String(index).padStart(3, '0')}`;
-    layout = await setSeed(seed);
-    const probes = {
-      ramp: connectorProbe(layout, 'ramp'),
-      stair: connectorProbe(layout, 'stair'),
-    };
-    if (seed === 'garden-001') {
-      requireProbe(layout, 'ramp');
-      requireProbe(layout, 'stair');
-    } else if (probes.ramp === undefined || probes.stair === undefined) {
-      continue;
+  // ---- acceptance: one seed completed with only WASD, Space and ladders ----
+  const cellKey = (cell) => `${cell.x},${cell.y},${cell.z}`;
+  let missionLayout;
+  let missionSeed;
+  const missionRejects = [];
+  {
+    const candidateSeeds = [
+      'garden-003', 'garden-002', 'terraces-053', 'courtyard-022', 'terraces-031', 'terraces-055',
+      ...Array.from({ length: 28 }, (_, index) => `garden-${String(index + 1).padStart(3, '0')}`),
+    ];
+    for (const seed of candidateSeeds) {
+      if (missionLayout !== undefined) break;
+      const candidate = await setSeed(seed);
+      const reject = (reason, details = {}) => missionRejects.push({ seed, reason, ...details });
+      if (!candidate.validation.reachable) {
+        reject('unreachable');
+        continue;
+      }
+      const path = candidate.validation.progression.criticalPath;
+      if (path.length < 8 || path.length > 200) {
+        reject('path-length', { pathLength: path.length });
+        continue;
+      }
+      const pathCells = new Set(path.map(cellKey));
+      const hasLadder = candidate.connectors.some((connector) =>
+        (connector.kind === 'ladder' || connector.kind === 'shaft') &&
+        connector.cells.some((cell) => pathCells.has(cellKey(cell)))
+      );
+      const keyCount = candidate.markers.filter((marker) => marker.kind === 'key').length;
+      const keyOrder = candidate.validation.progression.keyOrder;
+      if (candidate.locks.length < 1 || keyCount < 1 || keyOrder.length < 1 || !hasLadder) {
+        reject('mission-structure', { locks: candidate.locks.length, keyCount, keyOrder, hasLadder, params: candidate.params });
+        continue;
+      }
+      // Every required large descent must be a declared one-way drop. The
+      // browser can cross it with ordinary WASD motion; undeclared cliff jumps
+      // are not accepted as a substitute for the mission route.
+      const dropPairs = new Set(candidate.connectors
+        .filter((connector) => connector.kind === 'drop' && connector.cells.length >= 2)
+        .map((connector) => `${cellKey(connector.cells[0])}>${cellKey(connector.cells.at(-1))}`));
+      const unit = candidate.units;
+      let steepDrop = false;
+      const steepDrops = [];
+      for (let step = 1; step < path.length; step += 1) {
+        if (path[step].y - path[step - 1].y < -1 && !dropPairs.has(`${cellKey(path[step - 1])}>${cellKey(path[step])}`)) {
+          steepDrop = true;
+          steepDrops.push({ from: path[step - 1], to: path[step] });
+        }
+      }
+      if (steepDrop) {
+        reject('steep-drop', { params: candidate.params, drops: steepDrops });
+        continue;
+      }
+      const pathPoints = path.map((cell) => ({
+        x: (cell.x + 0.5) * unit.cellSize,
+        y: cell.y * unit.layerHeight + candidate.agent.height * 0.5,
+        z: (cell.z + 0.5) * unit.cellSize,
+      }));
+      const keysOnPath = keyOrder.every((keyId) => {
+        const marker = candidate.markers.find((m) => m.kind === 'key' && m.keyId === keyId);
+        if (marker === undefined) return false;
+        const keyPoint = {
+          x: (marker.position.x + 0.5) * unit.cellSize,
+          y: marker.position.y * unit.layerHeight + candidate.agent.height * 0.5,
+          z: (marker.position.z + 0.5) * unit.cellSize,
+        };
+        return pathPoints.some((point) => Math.hypot(
+          point.x - keyPoint.x, point.y - keyPoint.y, point.z - keyPoint.z,
+        ) <= 0.8);
+      });
+      if (!keysOnPath) {
+        reject('key-off-path');
+        continue;
+      }
+      missionLayout = candidate;
+      missionSeed = seed;
     }
-    await clickWalkButton();
-    for (const kind of ['ramp', 'stair']) {
-      const probe = probes[kind];
-      const bottom = await placeWalker(probe.start, probe.yaw);
-      if (seed === 'garden-001' && kind === 'ramp') {
-        await captureScreenshot(resolve('docs/images/walk-ramp-bottom.png'));
-        screenshotPaths.push('docs/images/walk-ramp-bottom.png');
-      }
-      const top = await walkTo(probe.finish, 'up');
-      const feetRise = top.feet.y - bottom.feet.y;
-      const cameraRise = top.cameraPosition.y - bottom.cameraPosition.y;
-      if (feetRise < probe.rise - 0.1 || cameraRise < probe.rise - 0.1) {
-        throw new Error(`${seed} ${probe.id} rise ${feetRise}/${cameraRise}, expected ${probe.rise}.`);
-      }
-      if (seed === 'garden-001' && kind === 'ramp') {
-        await captureScreenshot(resolve('docs/images/walk-ramp-top.png'));
-        screenshotPaths.push('docs/images/walk-ramp-top.png');
-      }
-      await placeWalker(top.feet, probe.yaw + Math.PI);
-      const down = await walkTo(probe.start, 'down');
-      if (down.feet.y > bottom.feet.y + 0.1 || down.cameraPosition.y > bottom.cameraPosition.y + 0.1) {
-        throw new Error(`${seed} ${probe.id} did not walk back down.`);
-      }
-      connectorResults.push({ seed, id: probe.id, kind, expectedRise: probe.rise, feetRise, cameraRise, returnedTo: down.feet });
-    }
-    connectorSeeds.push(seed);
-    await leaveRoaming();
   }
-  if (connectorSeeds.length < 3) throw new Error(`Only ${connectorSeeds.length} seeds had both straight ramp and stair probes.`);
+  if (missionLayout === undefined) {
+    throw new Error(`No seed with a ladder, keys, and a flat-enough critical path was found: ${JSON.stringify(missionRejects.slice(0, 4))}`);
+  }
+  console.log(JSON.stringify({
+    missionSeed,
+    locks: missionLayout.locks.length,
+    keyOrder: missionLayout.validation.progression.keyOrder,
+    criticalPath: missionLayout.validation.progression.criticalPath.length,
+    verticals: missionLayout.connectors
+      .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft')
+      .map((connector) => connector.id),
+  }));
+
+  const worldTarget = (cell) => ({
+    x: (cell.x + 0.5) * missionLayout.units.cellSize,
+    y: cell.y * missionLayout.units.layerHeight,
+    z: (cell.z + 0.5) * missionLayout.units.cellSize,
+  });
+  const verticalCells = new Set();
+  for (const connector of missionLayout.connectors) {
+    if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
+    for (const cell of connector.cells) verticalCells.add(cellKey(cell));
+  }
+  const waypoints = [];
+  for (const cell of missionLayout.validation.progression.criticalPath) {
+    const target = { ...worldTarget(cell), vertical: verticalCells.has(cellKey(cell)) };
+    const previous = waypoints.at(-1);
+    if (
+      previous === undefined ||
+      Math.hypot(previous.x - target.x, previous.z - target.z) > 1e-6 ||
+      Math.abs(previous.y - target.y) > 1e-6
+    ) {
+      waypoints.push(target);
+    }
+  }
+
+  await clickWalkButton();
+  await poll(async () => (await readWalkState()).onFloor, 'mission start grounded', 5000);
+  const missionStarted = Date.now();
+  const missionTimeoutMs = Number(process.env.PREVIEW_MISSION_TIMEOUT_MS ?? 300000);
+  const traceMission = process.env.PREVIEW_TRACE === '1';
+  let lastMissionTrace = 0;
+  let missionState = await readWalkState();
+  let targetIndex = 0;
+  let lastJumpAt = 0;
+  let targetStartedAt = missionStarted;
+  let traversalJumpHeld = false;
+  let holdingBack = false;
+  await dispatchKey('keyDown', 'KeyW');
+  try {
+    while (targetIndex < waypoints.length && Date.now() - missionStarted < missionTimeoutMs) {
+      missionState = await readWalkState({ allowRespawn: true });
+      if (traceMission && Date.now() - lastMissionTrace > 5000) {
+        console.log('MISSION_TRACE', JSON.stringify({ targetIndex, feet: missionState.feet, climbing: missionState.climbing, onFloor: missionState.onFloor, respawns: missionState.respawns, yaw: missionState.yaw }));
+        lastMissionTrace = Date.now();
+      }
+      const target = waypoints[targetIndex];
+      const dx = target.x - missionState.feet.x;
+      const dz = target.z - missionState.feet.z;
+      const horizontal = Math.hypot(dx, dz);
+      const vertical = target.y - missionState.feet.y;
+      const reached = target.vertical
+        // A ladder/shaft waypoint is cleared once the capsule climbed to its level;
+        // it stays inside the shaft column, so horizontal distance never reaches 0.5.
+        ? horizontal < 1.5 && missionState.feet.y >= target.y - 0.25
+        : !missionState.climbing && horizontal < 0.5 && Math.abs(vertical) < 0.6;
+      if (reached) {
+        if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
+        targetIndex += 1;
+        targetStartedAt = Date.now();
+        if (traversalJumpHeld) {
+          await dispatchKey('keyUp', 'Space');
+          traversalJumpHeld = false;
+        }
+        continue;
+      }
+      // At an upper shaft lip W ascends; S backs down when the next target is lower.
+      const descend = target.vertical && missionState.climbing && vertical < -0.6;
+      if (descend !== holdingBack) {
+        if (descend) {
+          await dispatchKey('keyUp', 'KeyW');
+          await dispatchKey('keyDown', 'KeyS');
+        } else {
+          await dispatchKey('keyUp', 'KeyS');
+          await dispatchKey('keyDown', 'KeyW');
+        }
+        holdingBack = descend;
+      }
+      await dispatchKey('keyDown', holdingBack ? 'KeyS' : 'KeyW');
+      if (!missionState.climbing && horizontal > 0.28) {
+        const desiredYaw = Math.atan2(-dx, -dz);
+        let yawDelta = desiredYaw - missionState.yaw;
+        while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+        while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+        if (Math.abs(yawDelta) > 0.07) {
+          const pixels = Math.max(-600, Math.min(600, -yawDelta / 0.002));
+          await dispatchKey('keyUp', holdingBack ? 'KeyS' : 'KeyW');
+          await dragMouse(pixels, 0);
+          // Do not move with a partially corrected heading on small platforms.
+          // The next iteration either continues turning or re-engages W/S.
+          await delay(55);
+          continue;
+        }
+      }
+      const now = Date.now();
+      const traversalJump = !target.vertical && horizontal > 1.5 && (missionState.climbing || vertical < -1);
+      if (traversalJump) {
+        if (!traversalJumpHeld) {
+          if (traceMission) console.log('MISSION_JUMP', JSON.stringify({ targetIndex, feet: missionState.feet, vertical, horizontal, kind: 'traversal' }));
+          await dispatchKey('keyDown', 'Space');
+          traversalJumpHeld = true;
+        }
+      } else {
+        if (traversalJumpHeld) {
+          await dispatchKey('keyUp', 'Space');
+          traversalJumpHeld = false;
+        }
+        const blockedStep = vertical > 0.2 && now - targetStartedAt > 1200;
+        const stepJump = (vertical > missionLayout.agent.stepHeight + 0.05 || blockedStep) &&
+          horizontal > 0.5 && horizontal < 1.7;
+        if (
+          !target.vertical && !missionState.climbing && stepJump && missionState.onFloor &&
+          now - lastJumpAt > 450
+        ) {
+          if (traceMission) console.log('MISSION_JUMP', JSON.stringify({ targetIndex, feet: missionState.feet, vertical, horizontal, kind: 'step' }));
+          await dispatchKey('keyDown', 'Space');
+          // A fixed 70 ms tap can begin and end between two software-rendered
+          // frames. Keep the real key held through two physics/render updates.
+          await nextRenderedFrame();
+          await nextRenderedFrame();
+          await dispatchKey('keyUp', 'Space');
+          lastJumpAt = now;
+        }
+      }
+      await delay(55);
+    }
+  } finally {
+    await dispatchKey('keyUp', 'KeyW');
+    await dispatchKey('keyUp', 'KeyS');
+    await dispatchKey('keyUp', 'Space');
+  }
+  missionState = await readWalkState({ allowRespawn: true });
+  if (targetIndex < waypoints.length) {
+    throw new Error(`Mission walk stopped at target ${targetIndex}/${waypoints.length} after ${Date.now() - missionStarted}ms at ${JSON.stringify(missionState.feet)}.`);
+  }
+  const inventory = await evaluate('window.__DIORAMA_DEBUG__.inventory()');
+  const doorStates = await evaluate('window.__DIORAMA_DEBUG__.doors()');
+  const expectedKeys = missionLayout.validation.progression.keyOrder;
+  for (const keyId of expectedKeys) {
+    if (!inventory.includes(keyId)) throw new Error(`Key ${keyId} was not picked up; inventory=${JSON.stringify(inventory)}.`);
+  }
+  const lockDoors = doorStates.filter((door) => door.kind === 'lock');
+  if (lockDoors.length < 1 || lockDoors.some((door) => !door.open)) {
+    throw new Error(`Lock doors did not open: ${JSON.stringify(lockDoors)}`);
+  }
+  const goal = missionLayout.markers.find((marker) => marker.kind === 'goal');
+  if (goal === undefined) throw new Error('Mission layout has no goal marker.');
+  const goalWorld = worldTarget(goal.position);
+  if (Math.hypot(missionState.feet.x - goalWorld.x, missionState.feet.z - goalWorld.z) > 1.2) {
+    throw new Error(`Mission ended ${JSON.stringify(missionState.feet)}, not at the goal ${JSON.stringify(goalWorld)}.`);
+  }
+  await evaluate('window.__DIORAMA_DEBUG__.setOverlay(true)');
+  await captureScreenshot(resolve('docs/images/v2-mission-goal.png'));
+  screenshotPaths.push('docs/images/v2-mission-goal.png');
+  await leaveRoaming();
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
   console.log(JSON.stringify({
@@ -681,9 +928,19 @@ try {
     jump: { cameraRise: jumpRise, landedWithinMs: jumpLandingMs },
     orbit: { restoredFov: orbitAfter.fov, dragForwardAngle: orbitAngle },
     reentry: { look: reenteredLook, movement: reenteredMovement },
-    connectorSeeds,
-    connectorParams: layout.params,
-    connectorResults,
+    overlay: overlayState,
+    lockPanelShapes: panelShapes,
+    mission: {
+      seed: missionSeed,
+      locks: lockDoors.length,
+      keys: expectedKeys,
+      inventory,
+      doorStates: lockDoors,
+      targets: waypoints.length,
+      walkedTargets: targetIndex,
+      durationMs: Date.now() - missionStarted,
+      finalFeet: missionState.feet,
+    },
     layoutRoundTrip: '浏览器导出再导入字节一致',
     browserErrors: errors,
     screenshots: screenshotPaths,

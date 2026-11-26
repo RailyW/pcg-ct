@@ -1,7 +1,7 @@
 import type { GridPoint, Zone } from '../core';
 import type { GenContext, GenerationPass } from './types';
 
-const HEADROOM_LAYERS = 5;
+const HEADROOM_LAYERS = 4;
 
 function insideZoneFootprint(point: GridPoint, zone: Zone): boolean {
   return (

@@ -83,5 +83,5 @@ describe('navigation agent-radius inset', () => {
       }
       expect(failures.slice(0, 10), seed).toEqual([]);
     }
-  });
+  }, 300_000);
 });

@@ -15,6 +15,8 @@ export type MeshNodeKind =
   | 'zone_floor'
   | 'zone_cliff'
   | 'connector'
+  | 'door'
+  | 'wall'
   | 'markers'
   | 'marker'
   | 'collision'

@@ -1,0 +1,340 @@
+import type {
+  Diagnostic,
+  DioramaParams,
+  MissionEdge,
+  MissionGraph,
+  MissionNode,
+  Rng,
+} from '../../core';
+
+export interface CycleBudget {
+  lockCount: number;
+}
+
+export interface CyclePattern {
+  id: 'lockKey' | 'shortcutLoop' | 'vista' | 'altRoute';
+  weight: number;
+  canApply(graph: MissionGraph, edge: MissionEdge, budget: CycleBudget): boolean;
+  apply(graph: MissionGraph, edge: MissionEdge, rng: Rng): void;
+}
+
+export interface MissionPlan {
+  graph: MissionGraph;
+  diagnostics: Diagnostic[];
+  appliedPatterns: string[];
+}
+
+function node(graph: MissionGraph, id: string): MissionNode {
+  const result = graph.nodes.find((candidate) => candidate.id === id);
+  if (result === undefined) throw new Error(`Unknown mission node ${id}.`);
+  return result;
+}
+
+function addNode(graph: MissionGraph, role: MissionNode['role']): MissionNode {
+  const result: MissionNode = {
+    id: `zone_${String(graph.nodes.length).padStart(3, '0')}`,
+    role,
+    progress: 0,
+    tier: 0,
+  };
+  graph.nodes.push(result);
+  return result;
+}
+
+function addEdge(
+  graph: MissionGraph,
+  from: MissionNode,
+  to: MissionNode,
+  kind: MissionEdge['kind'] = 'open',
+  extra: Pick<MissionEdge, 'keyId' | 'opensFrom'> = {},
+): MissionEdge {
+  const nextId = Math.max(0, ...graph.edges.map((candidate) => {
+    const match = /^edge_(\d+)_/.exec(candidate.id);
+    return match === null ? 0 : Number(match[1]);
+  })) + 1;
+  const result: MissionEdge = {
+    id: `edge_${String(nextId).padStart(3, '0')}_${kind}`,
+    from: from.id,
+    to: to.id,
+    kind,
+    ...extra,
+  };
+  graph.edges.push(result);
+  return result;
+}
+
+function removeEdge(graph: MissionGraph, edge: MissionEdge): void {
+  graph.edges.splice(graph.edges.indexOf(edge), 1);
+}
+
+function recomputeIntent(graph: MissionGraph, tierCount: number): void {
+  const entrance = graph.nodes.find((candidate) => candidate.role === 'entrance');
+  if (entrance === undefined) return;
+  const distances = new Map<string, number>([[entrance.id, 0]]);
+  const queue = [entrance.id];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const current = queue[cursor] as string;
+    const distance = distances.get(current) as number;
+    for (const edge of graph.edges) {
+      const targets = edge.from === current
+        ? [edge.to]
+        : edge.kind === 'open' || edge.kind === 'locked'
+          ? edge.to === current ? [edge.from] : []
+          : [];
+      for (const target of targets) {
+        if (distances.has(target)) continue;
+        distances.set(target, distance + 1);
+        queue.push(target);
+      }
+    }
+  }
+  const maximum = Math.max(1, ...distances.values());
+  for (const candidate of graph.nodes) {
+    candidate.progress = distances.get(candidate.id) ?? maximum + 1;
+    candidate.tier = Math.min(
+      tierCount - 1,
+      Math.floor((candidate.progress / maximum) * tierCount),
+    );
+  }
+  const goal = graph.nodes.find((candidate) => candidate.role === 'goal');
+  if (goal !== undefined) goal.tier = tierCount - 1;
+}
+
+const lockKeyPattern: CyclePattern = {
+  id: 'lockKey',
+  weight: 6,
+  canApply: (graph, edge, budget) => {
+    if (edge.kind !== 'open' || budget.lockCount <= 0) return false;
+    const from = node(graph, edge.from);
+    const to = node(graph, edge.to);
+    return from.role !== 'key' && from.role !== 'lock' && from.role !== 'goal' &&
+      to.role !== 'entrance' && to.role !== 'key' && to.role !== 'lock' && to.role !== 'goal';
+  },
+  apply: (graph, edge) => {
+    const from = node(graph, edge.from);
+    const to = node(graph, edge.to);
+    removeEdge(graph, edge);
+    const lock = addNode(graph, 'lock');
+    const key = addNode(graph, 'key');
+    const rise = addNode(graph, 'normal');
+    addEdge(graph, from, lock, 'locked', { keyId: key.id });
+    addEdge(graph, lock, to, 'oneWay');
+    addEdge(graph, to, rise);
+    addEdge(graph, rise, key);
+    addEdge(graph, key, from, 'oneWay');
+  },
+};
+
+const shortcutLoopPattern: CyclePattern = {
+  id: 'shortcutLoop',
+  weight: 3,
+  canApply: (_graph, edge) => edge.kind === 'open',
+  apply: (graph, edge) => {
+    const from = node(graph, edge.from);
+    const to = node(graph, edge.to);
+    removeEdge(graph, edge);
+    const high = addNode(graph, 'hub');
+    const descent = addNode(graph, 'normal');
+    addEdge(graph, from, high);
+    addEdge(graph, high, descent);
+    addEdge(graph, descent, to);
+    addEdge(graph, high, from, 'shortcut', { opensFrom: high.id });
+  },
+};
+
+const vistaPattern: CyclePattern = {
+  id: 'vista',
+  weight: 1,
+  canApply: (graph, edge) => edge.kind === 'open' && !graph.nodes.some((candidate) => candidate.role === 'vista'),
+  apply: (graph, edge) => {
+    const from = node(graph, edge.from);
+    const to = node(graph, edge.to);
+    removeEdge(graph, edge);
+    const vista = addNode(graph, 'vista');
+    addEdge(graph, from, vista);
+    addEdge(graph, vista, to);
+  },
+};
+
+const altRoutePattern: CyclePattern = {
+  id: 'altRoute',
+  weight: 2,
+  canApply: (_graph, edge) => edge.kind === 'open',
+  apply: (graph, edge) => {
+    const from = node(graph, edge.from);
+    const to = node(graph, edge.to);
+    const bridge = addNode(graph, 'normal');
+    addEdge(graph, from, bridge);
+    addEdge(graph, bridge, to);
+  },
+};
+
+function missionProgressionSolvable(graph: MissionGraph): boolean {
+  const entrance = graph.nodes.find((candidate) => candidate.role === 'entrance');
+  if (entrance === undefined) return false;
+  const keys = new Set<string>();
+  const shortcuts = new Set<string>();
+  let reached = new Set<string>();
+  while (true) {
+    const next = new Set([entrance.id]);
+    const queue = [entrance.id];
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const current = queue[cursor] as string;
+      for (const edge of graph.edges) {
+        const unlocked = edge.kind === 'open' || (edge.kind === 'locked' && edge.keyId !== undefined && keys.has(edge.keyId));
+        const directed = edge.kind === 'oneWay' || (edge.kind === 'shortcut' && shortcuts.has(edge.id));
+        const targets = edge.from === current && (unlocked || directed)
+          ? [edge.to]
+          : (edge.kind === 'open' || edge.kind === 'locked') && unlocked && edge.to === current
+            ? [edge.from]
+            : [];
+        for (const target of targets) {
+          if (next.has(target)) continue;
+          next.add(target);
+          queue.push(target);
+        }
+      }
+    }
+    let changed = next.size !== reached.size;
+    reached = next;
+    for (const missionNode of graph.nodes) {
+      if (missionNode.role === 'key' && reached.has(missionNode.id) && !keys.has(missionNode.id)) {
+        keys.add(missionNode.id);
+        changed = true;
+      }
+    }
+    for (const edge of graph.edges) {
+      if (edge.kind === 'shortcut' && edge.opensFrom !== undefined && reached.has(edge.opensFrom) && !shortcuts.has(edge.id)) {
+        shortcuts.add(edge.id);
+        changed = true;
+      }
+    }
+    if (!changed) return graph.nodes.every((missionNode) => reached.has(missionNode.id));
+  }
+}
+
+function lockCandidateSolvable(graph: MissionGraph, edge: MissionEdge, rng: Rng): boolean {
+  const candidate: MissionGraph = {
+    nodes: graph.nodes.map((missionNode) => ({ ...missionNode })),
+    edges: graph.edges.map((missionEdge) => ({ ...missionEdge })),
+  };
+  const candidateEdge = candidate.edges.find((missionEdge) => missionEdge.id === edge.id);
+  if (candidateEdge === undefined) return false;
+  lockKeyPattern.apply(candidate, candidateEdge, rng);
+  return missionProgressionSolvable(candidate);
+}
+
+function patternEnablesLockCandidate(
+  graph: MissionGraph,
+  pattern: CyclePattern,
+  edge: MissionEdge,
+  rng: Rng,
+  tierCount: number,
+): boolean {
+  const candidate: MissionGraph = {
+    nodes: graph.nodes.map((missionNode) => ({ ...missionNode })),
+    edges: graph.edges.map((missionEdge) => ({ ...missionEdge })),
+  };
+  const candidateEdge = candidate.edges.find((missionEdge) => missionEdge.id === edge.id);
+  if (candidateEdge === undefined) return false;
+  pattern.apply(candidate, candidateEdge, rng);
+  recomputeIntent(candidate, tierCount);
+  return candidate.edges.some((missionEdge) =>
+    lockKeyPattern.canApply(candidate, missionEdge, { lockCount: 1 }) &&
+    lockCandidateSolvable(candidate, missionEdge, rng.fork(`lock_${missionEdge.id}`)));
+}
+
+export const CYCLE_PATTERNS: readonly CyclePattern[] = [
+  lockKeyPattern,
+  shortcutLoopPattern,
+  vistaPattern,
+  altRoutePattern,
+];
+
+function weightedPattern(
+  patterns: readonly CyclePattern[],
+  rng: Rng,
+): CyclePattern {
+  const total = patterns.reduce((sum, pattern) => sum + pattern.weight, 0);
+  let value = rng.next() * total;
+  for (const pattern of patterns) {
+    value -= pattern.weight;
+    if (value < 0) return pattern;
+  }
+  return patterns[patterns.length - 1] as CyclePattern;
+}
+
+export function planMission(
+  rootRng: Rng,
+  params: Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'>,
+): MissionPlan {
+  const rng = rootRng.fork('plan');
+  const graph: MissionGraph = { nodes: [], edges: [] };
+  const entrance = addNode(graph, 'entrance');
+  const goal = addNode(graph, 'goal');
+  for (let arc = 0; arc < 2; arc += 1) {
+    let previous = entrance;
+    const count = rng.fork(`initial_arc_${arc}`).int(1, 4);
+    for (let index = 0; index < count; index += 1) {
+      const next = addNode(graph, index === 0 ? 'hub' : 'normal');
+      addEdge(graph, previous, next);
+      previous = next;
+    }
+    addEdge(graph, previous, goal);
+  }
+
+  const diagnostics: Diagnostic[] = [];
+  const appliedPatterns: string[] = [];
+  recomputeIntent(graph, params.tierCount);
+  let appliedLocks = 0;
+  for (let step = 0; step < params.cycleCount; step += 1) {
+    const requiredLocks = params.lockCount - appliedLocks;
+    const budget = { lockCount: requiredLocks };
+    let candidates = [...CYCLE_PATTERNS];
+    if (requiredLocks > 0) {
+      candidates = candidates.filter((pattern) => pattern.id === 'lockKey');
+    }
+    const findViable = (available: readonly CyclePattern[], requireLockNext = false) => available.flatMap((pattern) => {
+      const edges = graph.edges.filter((edge) => pattern.canApply(graph, edge, budget) &&
+        (pattern.id !== 'lockKey' || lockCandidateSolvable(graph, edge, rng.fork(`probe_${step}_${edge.id}`))) &&
+        (!requireLockNext || patternEnablesLockCandidate(graph, pattern, edge, rng.fork(`expand_${step}_${pattern.id}_${edge.id}`), params.tierCount)));
+      return edges.length === 0 ? [] : [{ pattern, edges }];
+    });
+    let viable = findViable(candidates);
+    if (requiredLocks > 0 && viable.length === 0 && step + 1 + requiredLocks <= params.cycleCount) {
+      candidates = CYCLE_PATTERNS.filter((pattern) => pattern.id !== 'lockKey');
+      viable = findViable(candidates, true);
+    }
+    if (viable.length === 0) {
+      diagnostics.push({
+        code: 'mission-pattern-budget-unmet',
+        severity: 'warning',
+        message: `Only ${step} of ${params.cycleCount} cycle patterns could be applied.`,
+      });
+      break;
+    }
+    const selectedPattern = weightedPattern(viable.map((candidate) => candidate.pattern), rng.fork(`pattern_${step}`));
+    const selected = viable.find((candidate) => candidate.pattern === selectedPattern) as {
+      pattern: CyclePattern;
+      edges: MissionEdge[];
+    };
+    const edgeRng = rng.fork(`edge_${step}`);
+    const edge = selected.pattern.id === 'lockKey'
+      ? [...selected.edges].sort((a, b) => node(graph, b.from).progress - node(graph, a.from).progress)[0]
+      : selected.edges[edgeRng.int(0, selected.edges.length)];
+    if (edge === undefined) continue;
+    selected.pattern.apply(graph, edge, rng.fork(`apply_${step}`));
+    appliedPatterns.push(selected.pattern.id);
+    if (selected.pattern.id === 'lockKey') appliedLocks += 1;
+    recomputeIntent(graph, params.tierCount);
+  }
+  recomputeIntent(graph, params.tierCount);
+  if (appliedLocks < params.lockCount) {
+    diagnostics.push({
+      code: 'mission-lock-budget-unmet',
+      severity: 'warning',
+      message: `Requested ${params.lockCount} locks but only ${appliedLocks} lockKey patterns were applied.`,
+    });
+  }
+  return { graph, diagnostics, appliedPatterns };
+}

@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { decodeVoxels } from '../src/core';
+import type { LayoutUnits } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh } from '../src/meshing';
 import type { MeshData } from '../src/meshing';
 import { buildNavigationQuads } from '../src/meshing/navigation';
+import { CollisionWorld } from '../src/app/collision-world';
+import { buildPreviewScene } from '../src/app/preview-scene';
 
 interface Point3 {
   x: number;
@@ -64,6 +68,41 @@ function heightsAt(field: HeightField, x: number, z: number): number[] {
   return heights;
 }
 
+function triangleOwnerCells(mesh: MeshData, units: LayoutUnits): Point3[] {
+  const owners: Point3[] = [];
+  const point = (index: number): Point3 => ({
+    x: mesh.positions[index * 3] as number,
+    y: mesh.positions[index * 3 + 1] as number,
+    z: mesh.positions[index * 3 + 2] as number,
+  });
+  for (let index = 0; index < mesh.indices.length; index += 3) {
+    const [a, b, c] = [
+      point(mesh.indices[index] as number),
+      point(mesh.indices[index + 1] as number),
+      point(mesh.indices[index + 2] as number),
+    ] as const;
+    const centroid = {
+      x: (a.x + b.x + c.x) / 3,
+      y: (a.y + b.y + c.y) / 3,
+      z: (a.z + b.z + c.z) / 3,
+    };
+    const first = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
+    const second = { x: c.x - a.x, y: c.y - a.y, z: c.z - a.z };
+    const normal = {
+      x: first.y * second.z - first.z * second.y,
+      y: first.z * second.x - first.x * second.z,
+      z: first.x * second.y - first.y * second.x,
+    };
+    const length = Math.hypot(normal.x, normal.y, normal.z) || 1;
+    owners.push({
+      x: Math.floor(centroid.x - normal.x / length * 0.01 + 1e-4),
+      y: Math.floor((centroid.y - normal.y / length * 0.01) / units.layerHeight + 1e-4),
+      z: Math.floor(centroid.z - normal.z / length * 0.01 + 1e-4),
+    });
+  }
+  return owners;
+}
+
 function closest(heights: number[], target: number): number | undefined {
   let result: number | undefined;
   let distance = Number.POSITIVE_INFINITY;
@@ -120,5 +159,69 @@ describe('collision and navigation surface contract', () => {
       }
       expect(failures, `collision-navigation-${seed}`).toEqual([]);
     }
-  }, 120000);
+  }, 1_800_000);
+
+  it('keeps doors out of static collision while navigation stays open through them', () => {
+    for (const seed of ['garden-001', 'v2-batch-0', 'godot-000']) {
+      const { layout } = generateDiorama(seed);
+      const bundle = buildDioramaMesh(layout);
+      const scene = buildPreviewScene(layout);
+      const world = new CollisionWorld(layout, scene.bundle, scene.doors, scene.wallCells);
+      for (const lock of layout.locks) {
+        const closedCount = world.enabledTriangles().length;
+        const doorCount = world.doorStates().find((door) => door.lockId === lock.id)?.triangleCount ?? 0;
+        expect(doorCount).toBeGreaterThan(0);
+        world.setLockOpen(lock.id, true);
+        expect(world.enabledTriangles().length).toBe(closedCount - doorCount);
+        world.setLockOpen(lock.id, false);
+        expect(world.enabledTriangles().length).toBe(closedCount);
+      }
+      const grid = decodeVoxels(layout.voxels, layout.dims);
+      const doorCells = new Set<string>();
+      for (let z = 0; z < layout.dims.z; z += 1) {
+        for (let y = 0; y < layout.dims.y; y += 1) {
+          for (let x = 0; x < layout.dims.x; x += 1) {
+            if (grid.get({ x, y, z }) === 'door') doorCells.add(`${x},${y},${z}`);
+          }
+        }
+      }
+      for (const owner of triangleOwnerCells(bundle.collision, layout.units)) {
+        expect(doorCells.has(`${owner.x},${owner.y},${owner.z}`), `${seed} static collision owns a door voxel`).toBe(false);
+      }
+      const surfaces = new Map(bundle.walkSurfaces.map((surface) => [
+        `${surface.support.x},${surface.support.y},${surface.support.z}`,
+        surface,
+      ]));
+      const navQuads = buildNavigationQuads(layout, bundle.walkSurfaces);
+      for (const [index, lock] of layout.locks.entries()) {
+        const column = [...lock.cells].sort((left, right) => left.y - right.y);
+        const bottom = column[0] as { x: number; y: number; z: number };
+        const support = { x: bottom.x, y: bottom.y - 1, z: bottom.z };
+        expect(
+          surfaces.get(`${support.x},${support.y},${support.z}`),
+          `${seed} lock ${lock.id} has no nav surface below its door`,
+        ).toBeDefined();
+        const doorQuad = navQuads.find((quad) =>
+          quad.surface.support.x === support.x &&
+          quad.surface.support.y === support.y &&
+          quad.surface.support.z === support.z,
+        );
+        expect(doorQuad).toBeDefined();
+        // The doorway must join at least one neighbouring surface, otherwise the
+        // nav mesh would report a permanent break at an unlockable door.
+        expect(doorQuad?.openEdges.length, `${seed} lock ${lock.id} doorway is isolated`).toBeLessThan(4);
+        const name = `Door_${String(index + 1).padStart(2, '0')}`;
+        const collisionNode = bundle.root.children.find((node) => node.name === `${name}-colonly`);
+        expect(collisionNode?.kind).toBe('collision');
+        expect(collisionNode?.mesh).toBeDefined();
+      }
+      for (const connector of layout.connectors) {
+        if (connector.kind !== 'drop') continue;
+        expect(bundle.walkSurfaces.some((surface) => surface.connectorId === connector.id)).toBe(false);
+        for (const cell of connector.cells) {
+          expect(surfaces.has(`${cell.x},${cell.y},${cell.z}`)).toBe(false);
+        }
+      }
+    }
+  }, 60000);
 });

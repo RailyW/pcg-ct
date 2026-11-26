@@ -5,7 +5,9 @@ import type {
   DioramaParams,
   Direction,
   GridDimensions,
+  LayoutLock,
   Marker,
+  MissionGraph,
   Rng,
   ValidationSummary,
   VoxelGrid,
@@ -14,15 +16,19 @@ import type {
 
 export type PassId =
   | 'footprint'
-  | 'massing'
+  | 'plan'
+  | 'embed'
   | 'solidify'
-  | 'connect'
   | 'realize'
+  | 'shortcuts'
+  | 'seal'
   | 'markers'
   | 'validate';
 
 export interface ZonePlacement {
   zoneId: string;
+  plotX: number;
+  plotZ: number;
   verticalSide?: Extract<Direction, 'north' | 'south' | 'east' | 'west'>;
 }
 
@@ -38,9 +44,14 @@ export interface GenContext {
   dims: GridDimensions;
   grid: VoxelGrid;
   footprint: Uint8Array;
+  mission: MissionGraph;
+  appliedPatterns: string[];
   zones: Zone[];
   placements: Map<string, ZonePlacement>;
   connectors: Connector[];
+  locks: LayoutLock[];
+  unrealized: Connector[];
+  unrealizedLocks: LayoutLock[];
   markers: Marker[];
   diagnostics: Diagnostic[];
   agent: AgentSpec;
