@@ -15,12 +15,14 @@ export function computeMetrics(
   }
   const overlapped = [...columns.values()].reduce((sum, count) => sum + (count > 1 ? count : 0), 0);
   const allLocks = new Set(scene.locks.map((lock) => lock.id));
+  const allShortcuts = new Set(scene.connectors.filter((connector) => connector.shortcut !== undefined).map((connector) => connector.id));
   const gains: number[] = [];
   for (const connector of scene.connectors) {
     if (connector.shortcut === undefined) continue;
-    const before = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks);
-    const after = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks, new Set([connector.id]));
-    if (Number.isFinite(before) && Number.isFinite(after) && after > 0) gains.push(before / after);
+    const without = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks,
+      new Set([...allShortcuts].filter((id) => id !== connector.id)), new Set([connector.id]));
+    const after = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks, allShortcuts);
+    if (Number.isFinite(without) && Number.isFinite(after) && after > 0) gains.push(without / after);
   }
   return {
     cyclomaticNumber: Math.max(0, scene.mission.edges.length - scene.mission.nodes.length + 1),

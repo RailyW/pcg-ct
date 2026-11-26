@@ -110,8 +110,9 @@ export function checkInvariants(
 
   for (const connector of scene.connectors.filter((candidate) => candidate.shortcut !== undefined)) {
     const opensFrom = connector.shortcut?.opensFrom as string;
-    const before = walkingDistance(strict, opensFrom, connector.to, allLocks);
-    const after = walkingDistance(strict, opensFrom, connector.to, allLocks, new Set([connector.id]));
+    const before = walkingDistance(strict, opensFrom, connector.to, allLocks,
+      new Set([...allShortcuts].filter((id) => id !== connector.id)), new Set([connector.id]));
+    const after = walkingDistance(strict, opensFrom, connector.to, allLocks, allShortcuts);
     if (!Number.isFinite(before) || !Number.isFinite(after) || before / after < 2) {
       issue(issues, diagnostics, 'ineffective-shortcut', `Shortcut ${connector.id} does not halve the walking distance.`);
     }

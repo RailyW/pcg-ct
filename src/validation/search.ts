@@ -50,8 +50,14 @@ export function shortestPath(
   goal: string | undefined,
   openLocks: ReadonlySet<string> = new Set(),
   openShortcuts: ReadonlySet<string> = new Set(),
+  disabledConnectors: ReadonlySet<string> = new Set(),
 ): string[] {
+  const enabled = (node: WalkNode): boolean => node.connectorIds.length === 0 ||
+    node.connectorIds.some((id) => !disabledConnectors.has(id));
   if (start === undefined || goal === undefined || !graph.nodes.has(start) || !graph.nodes.has(goal)) return [];
+  const startNode = graph.nodes.get(start) as WalkNode;
+  const goalNode = graph.nodes.get(goal) as WalkNode;
+  if (!enabled(startNode) || !enabled(goalNode)) return [];
   const previous = new Map<string, string>();
   const queue = [start];
   const seen = new Set([start]);
@@ -60,7 +66,7 @@ export function shortestPath(
     if (current === goal) break;
     for (const edge of graph.edges.get(current) ?? []) {
       const target = graph.nodes.get(edge.to);
-      if (target === undefined || seen.has(edge.to) || !nodeActive(target, openLocks, openShortcuts)) continue;
+      if (target === undefined || seen.has(edge.to) || !enabled(target) || !nodeActive(target, openLocks, openShortcuts)) continue;
       seen.add(edge.to);
       previous.set(edge.to, current);
       queue.push(edge.to);
@@ -98,7 +104,8 @@ export function walkingDistance(
   to: string,
   openLocks: ReadonlySet<string> = new Set(),
   openShortcuts: ReadonlySet<string> = new Set(),
+  disabledConnectors: ReadonlySet<string> = new Set(),
 ): number {
-  const path = shortestPath(graph, zoneAnchorCell(graph, from), zoneAnchorCell(graph, to), openLocks, openShortcuts);
+  const path = shortestPath(graph, zoneAnchorCell(graph, from), zoneAnchorCell(graph, to), openLocks, openShortcuts, disabledConnectors);
   return path.length === 0 ? Number.POSITIVE_INFINITY : path.length - 1;
 }

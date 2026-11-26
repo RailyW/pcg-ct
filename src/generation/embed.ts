@@ -13,7 +13,7 @@ import {
   pointKey,
   portKey,
 } from './templates';
-import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
+import type { PlacedConnection, PortSide, TemplatePlacement, CoarseSurface } from './templates';
 import { headroomLayers, stackGapLayers } from '../validation/physics';
 import type { GenContext, GenerationPass } from './types';
 
@@ -145,6 +145,7 @@ function placementsForEdge(
   connections: ReadonlyMap<string, PlacedConnection>,
   usedPorts: ReadonlySet<string>,
   rng: Rng,
+  cached?: { zones: Zone[]; staticSurfaces: CoarseSurface[]; raw: Map<string, PlacedConnection[]> },
 ): PlacedConnection[] {
   const fromSlot = assignment.get(edge.from);
   const toSlot = assignment.get(edge.to);
@@ -164,65 +165,76 @@ function placementsForEdge(
   const sides: PortSide[] = relation === 'adjacent'
     ? [directionBetween(from, to)]
     : ['north', 'east', 'south', 'west'];
-  const result: PlacedConnection[] = [];
-  const zones = zoneList(ctx, assignment);
-  for (const side of sides) {
-    for (const slot of [0, 1] as const) {
-      const fromPort = createPort(from, side, slot, ctx.params.connectorWidth);
-      const toPort = createPort(to, relation === 'adjacent' ? oppositeDirection(side) : side, slot, ctx.params.connectorWidth);
-      if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) continue;
-      for (const template of templates) {
-        const placement: TemplatePlacement = {
-          edge,
-          from,
-          to,
-          fromPort,
-          toPort,
-          relation,
-          deltaLayers,
-          direction: relation === 'same-column' ? 'up' : side,
-          connectorWidth: ctx.params.connectorWidth,
-          agent: ctx.agent,
-          units: { cellSize: 1, layerHeight: 0.5, up: 'Y' },
-          dims: ctx.dims,
-          rng,
-        };
-        let candidate: PlacedConnection;
-        try {
-          candidate = placeTemplate(template, placement);
-        } catch {
-          continue;
-        }
-        let valid = true;
-        for (const other of connections.values()) {
-          if (other.template.id === candidate.template.id && other.placement.edge.id === edge.id) continue;
-          for (const cell of candidate.cells) {
-            if (other.cellKeys.has(pointKey(cell))) {
-              valid = false;
-              break;
-            }
+  const cacheKey = `${edge.id}:${fromSlot.column.minX},${fromSlot.column.minZ},${fromSlot.tier}:${toSlot.column.minX},${toSlot.column.minZ},${toSlot.tier}`;
+  let options = cached?.raw.get(cacheKey);
+  if (options === undefined) {
+    options = [];
+    for (const side of sides) {
+      for (const slot of [0, 1] as const) {
+        const fromPort = createPort(from, side, slot, ctx.params.connectorWidth);
+        const toPort = createPort(to, relation === 'adjacent' ? oppositeDirection(side) : side, slot, ctx.params.connectorWidth);
+        for (const template of templates) {
+          const placement: TemplatePlacement = {
+            edge,
+            from,
+            to,
+            fromPort,
+            toPort,
+            relation,
+            deltaLayers,
+            direction: relation === 'same-column' ? 'up' : side,
+            connectorWidth: ctx.params.connectorWidth,
+            agent: ctx.agent,
+            units: { cellSize: 1, layerHeight: 0.5, up: 'Y' },
+            dims: ctx.dims,
+            rng,
+          };
+          try {
+            options.push(placeTemplate(template, placement));
+          } catch {
+            // A port outside the grid is not a candidate for this slot pair.
           }
-          if (!valid) break;
         }
-        if (!valid) continue;
-        for (const zone of zones) {
-          for (const cell of candidate.cells) {
-            if (insideZoneVolume(ctx, cell, zone) && !candidate.portCells.has(pointKey(cell))) {
-              valid = false;
-              break;
-            }
-          }
-          if (!valid) break;
-        }
-        if (!valid) continue;
-        const nextConnections = new Map(connections);
-        nextConnections.set(edge.id, candidate);
-        const surfaces = collectConservativeSurfaces({ ...ctx, zones, connections: nextConnections });
-        if (![...nextConnections.values()].every((connection) =>
-          templateSatisfiesIsolation(connection, surfaces, ctx.agent))) continue;
-        result.push(candidate);
       }
     }
+    cached?.raw.set(cacheKey, options);
+  }
+  const result: PlacedConnection[] = [];
+  const zones = cached?.zones ?? zoneList(ctx, assignment);
+  const baseSurfaces = cached === undefined
+    ? collectConservativeSurfaces({ ...ctx, zones, connections: new Map(connections) })
+    : [
+      ...cached.staticSurfaces,
+      ...[...connections.values()].flatMap((connection) => connection.walkSurfaces),
+    ];
+  for (const candidate of options) {
+    const { fromPort, toPort } = candidate.placement;
+    if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) continue;
+    let valid = true;
+    for (const other of connections.values()) {
+      for (const cell of candidate.cells) {
+        if (other.cellKeys.has(pointKey(cell))) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) break;
+    }
+    if (!valid) continue;
+    for (const zone of zones) {
+      for (const cell of candidate.cells) {
+        if (insideZoneVolume(ctx, cell, zone) && !candidate.portCells.has(pointKey(cell))) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) break;
+    }
+    if (!valid) continue;
+    if (!templateSatisfiesIsolation(candidate, baseSurfaces, ctx.agent)) continue;
+    if (![...connections.values()].every((connection) =>
+      templateSatisfiesIsolation(connection, candidate.walkSurfaces, ctx.agent))) continue;
+    result.push(candidate);
   }
   return result;
 }
@@ -299,9 +311,11 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   const slots = allColumns.flatMap((column) => Array.from({ length: tierCount }, (_, tier) => ({ column, tier })));
   if (slots.length === 0) return false;
   const state: SearchState = { assignment: new Map(), connections: new Map(), usedPorts: new Set() };
+  const raw = new Map<string, PlacedConnection[]>();
   const depths = bfsDepths(ctx.mission);
   const stackGap = stackGapLayers(ctx.agent);
   const embedRng = rng.fork('embed');
+  const connectionTemplates = createConnectionTemplates(ctx.agent);
   let visits = 0;
 
   const candidatesFor = (node: MissionNode, visit: number): SlotCandidate[] => {
@@ -314,7 +328,38 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           Math.abs(other.tier - slot.tier) * ctx.params.heightStepLayers < stackGap) occupied = true;
       }
       if (occupied) continue;
+      for (const edge of ctx.mission.edges) {
+        const otherId = edge.from === node.id ? edge.to : edge.to === node.id ? edge.from : undefined;
+        if (otherId === undefined) continue;
+        const other = state.assignment.get(otherId);
+        if (other === undefined) continue;
+        const relation = sameColumn(slot, other) ? 'same-column' : adjacent(slot, other) ? 'adjacent' : undefined;
+        const fromTier = edge.from === node.id ? slot.tier : other.tier;
+        const toTier = edge.to === node.id ? slot.tier : other.tier;
+        if (relation === undefined || (edge.kind === 'oneWay' && fromTier <= toTier) ||
+          !connectionTemplates.some((template) => template.applies({
+            relation,
+            deltaLayers: Math.abs(slot.tier - other.tier) * ctx.params.heightStepLayers,
+            edgeKind: edge.kind,
+          }))) {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) continue;
       state.assignment.set(node.id, slot);
+      const assignedZones = zoneList(ctx, state.assignment);
+      const cached = {
+        zones: assignedZones,
+        staticSurfaces: collectConservativeSurfaces({ ...ctx, zones: assignedZones, connections: new Map() }),
+        raw,
+      };
+      const newZoneSurfaces = cached.staticSurfaces.filter((surface) => surface.ownerId === node.id);
+      if (![...state.connections.values()].every((connection) =>
+        templateSatisfiesIsolation(connection, newZoneSurfaces, ctx.agent))) {
+        state.assignment.delete(node.id);
+        continue;
+      }
       const edges = ctx.mission.edges.filter((edge) =>
         (edge.from === node.id && state.assignment.has(edge.to)) ||
         (edge.to === node.id && state.assignment.has(edge.from)));
@@ -331,18 +376,25 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         const plans = placementsForEdge(ctx, edge, state.assignment, new Map([
           ...state.connections,
           ...added.map((connection) => [connection.placement.edge.id, connection] as const),
-        ]), ports, rng);
-        let any = false;
-        for (const plan of plans) {
+        ]), ports, rng, cached);
+        const ranked = plans.map((plan) => {
+          const signature = `${plan.template.id}:${plan.placement.fromPort.side}:${plan.placement.fromPort.slot}:${plan.placement.toPort.side}:${plan.placement.toPort.slot}`;
+          return {
+            plan,
+            signature,
+            tie: embedRng.fork(`plan_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}_${edge.id}_${signature}`).next(),
+          };
+        }).sort((left, right) => left.tie - right.tie || left.signature.localeCompare(right.signature));
+        for (const { plan } of ranked) {
           added.push(plan);
           localPorts.add(portKey(plan.placement.fromPort));
           localPorts.add(portKey(plan.placement.toPort));
-          if (combine(index + 1)) any = true;
+          if (combine(index + 1)) return true;
           localPorts.delete(portKey(plan.placement.fromPort));
           localPorts.delete(portKey(plan.placement.toPort));
           added.pop();
         }
-        return any;
+        return false;
       };
       if (combine(0) && selectedAdded !== undefined) {
         const chosen = selectedAdded as PlacedConnection[];
@@ -379,7 +431,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
   };
 
-  const visit = (): boolean => {
+  const visit = (precomputed: ReadonlyMap<string, SlotCandidate[]> = new Map()): boolean => {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment);
       ctx.connections = new Map(state.connections);
@@ -390,14 +442,34 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     const remaining = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
     const depth = Math.min(...remaining.map((node) => depths.get(node.id) ?? ctx.mission.nodes.length));
     const level = remaining.filter((node) => (depths.get(node.id) ?? ctx.mission.nodes.length) === depth);
-    const choices = level.map((node) => ({ node, candidates: candidatesFor(node, visits) }))
-      .sort((left, right) => left.candidates.length - right.candidates.length || left.node.id.localeCompare(right.node.id));
+    const choices: { node: MissionNode; candidates: SlotCandidate[] }[] = [];
+    for (const node of level) {
+      const candidates = precomputed.get(node.id) ?? candidatesFor(node, visits);
+      choices.push({ node, candidates });
+      if (candidates.length === 0) break;
+    }
+    choices.sort((left, right) => left.candidates.length - right.candidates.length || left.node.id.localeCompare(right.node.id));
     const selected = choices[0];
     if (selected === undefined || selected.candidates.length === 0) return false;
     for (const candidate of selected.candidates) {
       apply(selected.node, candidate);
-      const forward = ctx.mission.nodes.every((node) => state.assignment.has(node.id) || candidatesFor(node, visits).length > 0);
-      if (forward && visit()) return true;
+      const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id)).sort((left, right) => {
+        const constraints = (node: MissionNode): number => ctx.mission.edges.filter((edge) =>
+          (edge.from === node.id && state.assignment.has(edge.to)) ||
+          (edge.to === node.id && state.assignment.has(edge.from))).length;
+        return constraints(right) - constraints(left) || left.id.localeCompare(right.id);
+      });
+      const forwardCandidates = new Map<string, SlotCandidate[]>();
+      let forward = true;
+      for (const node of unassigned) {
+        const candidates = candidatesFor(node, visits);
+        forwardCandidates.set(node.id, candidates);
+        if (candidates.length === 0) {
+          forward = false;
+          break;
+        }
+      }
+      if (forward && visit(forwardCandidates)) return true;
       undo(selected.node, candidate);
       if (visits >= EMBED_NODE_BUDGET) break;
     }
