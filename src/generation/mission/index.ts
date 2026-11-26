@@ -132,7 +132,7 @@ const lockKeyPattern: CyclePattern = {
 const shortcutLoopPattern: CyclePattern = {
   id: 'shortcutLoop',
   weight: 3,
-  canApply: (_graph, edge) => edge.kind === 'open',
+  canApply: (graph, edge) => edge.kind === 'open' && node(graph, edge.to).role !== 'goal',
   apply: (graph, edge) => {
     const from = node(graph, edge.from);
     const to = node(graph, edge.to);
@@ -142,7 +142,7 @@ const shortcutLoopPattern: CyclePattern = {
     addEdge(graph, from, high);
     addEdge(graph, high, descent);
     addEdge(graph, descent, to);
-    addEdge(graph, high, from, 'shortcut', { opensFrom: high.id });
+    addEdge(graph, to, from, 'shortcut', { opensFrom: to.id });
   },
 };
 
@@ -268,6 +268,17 @@ function weightedPattern(
   return patterns[patterns.length - 1] as CyclePattern;
 }
 
+export function assertShortcutEdgesIndependent(graph: MissionGraph): void {
+  for (const shortcut of graph.edges.filter((edge) => edge.kind === 'shortcut')) {
+    const parallel = graph.edges.find((edge) => edge.id !== shortcut.id &&
+      ((edge.from === shortcut.from && edge.to === shortcut.to) ||
+        (edge.from === shortcut.to && edge.to === shortcut.from)));
+    if (parallel !== undefined) {
+      throw new Error(`Shortcut ${shortcut.id} has parallel mission edge ${parallel.id}.`);
+    }
+  }
+}
+
 export function planMission(
   rootRng: Rng,
   params: MissionPlanParams,
@@ -344,5 +355,6 @@ export function planMission(
       message: `Requested ${params.lockCount} locks but only ${appliedLocks} lockKey patterns were applied.`,
     });
   }
+  assertShortcutEdgesIndependent(graph);
   return { graph, diagnostics, appliedPatterns };
 }

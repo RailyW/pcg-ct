@@ -18,7 +18,7 @@ import { markersPass } from './markers';
 import { planMission, type MissionPlanParams } from './mission';
 import { availableTierCount, planPass } from './plan';
 import { realizePass } from './realize';
-import { shortcutsPass } from './shortcuts';
+import { selectShortcuts, shortcutsPass, type ShortcutSelectionStatus } from './shortcuts';
 import { solidifyPass } from './solidify';
 import { validatePass } from './validate';
 import { validationScene } from './scene';
@@ -125,15 +125,39 @@ function applyPlan(ctx: GenContext, rng: Rng, controls: MissionPlanParams): void
   ctx.diagnostics.push(...plan.diagnostics);
 }
 
-function planAndEmbed(ctx: GenContext): string {
+interface CoarsePlanResult {
+  plan: string;
+  embed: string;
+  shortcuts: string;
+}
+
+interface PlanAttempt {
+  status: ShortcutSelectionStatus | 'embed';
+  plan: string;
+  embed?: string;
+  shortcuts?: string;
+}
+
+function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
   const initial: MissionPlanParams = {
     cycleCount: ctx.params.cycleCount,
     lockCount: ctx.params.lockCount,
     tierCount: availableTierCount(ctx.params, ctx.agent),
   };
-  applyPlan(ctx, ctx.rng, initial);
-  const initialPlanState = snapshot(ctx);
-  if (embedMission(ctx, ctx.rng)) return initialPlanState;
+  const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation): PlanAttempt => {
+    applyPlan(ctx, rng, controls);
+    const plan = snapshot(ctx);
+    if (degradation !== undefined) ctx.validation.degradations.push(degradation);
+    if (!embedMission(ctx, rng)) return { status: 'embed', plan };
+    const embed = snapshot(ctx);
+    const status = selectShortcuts(ctx);
+    return { status, plan, embed, shortcuts: snapshot(ctx) };
+  };
+
+  const first = attempt(ctx.rng, initial);
+  if (first.status === 'ok') {
+    return { plan: first.plan, embed: first.embed as string, shortcuts: first.shortcuts as string };
+  }
   const limits = { vista: 0, altRoute: 0, shortcutLoop: 0 };
   for (const feature of Object.keys(limits) as (keyof typeof limits)[]) {
     limits[feature] = ctx.appliedPatterns.filter((id) => id === feature).length;
@@ -146,7 +170,7 @@ function planAndEmbed(ctx: GenContext): string {
       current.patternLimits = { ...current.patternLimits, [feature]: requested - 1 };
       configurations.push({
         controls: { ...current, patternLimits: { ...current.patternLimits } },
-        degradation: { feature, requested, realized: requested - 1, reason: 'Embedding exceeded the node budget or had no complete solution.' },
+        degradation: { feature, requested, realized: requested - 1, reason: 'Embedding or shortcut selection failed under the fixed generation rules.' },
       });
     }
   }
@@ -166,14 +190,18 @@ function planAndEmbed(ctx: GenContext): string {
       degradation: { feature: 'cycle', requested, realized: current.cycleCount, reason: 'Embedding could not realize the requested cycle count.' },
     });
   }
-  for (const [index, attempt] of configurations.entries()) {
+  const firstConfiguration = first.status === 'pattern-shortcut'
+    ? configurations.findIndex((configuration) => configuration.degradation.feature === 'shortcutLoop')
+    : 0;
+  for (let index = Math.max(0, firstConfiguration); index < configurations.length; index += 1) {
+    const configuration = configurations[index] as { controls: MissionPlanParams; degradation: Degradation };
     const rng = ctx.rng.fork('degrade').fork(String(index + 1));
-    applyPlan(ctx, rng, attempt.controls);
-    const attemptPlanState = snapshot(ctx);
-    ctx.validation.degradations.push(attempt.degradation);
-    if (embedMission(ctx, rng)) return attemptPlanState;
+    const result = attempt(rng, configuration.controls, configuration.degradation);
+    if (result.status === 'ok') {
+      return { plan: result.plan, embed: result.embed as string, shortcuts: result.shortcuts as string };
+    }
   }
-  throw new Error(`Unable to embed mission after explicit degradations within the node budget; params=${JSON.stringify(ctx.params)}.`);
+  throw new Error(`Unable to embed mission and select shortcuts after explicit degradations within the node budget; params=${JSON.stringify(ctx.params)}.`);
 }
 
 export function generateDiorama(seed: string, overrides: Partial<DioramaParams> = {}): GenerationResult {
@@ -181,10 +209,11 @@ export function generateDiorama(seed: string, overrides: Partial<DioramaParams> 
   const trace: PassTrace[] = [];
   footprintPass.run(ctx);
   trace.push({ id: 'footprint', state: snapshot(ctx) });
-  const planState = planAndEmbed(ctx);
-  trace.push({ id: 'plan', state: planState });
-  trace.push({ id: 'embed', state: snapshot(ctx) });
-  for (const pass of [shortcutsPass, solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
+  const coarse = planEmbedAndShortcuts(ctx);
+  trace.push({ id: 'plan', state: coarse.plan });
+  trace.push({ id: 'embed', state: coarse.embed });
+  trace.push({ id: 'shortcuts', state: coarse.shortcuts });
+  for (const pass of [solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
     pass.run(ctx);
     trace.push({ id: pass.id, state: snapshot(ctx) });
   }
