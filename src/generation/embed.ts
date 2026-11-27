@@ -479,9 +479,19 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
   };
 
-  const candidatesFor = (node: MissionNode, visit: number, firstOnly = false): SlotCandidate[] => {
+  const candidatesFor = (node: MissionNode, visit: number): SlotCandidate[] => {
     const candidates: SlotCandidate[] = [];
-    for (const slot of slots) {
+    // A node with assigned neighbours only needs slots that can carry every
+    // edge to them; without one, every slot is still possible (2-E).
+    const assignedSlots: EmbedSlot[] = [];
+    for (const edge of incident.get(node.id) as MissionEdge[]) {
+      const other = state.assignment.get(edge.from === node.id ? edge.to : edge.from);
+      if (other !== undefined) assignedSlots.push(other);
+    }
+    const nodeSlots = assignedSlots.length === 0
+      ? slots
+      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other)));
+    for (const slot of nodeSlots) {
       const tiers = state.columnTiers.get(slot.column);
       let occupied = false;
       if (tiers !== undefined) {
@@ -530,13 +540,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         (edge.to === node.id && state.assignment.has(edge.from)));
       if (edges.length === 0) {
         // Without an assigned neighbour no template is instantiated: score only.
-        candidates.push(firstOnly ? {
-          slot,
-          added: [],
-          score: 0,
-          tie: 0,
-          order: '',
-        } : {
+        candidates.push({
           slot,
           added: [],
           score: embedScore(ctx.mission, state.assignment, state.connections, ctx.params.verticality, tierCount - 1),
@@ -544,7 +548,6 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           order: `${slot.column.plotZ}:${slot.column.plotX}:${slot.tier}`,
         });
         state.assignment.delete(node.id);
-        if (firstOnly) return candidates;
         continue;
       }
       const assignedZones = zoneList(ctx, state.assignment, zoneCache);
@@ -571,7 +574,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         const edge = edges[index] as MissionEdge;
         const plans = placementsForEdge(ctx, edge, state.assignment, state.connections,
           state.usedPorts, rng, cached, state.occupied, localPorts);
-        const ordered = firstOnly ? plans : (() => {
+        const ordered = (() => {
           const ranked = plans.map((plan) => {
             const signature = `${plan.template.id}:${plan.placement.fromPort.side}:${plan.placement.fromPort.slot}:${plan.placement.toPort.side}:${plan.placement.toPort.slot}`;
             return {
@@ -599,16 +602,6 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       };
       if (combine(0) && selectedAdded !== undefined) {
         const chosen = selectedAdded as PlacedConnection[];
-        if (firstOnly) {
-          // Feasibility probe: the plan choice and the score are irrelevant.
-          for (const plan of chosen) {
-            state.connections.delete(plan.placement.edge.id);
-            removeOccupied(plan);
-          }
-          localPorts.clear();
-          state.assignment.delete(node.id);
-          return [{ slot, added: [], score: 0, tie: 0, order: '' }];
-        }
         const connectionMap = new Map(state.connections);
         for (const connection of chosen) connectionMap.set(connection.placement.edge.id, connection);
         const score = embedScore(ctx.mission, state.assignment, connectionMap, ctx.params.verticality, tierCount - 1);
@@ -628,7 +621,6 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       localPorts.clear();
       state.assignment.delete(node.id);
     }
-    if (firstOnly) return candidates;
     candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
     return candidates;
   };
@@ -654,7 +646,18 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
   };
 
-  const visit = (precomputed: ReadonlyMap<string, SlotCandidate[]> = new Map()): boolean => {
+  const hasAssignedNeighbour = (node: MissionNode): boolean => {
+    for (const edge of incident.get(node.id) as MissionEdge[]) {
+      const otherId = edge.from === node.id ? edge.to : edge.from;
+      if (state.assignment.has(otherId)) return true;
+    }
+    return false;
+  };
+
+  // Global dynamic MRV (2-E): the entrance is assigned first, then every step
+  // picks the frontier node with the fewest feasible slots, breaking ties by
+  // BFS depth and node id. A node with no feasible slot prunes the branch.
+  const visit = (): boolean => {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
       ctx.connections = new Map(state.connections);
@@ -662,45 +665,35 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
     if (visits >= EMBED_NODE_BUDGET) return false;
     visits += 1;
-    const remaining = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
-    const depth = Math.min(...remaining.map((node) => depths.get(node.id) ?? ctx.mission.nodes.length));
-    const level = remaining.filter((node) => (depths.get(node.id) ?? ctx.mission.nodes.length) === depth);
-    const choices: { node: MissionNode; candidates: SlotCandidate[] }[] = [];
-    for (const node of level) {
-      const candidates = precomputed.get(node.id) ?? candidatesFor(node, visits);
-      choices.push({ node, candidates });
-      if (candidates.length === 0) break;
-    }
-    choices.sort((left, right) => left.candidates.length - right.candidates.length || left.node.id.localeCompare(right.node.id));
-    const selected = choices[0];
-    if (selected === undefined || selected.candidates.length === 0) return false;
-    for (const candidate of selected.candidates) {
-      apply(selected.node, candidate);
-      const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id)).sort((left, right) => {
-        const constraints = (node: MissionNode): number => ctx.mission.edges.filter((edge) =>
-          (edge.from === node.id && state.assignment.has(edge.to)) ||
-          (edge.to === node.id && state.assignment.has(edge.from))).length;
-        return constraints(right) - constraints(left) || left.id.localeCompare(right.id);
-      });
-      const forwardCandidates = new Map<string, SlotCandidate[]>();
-      let forward = true;
-      // Candidates are only consumed for the next BFS level; every other node
-      // just needs the feasibility test, so stop at the first feasible slot.
-      let nextDepth = ctx.mission.nodes.length;
+    const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
+    let chosen: MissionNode | undefined;
+    let chosenCandidates: SlotCandidate[] = [];
+    if (state.assignment.size === 0) {
+      chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
+      if (chosen === undefined) return false;
+      chosenCandidates = candidatesFor(chosen, visits);
+    } else {
+      let bestDepth = Number.POSITIVE_INFINITY;
       for (const node of unassigned) {
-        nextDepth = Math.min(nextDepth, depths.get(node.id) ?? ctx.mission.nodes.length);
-      }
-      for (const node of unassigned) {
-        const isLevel = (depths.get(node.id) ?? ctx.mission.nodes.length) === nextDepth;
-        const candidates = candidatesFor(node, visits, !isLevel);
-        if (candidates.length === 0) {
-          forward = false;
-          break;
+        if (!hasAssignedNeighbour(node)) continue;
+        const candidates = candidatesFor(node, visits);
+        if (candidates.length === 0) return false;
+        const depth = depths.get(node.id) ?? ctx.mission.nodes.length;
+        if (chosen === undefined || candidates.length < chosenCandidates.length ||
+          (candidates.length === chosenCandidates.length &&
+            (depth < bestDepth || (depth === bestDepth && node.id.localeCompare(chosen.id) < 0)))) {
+          chosen = node;
+          chosenCandidates = candidates;
+          bestDepth = depth;
         }
-        if (isLevel) forwardCandidates.set(node.id, candidates);
       }
-      if (forward && visit(forwardCandidates)) return true;
-      undo(selected.node, candidate);
+      if (chosen === undefined) return false;
+    }
+    if (chosenCandidates.length === 0) return false;
+    for (const candidate of chosenCandidates) {
+      apply(chosen, candidate);
+      if (visit()) return true;
+      undo(chosen, candidate);
       if (visits >= EMBED_NODE_BUDGET) break;
     }
     return false;
