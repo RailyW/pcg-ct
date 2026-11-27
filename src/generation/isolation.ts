@@ -3,6 +3,7 @@ import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { CoarseWorld, canCoarselyReach } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
 import type { CoarseDecisions, ZoneEnclosureChoice } from './coarse';
+import { searchCovered } from './coverage';
 import { buildCoarseWorld } from './coarse';
 import type { GenContext, GenerationPass } from './types';
 
@@ -20,9 +21,8 @@ export function maximumEnclosureChoice(zone: Zone, headroom: number): ZoneEnclos
 export function coveredByDefault(ctx: GenContext): Set<string> {
   const covered = new Set<string>();
   for (const connection of ctx.connections.values()) {
-    if (connection.placement.from.stage >= 1 && connection.placement.to.stage >= 1) {
-      covered.add(connection.placement.edge.id);
-    }
+    const { edge, from, to } = connection.placement;
+    if (searchCovered(edge, from.stage, to.stage)) covered.add(edge.id);
   }
   return covered;
 }
@@ -107,10 +107,10 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
       continue;
     }
     const edgeId = item.edgeId as string;
-    if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) {
-      covered.delete(edgeId);
-      continue;
-    }
+    // Try the cheapest setting first (R3-4): drop the cover and keep it only
+    // when the uncovered template exposes a behind surface.
+    covered.delete(edgeId);
+    if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) continue;
     covered.add(edgeId);
   }
 

@@ -2,6 +2,7 @@ import { zoneAnchor } from '../core';
 import type { GridPoint, MissionEdge, Zone } from '../core';
 import { headroomLayers } from '../validation/physics';
 import { buildCoarseWorld } from './coarse';
+import { searchCovered } from './coverage';
 import { shortcutPlacements } from './embed';
 import { maximumEnclosureChoice } from './isolation';
 import { assertShortcutEdgesIndependent } from './mission';
@@ -169,7 +170,10 @@ function keepsLockIsolation(ctx: GenContext, placed: PlacedConnection): boolean 
   const headroom = headroomLayers(ctx.agent);
   const enclosure = new Map(ctx.zones.map((zone) => [zone.id, maximumEnclosureChoice(zone, headroom)]));
   const covered = new Set([...ctx.connections.values()]
-    .filter((connection) => connection.placement.from.stage >= 1 && connection.placement.to.stage >= 1)
+    .filter((connection) => {
+      const { edge, from, to } = connection.placement;
+      return searchCovered(edge, from.stage, to.stage);
+    })
     .map((connection) => connection.placement.edge.id));
   const ok = buildCoarseWorld(ctx, { enclosure, covered }).allLocksIsolated();
   if (previous === undefined) ctx.connections.delete(edgeId);

@@ -1,4 +1,5 @@
 import type { GridPoint, MissionEdge, MissionGraph, MissionNode, Rng, Zone } from '../core';
+import { searchCovered } from './coverage';
 import { availableTierCount } from './plan';
 import { addCoarseConnection, addCoarseZone, coarseLocks, type EnclosureChoiceFor } from './coarse';
 import { CoarseWorld } from '../validation/coarse';
@@ -205,7 +206,7 @@ function placementsForEdge(
     ? makeZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.to) as MissionNode, toSlot)
     : cachedZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.to) as MissionNode, toSlot, cached.zoneCache);
   const deltaLayers = Math.abs(from.floorY - to.floorY);
-  const covered = from.stage >= 1 && to.stage >= 1;
+  const covered = searchCovered(edge, from.stage, to.stage);
   const cacheKey = `${edge.id}:${fromSlot.column.minX},${fromSlot.column.minZ},${fromSlot.tier}:${toSlot.column.minX},${toSlot.column.minZ},${toSlot.tier}`;
   let options = cached?.raw.get(cacheKey);
   if (options === undefined) {
