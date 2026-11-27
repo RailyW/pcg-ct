@@ -10,10 +10,10 @@ export interface EnclosureDecision {
   wallHeight: number;
 }
 
-function horizontalGap(left: CoarseSurface['aabb'], right: CoarseSurface['aabb']): number {
+function horizontalGapSquared(left: CoarseSurface['aabb'], right: CoarseSurface['aabb']): number {
   const dx = Math.max(0, left.min.x - right.max.x, right.min.x - left.max.x);
   const dz = Math.max(0, left.min.z - right.max.z, right.min.z - left.max.z);
-  return Math.hypot(dx, dz);
+  return dx * dx + dz * dz;
 }
 
 export function canCoarselyReach(
@@ -22,8 +22,9 @@ export function canCoarselyReach(
   agent: AgentSpec,
   units: LayoutUnits = DEFAULT_UNITS,
 ): boolean {
-  return to.y - from.y <= agent.jumpLayers &&
-    horizontalGap(from.aabb, to.aabb) <= reach(Math.max(0, from.y - to.y), agent, units);
+  if (to.y - from.y > agent.jumpLayers) return false;
+  const limit = reach(Math.max(0, from.y - to.y), agent, units);
+  return horizontalGapSquared(from.aabb, to.aabb) <= limit * limit;
 }
 
 export function zoneSurface(zone: Zone): CoarseSurface {
@@ -69,13 +70,17 @@ function possibleEnclosureSurface(zone: Zone, agent: AgentSpec, units: LayoutUni
   return surface;
 }
 
+export function conservativeZoneSurfaces(zone: Zone, agent: AgentSpec): CoarseSurface[] {
+  return [
+    zoneSurface(zone),
+    ...(zone.stage > 0 ? [possibleEnclosureSurface(zone, agent, DEFAULT_UNITS)] : []),
+  ];
+}
+
 export function collectConservativeSurfaces(ctx: GenContext): CoarseSurface[] {
   return [
     baseSurface(ctx.footprint, ctx.dims),
-    ...ctx.zones.flatMap((zone) => [
-      zoneSurface(zone),
-      ...(zone.stage > 0 ? [possibleEnclosureSurface(zone, ctx.agent, DEFAULT_UNITS)] : []),
-    ]),
+    ...ctx.zones.flatMap((zone) => conservativeZoneSurfaces(zone, ctx.agent)),
     ...[...ctx.connections.values()].flatMap((connection) => connection.walkSurfaces),
   ];
 }
@@ -86,9 +91,15 @@ export function templateSatisfiesIsolation(
   agent: AgentSpec,
   units: LayoutUnits = DEFAULT_UNITS,
 ): boolean {
-  const endpointIds = new Set([candidate.placement.edge.from, candidate.placement.edge.to, candidate.placement.edge.id]);
-  return candidate.walkSurfaces.every((target) => surfaces.every((source) =>
-    source.stage >= target.stage || endpointIds.has(source.ownerId) || !canCoarselyReach(source, target, agent, units)));
+  const edge = candidate.placement.edge;
+  for (const target of candidate.walkSurfaces) {
+    for (const source of surfaces) {
+      if (source.stage >= target.stage) continue;
+      if (source.ownerId === edge.from || source.ownerId === edge.to || source.ownerId === edge.id) continue;
+      if (canCoarselyReach(source, target, agent, units)) return false;
+    }
+  }
+  return true;
 }
 
 export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecision> {

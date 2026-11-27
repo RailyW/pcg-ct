@@ -30,6 +30,8 @@ export interface TemplatePort {
   zoneId: string;
   side: PortSide;
   slot: 0 | 1;
+  /** Precomputed `zoneId:side:slot`, used as the port-occupancy key. */
+  key: string;
   inside: GridPoint[];
   outside: GridPoint[];
 }
@@ -69,8 +71,14 @@ export interface PlacedConnection {
   placement: TemplatePlacement;
   footprint: OccupancyBox[];
   cells: GridPoint[];
+  /** Inclusive-exclusive bounds of every written cell; used as a cheap prefilter. */
+  aabb: Aabb;
   cellKeys: ReadonlySet<string>;
+  /** Numeric cell codes aligned with `cells`, for allocation-free set membership tests. */
+  cellCodeList: readonly number[];
+  cellCodes: ReadonlySet<number>;
   portCells: ReadonlySet<string>;
+  portCodes: ReadonlySet<number>;
   walkSurfaces: CoarseSurface[];
   doorCells: GridPoint[];
   walkLength: number;
@@ -93,8 +101,13 @@ export function pointKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
 }
 
+/** Order-independent-per-axis packing of a cell into one integer (unique inside `dims`). */
+export function cellCode(point: GridPoint, dims: GridDimensions): number {
+  return (point.y * dims.z + point.z) * dims.x + point.x;
+}
+
 export function portKey(port: TemplatePort): string {
-  return `${port.zoneId}:${port.side}:${port.slot}`;
+  return port.key;
 }
 
 function directionVector(direction: HorizontalDirection): { x: number; z: number } {
@@ -152,7 +165,7 @@ export function createPort(zone: Zone, side: PortSide, slot: 0 | 1, width: numbe
     inside.push({ x, y: zone.floorY, z });
     outside.push({ x: x + vector.x, y: zone.floorY, z: z + vector.z });
   }
-  return { zoneId: zone.id, side, slot, inside, outside };
+  return { zoneId: zone.id, side, slot, key: `${zone.id}:${side}:${slot}`, inside, outside };
 }
 
 function connector(
@@ -477,10 +490,13 @@ export function placeTemplate(
   const geometry = template.build(placement);
   const cells = geometryCells(placement, geometry);
   const portCells = new Set<string>();
+  const portCodes = new Set<number>();
   for (const port of [placement.fromPort, placement.toPort]) {
     for (const cell of port.inside) {
       for (let offset = 0; offset < headroomLayers(placement.agent, placement.units); offset += 1) {
-        portCells.add(pointKey({ ...cell, y: cell.y + offset }));
+        const covered = { ...cell, y: cell.y + offset };
+        portCells.add(pointKey(covered));
+        portCodes.add(cellCode(covered, placement.dims));
       }
     }
   }
@@ -502,6 +518,20 @@ export function placeTemplate(
     ...surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id),
     ...surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id),
   ];
+  const bounds = {
+    min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
+    max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
+  };
+  const cellCodeList: number[] = [];
+  for (const cell of cells) {
+    bounds.min.x = Math.min(bounds.min.x, cell.x);
+    bounds.min.y = Math.min(bounds.min.y, cell.y);
+    bounds.min.z = Math.min(bounds.min.z, cell.z);
+    bounds.max.x = Math.max(bounds.max.x, cell.x + 1);
+    bounds.max.y = Math.max(bounds.max.y, cell.y + 1);
+    bounds.max.z = Math.max(bounds.max.z, cell.z + 1);
+    cellCodeList.push(cellCode(cell, placement.dims));
+  }
   return {
     template,
     placement,
@@ -510,8 +540,12 @@ export function placeTemplate(
       max: { x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 },
     })),
     cells,
+    aabb: bounds,
     cellKeys: new Set(cells.map(pointKey)),
+    cellCodeList,
+    cellCodes: new Set(cellCodeList),
     portCells,
+    portCodes,
     walkSurfaces,
     doorCells: geometry.doorCells,
     walkLength: template.id === 'bridge' || template.id === 'straightStair'
