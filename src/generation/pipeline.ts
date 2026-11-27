@@ -145,6 +145,18 @@ interface PlanAttempt {
   shortcuts?: string;
 }
 
+function recordLockShortfall(ctx: GenContext): void {
+  if (ctx.validation.degradations.some((degradation) => degradation.feature === 'lock')) return;
+  const realized = ctx.mission.edges.filter((edge) => edge.kind === 'locked').length;
+  if (realized >= ctx.params.lockCount) return;
+  ctx.validation.degradations.push({
+    feature: 'lock',
+    requested: ctx.params.lockCount,
+    realized,
+    reason: 'Mission planning could not place every requested lock.',
+  });
+}
+
 function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
   const initial: MissionPlanParams = {
     cycleCount: ctx.params.cycleCount,
@@ -167,18 +179,34 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       return { status: 'embed', plan };
     }
     const embed = snapshot(ctx);
-    const status = selectShortcuts(ctx);
+    const selection = selectShortcuts(ctx);
+    if (selection.status === 'shortcut-count') {
+      // A shortfall is a recorded outcome, not a planning failure: keep the
+      // layout with the shortcuts that could be realized instead of retrying.
+      ctx.validation.degradations.push({
+        feature: 'shortcut',
+        requested: ctx.params.shortcutCount,
+        realized: selection.selected,
+        reason: 'Not enough independent shortcut edges could be selected under the fixed generation rules.',
+      });
+    }
     ctx.hooks?.onAttempt?.({
       index,
-      status,
+      status: selection.status,
       visits: ctx.embedVisits,
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
-    return { status, plan, embed, shortcuts: snapshot(ctx) };
+    return {
+      status: selection.status === 'shortcut-count' ? 'ok' : selection.status,
+      plan,
+      embed,
+      shortcuts: snapshot(ctx),
+    };
   };
 
   const first = attempt(ctx.rng, initial);
   if (first.status === 'ok') {
+    recordLockShortfall(ctx);
     return { plan: first.plan, embed: first.embed as string, shortcuts: first.shortcuts as string };
   }
   const limits = { vista: 0, altRoute: 0, shortcutLoop: 0 };
@@ -221,6 +249,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     const rng = ctx.rng.fork('degrade').fork(String(index + 1));
     const result = attempt(rng, configuration.controls, configuration.degradation);
     if (result.status === 'ok') {
+      recordLockShortfall(ctx);
       return { plan: result.plan, embed: result.embed as string, shortcuts: result.shortcuts as string };
     }
   }

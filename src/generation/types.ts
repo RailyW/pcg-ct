@@ -72,6 +72,8 @@ export interface GenContext {
   agent: AgentSpec;
   validation: ValidationSummary;
   validationReport?: ValidationReport;
+  /** Resolved by `computeEnclosures` before realize; read by enclose. */
+  enclosureDecisions?: Map<string, { kind: Zone['enclosure']; wallHeight: number }>;
   hooks?: GenerationHooks;
   /** Node expansions used by the last embed search; observation only. */
   embedVisits: number;

@@ -106,6 +106,8 @@ export interface Connector {
   cells: GridPoint[];
   dir: Direction;
   traversal: ConnectorTraversal;
+  /** The template's walking corridor is walled and roofed (R3-3). */
+  covered: boolean;
   lockId?: string;
   shortcut?: { opensFrom: string };
 }

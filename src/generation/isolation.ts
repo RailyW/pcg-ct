@@ -1,8 +1,9 @@
 import { DEFAULT_UNITS, DOOR_LAYERS } from '../core';
-import type { AgentSpec, GridDimensions, GridPoint, LayoutUnits, Zone, ZoneEnclosure } from '../core';
-import { headroomLayers, reach } from '../validation/physics';
-import type { CoarseSurface, PlacedConnection } from './templates';
-import { BASE_FLOOR, pointKey } from './templates';
+import type { GridPoint, Zone, ZoneEnclosure } from '../core';
+import { CoarseWorld, canCoarselyReach } from '../validation/coarse';
+import { headroomLayers } from '../validation/physics';
+import type { CoarseDecisions, ZoneEnclosureChoice } from './coarse';
+import { buildCoarseWorld } from './coarse';
 import type { GenContext, GenerationPass } from './types';
 
 export interface EnclosureDecision {
@@ -10,222 +11,119 @@ export interface EnclosureDecision {
   wallHeight: number;
 }
 
-function horizontalGapSquared(left: CoarseSurface['aabb'], right: CoarseSurface['aabb']): number {
-  const dx = Math.max(0, left.min.x - right.max.x, right.min.x - left.max.x);
-  const dz = Math.max(0, left.min.z - right.max.z, right.min.z - left.max.z);
-  return dx * dx + dz * dz;
+const NONE: ZoneEnclosureChoice = { kind: 'none', wallHeight: 0 };
+
+export function maximumEnclosureChoice(zone: Zone, headroom: number): ZoneEnclosureChoice {
+  return zone.stage > 0 ? { kind: 'hall', wallHeight: headroom + 1 } : NONE;
 }
 
-export function canCoarselyReach(
-  from: CoarseSurface,
-  to: CoarseSurface,
-  agent: AgentSpec,
-  units: LayoutUnits = DEFAULT_UNITS,
-): boolean {
-  if (to.y - from.y > agent.jumpLayers) return false;
-  const limit = reach(Math.max(0, from.y - to.y), agent, units);
-  return horizontalGapSquared(from.aabb, to.aabb) <= limit * limit;
-}
-
-export function zoneSurface(zone: Zone): CoarseSurface {
-  return {
-    y: zone.floorY,
-    stage: zone.stage,
-    ownerId: zone.id,
-    aabb: {
-      min: { x: zone.aabb.min.x, y: zone.floorY, z: zone.aabb.min.z },
-      max: { x: zone.aabb.max.x, y: zone.floorY + 1, z: zone.aabb.max.z },
-    },
-  };
-}
-
-export function baseSurface(footprint: Uint8Array, dims: GridDimensions): CoarseSurface {
-  let minX = dims.x;
-  let minZ = dims.z;
-  let maxX = 0;
-  let maxZ = 0;
-  for (let z = 0; z < dims.z; z += 1) {
-    for (let x = 0; x < dims.x; x += 1) {
-      if (footprint[x + dims.x * z] === 0) continue;
-      minX = Math.min(minX, x);
-      minZ = Math.min(minZ, z);
-      maxX = Math.max(maxX, x + 1);
-      maxZ = Math.max(maxZ, z + 1);
+export function coveredByDefault(ctx: GenContext): Set<string> {
+  const covered = new Set<string>();
+  for (const connection of ctx.connections.values()) {
+    if (connection.placement.from.stage >= 1 && connection.placement.to.stage >= 1) {
+      covered.add(connection.placement.edge.id);
     }
   }
-  return {
-    y: BASE_FLOOR,
-    stage: 0,
-    ownerId: 'base',
-    aabb: { min: { x: minX, y: BASE_FLOOR, z: minZ }, max: { x: maxX, y: BASE_FLOOR + 1, z: maxZ } },
-  };
+  return covered;
 }
 
-function possibleEnclosureSurface(zone: Zone, agent: AgentSpec, units: LayoutUnits): CoarseSurface {
-  const surface = zoneSurface(zone);
-  surface.y = zone.floorY + headroomLayers(agent, units) + 1;
-  surface.aabb.min.y = surface.y;
-  surface.aabb.max.y = surface.y + 1;
-  surface.stage = 0;
-  return surface;
+function decisionsFor(
+  enclosure: Map<string, ZoneEnclosureChoice>,
+  covered: ReadonlySet<string>,
+): CoarseDecisions {
+  return { enclosure, covered: new Set(covered) };
 }
 
-export function conservativeZoneSurfaces(zone: Zone, agent: AgentSpec): CoarseSurface[] {
-  return [
-    zoneSurface(zone),
-    ...(zone.stage > 0 ? [possibleEnclosureSurface(zone, agent, DEFAULT_UNITS)] : []),
-  ];
+function worldFor(ctx: GenContext, decisions: CoarseDecisions): CoarseWorld {
+  return buildCoarseWorld(ctx, decisions);
 }
 
-export function collectConservativeSurfaces(ctx: GenContext): CoarseSurface[] {
-  return [
-    baseSurface(ctx.footprint, ctx.dims),
-    ...ctx.zones.flatMap((zone) => conservativeZoneSurfaces(zone, ctx.agent)),
-    ...[...ctx.connections.values()].flatMap((connection) => allConnectionSurfaces(connection)),
-  ];
-}
-
-/** Every face a placed template contributes: walking surfaces plus stage-0 solid tops. */
-export function allConnectionSurfaces(connection: PlacedConnection): CoarseSurface[] {
-  return [...connection.walkSurfaces, ...connection.solidSurfaces, ...connection.doorSurfaces];
-}
-
-export function templateSatisfiesIsolation(
-  candidate: PlacedConnection,
-  surfaces: readonly CoarseSurface[],
-  agent: AgentSpec,
-  units: LayoutUnits = DEFAULT_UNITS,
-): boolean {
-  const edge = candidate.placement.edge;
-  for (const target of candidate.walkSurfaces) {
-    for (const source of surfaces) {
-      if (source.stage >= target.stage) continue;
-      if (source.ownerId === edge.from || source.ownerId === edge.to || source.ownerId === edge.id) continue;
-      if (canCoarselyReach(source, target, agent, units)) return false;
-    }
-  }
-  // Non-walk tops are counted at stage 0 as sources, but they are protected by
-  // the template's own stage: no earlier-stage face may stand on them (2-B.1).
-  for (const target of [...candidate.solidSurfaces, ...candidate.doorSurfaces]) {
-    for (const source of surfaces) {
-      if (source.stage >= candidate.stage) continue;
-      if (source.ownerId === edge.from || source.ownerId === edge.to || source.ownerId === edge.id) continue;
-      if (canCoarselyReach(source, target, agent, units)) return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Rule 1 direction 2: the candidate's stage-0 solid tops (door tops, shaft walls)
- * must not let a player reach an already placed stage>0 face or zone.
- */
-export function templateAttacksHigherStage(
-  candidate: PlacedConnection,
-  targets: readonly CoarseSurface[],
-  agent: AgentSpec,
-  units: LayoutUnits = DEFAULT_UNITS,
-): boolean {
-  if (candidate.solidSurfaces.length === 0 && candidate.doorSurfaces.length === 0) return false;
-  const edge = candidate.placement.edge;
-  for (const source of candidate.solidSurfaces) {
-    for (const target of targets) {
-      if (target.stage <= 0) continue;
-      if (target.ownerId === edge.from || target.ownerId === edge.to || target.ownerId === edge.id) continue;
-      if (canCoarselyReach(source, target, agent, units)) return true;
-    }
-  }
-  for (const source of candidate.doorSurfaces) {
-    for (const target of targets) {
-      if (target.stage <= 0) continue;
-      if (target.ownerId === edge.from || target.ownerId === edge.to || target.ownerId === edge.id) continue;
-      if (canCoarselyReach(source, target, agent, units)) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Rule 2 target range for a zone: its plot floor plus the door cells that lead
- * into it (2-C). A threat that can reach the doorway can enter the zone.
- */
-export function zoneRangeSurfaces(
+function threatenedHeight(
+  ctx: GenContext,
+  decisions: CoarseDecisions,
   zone: Zone,
-  connections: Iterable<PlacedConnection>,
-): CoarseSurface[] {
-  const targets = [zoneSurface(zone)];
-  const doorCells = new Map<string, GridPoint>();
-  for (const connection of connections) {
-    if (connection.placement.edge.to !== zone.id) continue;
-    for (const cell of connection.doorCells) {
-      if (cell.y !== zone.floorY) continue;
-      doorCells.set(pointKey(cell), cell);
-    }
+  headroom: number,
+): number {
+  const world = worldFor(ctx, decisions);
+  const reached = world.reachableAtStage(zone.stage);
+  const boundary = {
+    y: zone.floorY,
+    minX: zone.aabb.min.x,
+    minZ: zone.aabb.min.z,
+    maxX: zone.aabb.max.x,
+    maxZ: zone.aabb.max.z,
+  };
+  let maximum = zone.floorY;
+  for (const id of reached) {
+    const node = world.nodes.get(id);
+    if (node === undefined) continue;
+    if (node.ownerId === zone.id) continue;
+    if (!canCoarselyReach(node, boundary, ctx.agent, DEFAULT_UNITS)) continue;
+    maximum = Math.max(maximum, node.y);
   }
-  for (const cell of doorCells.values()) {
-    targets.push({
-      y: zone.floorY,
-      stage: zone.stage,
-      ownerId: zone.id,
-      aabb: { min: { ...cell }, max: { x: cell.x + 1, y: zone.floorY + 1, z: cell.z + 1 } },
-    });
-  }
-  return targets;
+  const wallHeight = Math.max(
+    ctx.agent.jumpLayers + 1,
+    maximum - zone.floorY + ctx.agent.jumpLayers + 1,
+  );
+  return Math.min(wallHeight, headroom + 1);
 }
 
+/**
+ * R3-4: start from the maximum enclosure assumed during embed, then relax every
+ * object in (stage, id) order to the first setting that still satisfies the
+ * coarse lock flood. This is a deterministic monotone minimization: each step
+ * only accepts a setting that passes, and the worst case is keeping the current
+ * one, so there is no retry and no rollback.
+ */
 export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecision> {
-  const decisions = new Map<string, EnclosureDecision>(ctx.zones.map((zone) => [zone.id, { kind: 'none', wallHeight: 0 }]));
   const headroom = headroomLayers(ctx.agent);
-  for (let iteration = 0; iteration <= ctx.zones.length * (headroom + 1); iteration += 1) {
-    let changed = false;
-    const actualSurfaces = ctx.zones.flatMap((zone) => {
-      const decision = decisions.get(zone.id) as EnclosureDecision;
-      if (decision.kind === 'none') return [];
-      const surface = zoneSurface(zone);
-      surface.stage = 0;
-      surface.y = zone.floorY + (decision.kind === 'hall' ? headroom + 1 : decision.wallHeight);
-      surface.aabb.min.y = surface.y;
-      surface.aabb.max.y = surface.y + 1;
-      return [surface];
-    });
-    const surfaces = [
-      baseSurface(ctx.footprint, ctx.dims),
-      ...ctx.zones.map(zoneSurface),
-      ...[...ctx.connections.values()].flatMap((connection) => allConnectionSurfaces(connection)),
-      ...actualSurfaces,
-    ];
-    for (const zone of ctx.zones) {
-      if (zone.stage === 0) continue;
-      const previous = decisions.get(zone.id) as EnclosureDecision;
-      const targets = zoneRangeSurfaces(zone, ctx.connections.values());
-      const ownDoorOwners = new Set([...ctx.connections.values()]
-        .filter((connection) => connection.placement.edge.to === zone.id)
-        .map((connection) => connection.placement.edge.id));
-      const threats = surfaces.filter((source) => source.ownerId !== zone.id &&
-        !ownDoorOwners.has(source.ownerId) && source.stage < zone.stage &&
-        targets.some((target) => canCoarselyReach(source, target, ctx.agent)));
-      let next: EnclosureDecision = { kind: 'none', wallHeight: 0 };
-      if (threats.length > 0) {
-        const height = Math.max(
-          ctx.agent.jumpLayers + 1,
-          Math.max(...threats.map((source) => source.y)) - zone.floorY + ctx.agent.jumpLayers + 1,
-        );
-        next = height <= headroom
-          ? { kind: 'courtyard', wallHeight: height }
-          : { kind: 'hall', wallHeight: headroom + 1 };
+  const enclosure = new Map<string, ZoneEnclosureChoice>(
+    ctx.zones.map((zone) => [zone.id, maximumEnclosureChoice(zone, headroom)]),
+  );
+  const covered = coveredByDefault(ctx);
+  const items: Array<{ stage: number; id: string; zone?: Zone; edgeId?: string }> = [
+    ...ctx.zones.filter((zone) => zone.stage > 0)
+      .map((zone) => ({ stage: zone.stage, id: zone.id, zone })),
+    ...[...ctx.connections.values()]
+      .filter((connection) => covered.has(connection.placement.edge.id))
+      .map((connection) => ({
+        stage: connection.stage,
+        id: connection.placement.edge.id,
+        edgeId: connection.placement.edge.id,
+      })),
+  ].sort((left, right) => left.stage - right.stage || left.id.localeCompare(right.id));
+
+  for (const item of items) {
+    if (item.zone !== undefined) {
+      const zone = item.zone;
+      const candidates: ZoneEnclosureChoice[] = [NONE];
+      const threatHeight = threatenedHeight(ctx, decisionsFor(enclosure, covered), zone, headroom);
+      if (threatHeight <= headroom) candidates.push({ kind: 'courtyard', wallHeight: threatHeight });
+      candidates.push({ kind: 'hall', wallHeight: headroom + 1 });
+      for (const candidate of candidates) {
+        enclosure.set(zone.id, candidate);
+        if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) break;
       }
-      const rank = (kind: ZoneEnclosure): number => kind === 'none' ? 0 : kind === 'courtyard' ? 1 : 2;
-      const merged = rank(next.kind) > rank(previous.kind)
-        ? next
-        : { kind: previous.kind, wallHeight: Math.max(previous.wallHeight, next.wallHeight) };
-      if (merged.kind !== previous.kind || merged.wallHeight !== previous.wallHeight) {
-        decisions.set(zone.id, merged);
-        changed = true;
-      }
+      continue;
     }
-    if (!changed) return decisions;
+    const edgeId = item.edgeId as string;
+    if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) {
+      covered.delete(edgeId);
+      continue;
+    }
+    covered.add(edgeId);
   }
-  throw new Error('Zone enclosure fixed point did not terminate.');
+
+  for (const connection of ctx.connections.values()) {
+    connection.placement.covered = covered.has(connection.placement.edge.id);
+  }
+  const result = new Map<string, EnclosureDecision>();
+  for (const zone of ctx.zones) {
+    const choice = enclosure.get(zone.id) as ZoneEnclosureChoice;
+    result.set(zone.id, { kind: choice.kind, wallHeight: choice.wallHeight });
+  }
+  ctx.enclosureDecisions = result;
+  return result;
 }
 
 function perimeterCells(zone: Zone): GridPoint[] {
@@ -242,7 +140,7 @@ function perimeterCells(zone: Zone): GridPoint[] {
 
 function writeEmpty(ctx: GenContext, cell: GridPoint, kind: 'wall' | 'door'): void {
   if (ctx.grid.get(cell) !== 'empty') {
-    throw new Error(`Enclosure ${kind} conflicts at ${pointKey(cell)}.`);
+    throw new Error(`Enclosure ${kind} conflicts at ${cell.x},${cell.y},${cell.z}.`);
   }
   ctx.grid.set(cell, kind);
 }
@@ -250,11 +148,11 @@ function writeEmpty(ctx: GenContext, cell: GridPoint, kind: 'wall' | 'door'): vo
 export const enclosePass: GenerationPass = {
   id: 'enclose',
   run(ctx): void {
-    const decisions = computeEnclosures(ctx);
+    const decisions = ctx.enclosureDecisions ?? computeEnclosures(ctx);
     const ports = new Set<string>();
     for (const connection of ctx.connections.values()) {
       for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
-        for (const cell of port.inside) ports.add(pointKey(cell));
+        for (const cell of port.inside) ports.add(`${cell.x},${cell.y},${cell.z}`);
       }
     }
     const headroom = headroomLayers(ctx.agent);
@@ -264,7 +162,7 @@ export const enclosePass: GenerationPass = {
       if (decision.kind === 'none') continue;
       const wallHeight = decision.kind === 'hall' ? headroom : decision.wallHeight;
       for (const base of perimeterCells(zone)) {
-        if (ports.has(pointKey(base))) continue;
+        if (ports.has(`${base.x},${base.y},${base.z}`)) continue;
         for (let offset = 0; offset < wallHeight; offset += 1) {
           writeEmpty(ctx, { ...base, y: zone.floorY + offset }, 'wall');
         }
@@ -287,14 +185,21 @@ export const enclosePass: GenerationPass = {
       const zone = ctx.zones.find((candidate) => candidate.id === connection.placement.edge.to);
       if (zone === undefined || connection.doorCells.length === 0) continue;
       const decision = decisions.get(zone.id) as EnclosureDecision;
-      const height = Math.max(DOOR_LAYERS, decision.kind === 'courtyard' ? decision.wallHeight : headroom);
+      const height = Math.max(
+        DOOR_LAYERS,
+        decision.kind === 'courtyard'
+          ? decision.wallHeight
+          : decision.kind === 'none'
+            ? DOOR_LAYERS
+            : headroom,
+      );
       for (const base of [...connection.placement.toPort.outside, ...connection.placement.toPort.inside]) {
         for (let offset = 0; offset < height; offset += 1) {
           const cell = { x: base.x, y: zone.floorY + offset, z: base.z };
           const current = ctx.grid.get(cell);
           if (current === 'door') continue;
           if (current !== 'empty' && current !== 'ladder' && current !== 'shaft') {
-            throw new Error(`Door fill conflicts at ${pointKey(cell)}.`);
+            throw new Error(`Door fill conflicts at ${cell.x},${cell.y},${cell.z}.`);
           }
           ctx.grid.set(cell, 'door');
         }
@@ -302,3 +207,4 @@ export const enclosePass: GenerationPass = {
     }
   },
 };
+

@@ -1,6 +1,18 @@
 export { embedMission, embedPass, embedScore, EMBED_NODE_BUDGET, EMBED_WEIGHTS } from './embed';
 export { footprintPass } from './footprint';
-export { enclosePass, computeEnclosures, canCoarselyReach } from './isolation';
+export { enclosePass, computeEnclosures, coveredByDefault, maximumEnclosureChoice } from './isolation';
+export { canCoarselyReach, coarseHorizontalGap, coarseJumpDistance, CoarseWorld } from '../validation/coarse';
+export type {
+  CoarseCheckpoint,
+  CoarseEdge,
+  CoarseGate,
+  CoarseLock,
+  CoarseNode,
+  CoarseNodeDraft,
+  CoarseNodeKind,
+} from '../validation/coarse';
+export { buildCoarseWorld, addCoarseConnection, addCoarseZone, coarseLocks } from './coarse';
+export type { CoarseDecisions, EnclosureChoiceFor, ZoneEnclosureChoice } from './coarse';
 export { createMissionMarkers, markersPass } from './markers';
 export { CYCLE_PATTERNS, planMission } from './mission';
 export { availableTierCount, planPass } from './plan';

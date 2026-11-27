@@ -410,7 +410,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
     const edgeId = readString(connector.edgeId, `${path}.edgeId`);
@@ -420,6 +420,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     const kind = readEnum(connector.kind, CONNECTOR_KINDS, `${path}.kind`, 'connector kind');
     const dir = readEnum(connector.dir, DIRECTIONS, `${path}.dir`, 'direction');
     const traversal = readEnum(connector.traversal, CONNECTOR_TRAVERSALS, `${path}.traversal`, 'connector traversal');
+    const covered = readBoolean(connector.covered, `${path}.covered`);
     const from = readString(connector.from, `${path}.from`);
     const to = readString(connector.to, `${path}.to`);
     if (!zoneIds.has(from)) fail(`${path}.from`, `unknown zone ${from}`);
@@ -435,7 +436,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     }
     if (lockId !== undefined && shortcut !== undefined) fail(path, 'a connector cannot be both a lock and a shortcut');
     return {
-      id, edgeId, kind, from, to, cells, dir, traversal,
+      id, edgeId, kind, from, to, cells, dir, traversal, covered,
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),
     };

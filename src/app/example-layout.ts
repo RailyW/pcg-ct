@@ -152,6 +152,7 @@ export function createExampleLayout(
       cells: rampCells,
       dir: 'east',
       traversal: 'both',
+      covered: false,
       lockId: lock.id,
     },
     {
@@ -163,6 +164,7 @@ export function createExampleLayout(
       cells: stairCells,
       dir: 'north',
       traversal: 'both',
+      covered: false,
     },
     {
       id: 'bridge_upper_overlook',
@@ -173,6 +175,7 @@ export function createExampleLayout(
       cells: bridgeCells,
       dir: 'east',
       traversal: 'both',
+      covered: false,
     },
     {
       id: 'ladder_overlook_summit',
@@ -183,6 +186,7 @@ export function createExampleLayout(
       cells: ladderCells,
       dir: 'up',
       traversal: 'both',
+      covered: false,
     },
   ];
 

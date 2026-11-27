@@ -143,6 +143,7 @@ function createStepLayout(
       cells: [{ x: 5, y: 2, z: 4 }, { x: 5, y: 3, z: 4 }],
       dir: 'up',
       traversal: 'both',
+      covered: false,
     });
   }
   const missionNodes = zones.map((zone) => ({

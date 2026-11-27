@@ -1,7 +1,9 @@
 import { zoneAnchor } from '../core';
 import type { GridPoint, MissionEdge, Zone } from '../core';
+import { headroomLayers } from '../validation/physics';
+import { buildCoarseWorld } from './coarse';
 import { shortcutPlacements } from './embed';
-import { computeEnclosures } from './isolation';
+import { maximumEnclosureChoice } from './isolation';
 import { assertShortcutEdgesIndependent } from './mission';
 import type { PlacedConnection } from './templates';
 import { BASE_FLOOR, pointKey } from './templates';
@@ -150,7 +152,32 @@ function shortcutGain(graph: CoarseGraph, edge: MissionEdge, open: ReadonlySet<s
 
 export type ShortcutSelectionStatus = 'ok' | 'pattern-shortcut' | 'shortcut-count';
 
-export function selectShortcuts(ctx: GenContext): ShortcutSelectionStatus {
+export interface ShortcutSelection {
+  status: ShortcutSelectionStatus;
+  /** Selected extra shortcuts, excluding shortcuts that came from mission patterns. */
+  selected: number;
+}
+
+/**
+ * A new shortcut must not break R3-2. The check uses the maximum enclosure
+ * assumed during embed, because enclose minimization may only relax it later.
+ */
+function keepsLockIsolation(ctx: GenContext, placed: PlacedConnection): boolean {
+  const edgeId = placed.placement.edge.id;
+  const previous = ctx.connections.get(edgeId);
+  ctx.connections.set(edgeId, placed);
+  const headroom = headroomLayers(ctx.agent);
+  const enclosure = new Map(ctx.zones.map((zone) => [zone.id, maximumEnclosureChoice(zone, headroom)]));
+  const covered = new Set([...ctx.connections.values()]
+    .filter((connection) => connection.placement.from.stage >= 1 && connection.placement.to.stage >= 1)
+    .map((connection) => connection.placement.edge.id));
+  const ok = buildCoarseWorld(ctx, { enclosure, covered }).allLocksIsolated();
+  if (previous === undefined) ctx.connections.delete(edgeId);
+  else ctx.connections.set(edgeId, previous);
+  return ok;
+}
+
+export function selectShortcuts(ctx: GenContext): ShortcutSelection {
   const pattern = [...ctx.connections.values()].filter((connection) => connection.placement.edge.kind === 'shortcut');
   const openIds = new Set(pattern.map((connection) => connection.placement.edge.id));
   const patternGraph = buildCoarseGraph(ctx);
@@ -158,7 +185,7 @@ export function selectShortcuts(ctx: GenContext): ShortcutSelectionStatus {
     const gain = shortcutGain(patternGraph, connection.placement.edge, openIds);
     if (gain < 2) {
       assertShortcutEdgesIndependent(ctx.mission);
-      return 'pattern-shortcut';
+      return { status: 'pattern-shortcut', selected: 0 };
     }
   }
 
@@ -207,15 +234,15 @@ export function selectShortcuts(ctx: GenContext): ShortcutSelectionStatus {
       fresh.placement.edge,
     ];
     if (selectedEdges.some((edge) => shortcutGain(graph, edge, trial) < 2)) continue;
+    if (!keepsLockIsolation(ctx, fresh)) continue;
     ctx.mission.edges.push(candidate.edge);
     ctx.connections.set(candidate.edge.id, fresh);
     openIds.add(candidate.edge.id);
     usedPairs.add(pair);
     selected += 1;
-    computeEnclosures(ctx);
   }
   assertShortcutEdgesIndependent(ctx.mission);
-  return selected < ctx.params.shortcutCount ? 'shortcut-count' : 'ok';
+  return { status: selected < ctx.params.shortcutCount ? 'shortcut-count' : 'ok', selected };
 }
 
 export const shortcutsPass: GenerationPass = {

@@ -1,14 +1,8 @@
 import type { GridPoint, MissionEdge, MissionGraph, MissionNode, Rng, Zone } from '../core';
 import { availableTierCount } from './plan';
-import {
-  allConnectionSurfaces,
-  baseSurface,
-  collectConservativeSurfaces,
-  conservativeZoneSurfaces,
-  templateAttacksHigherStage,
-  templateSatisfiesIsolation,
-  zoneRangeSurfaces,
-} from './isolation';
+import { addCoarseConnection, addCoarseZone, coarseLocks, type EnclosureChoiceFor } from './coarse';
+import { CoarseWorld } from '../validation/coarse';
+import type { CoarseCheckpoint } from '../validation/coarse';
 import {
   BASE_FLOOR,
   PLOT_SIZE,
@@ -21,7 +15,7 @@ import {
   pointKey,
   portKey,
 } from './templates';
-import type { PlacedConnection, PortSide, TemplatePlacement, CoarseSurface } from './templates';
+import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
 import { headroomLayers, stackGapLayers } from '../validation/physics';
 import type { GenContext, GenerationPass } from './types';
 
@@ -134,7 +128,6 @@ function withGroundSupports(zones: Zone[]): void {
  */
 interface ZoneCache {
   zones: Map<string, Map<EmbedSlot, Zone>>;
-  surfaces: Map<string, Map<EmbedSlot, CoarseSurface[]>>;
 }
 
 function cachedZone(ctx: GenContext, node: MissionNode, slot: EmbedSlot, cache: ZoneCache): Zone {
@@ -149,26 +142,6 @@ function cachedZone(ctx: GenContext, node: MissionNode, slot: EmbedSlot, cache: 
     bySlot.set(slot, zone);
   }
   return zone;
-}
-
-function cachedZoneSurfaces(
-  nodeId: string,
-  slot: EmbedSlot,
-  zone: Zone,
-  agent: GenContext['agent'],
-  cache: ZoneCache,
-): CoarseSurface[] {
-  let bySlot = cache.surfaces.get(nodeId);
-  if (bySlot === undefined) {
-    bySlot = new Map();
-    cache.surfaces.set(nodeId, bySlot);
-  }
-  let surfaces = bySlot.get(slot);
-  if (surfaces === undefined) {
-    surfaces = conservativeZoneSurfaces(zone, agent);
-    bySlot.set(slot, surfaces);
-  }
-  return surfaces;
 }
 
 function zoneList(ctx: GenContext, assignment: EmbedAssignment, cache?: ZoneCache): Zone[] {
@@ -196,7 +169,6 @@ function compatibleZoneGeometry(ctx: GenContext, assignment: EmbedAssignment): b
 
 interface PlacementCache {
   zones: Zone[];
-  staticSurfaces: CoarseSurface[];
   raw: Map<string, PlacedConnection[]>;
   templates: ReturnType<typeof createConnectionTemplates>;
   zoneCache: ZoneCache;
@@ -233,6 +205,7 @@ function placementsForEdge(
     ? makeZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.to) as MissionNode, toSlot)
     : cachedZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.to) as MissionNode, toSlot, cached.zoneCache);
   const deltaLayers = Math.abs(from.floorY - to.floorY);
+  const covered = from.stage >= 1 && to.stage >= 1;
   const cacheKey = `${edge.id}:${fromSlot.column.minX},${fromSlot.column.minZ},${fromSlot.tier}:${toSlot.column.minX},${toSlot.column.minZ},${toSlot.tier}`;
   let options = cached?.raw.get(cacheKey);
   if (options === undefined) {
@@ -260,6 +233,7 @@ function placementsForEdge(
             deltaLayers,
             direction: relation === 'same-column' ? 'up' : side,
             connectorWidth: ctx.params.connectorWidth,
+            covered,
             agent: ctx.agent,
             units: { cellSize: 1, layerHeight: 0.5, up: 'Y' },
             dims: ctx.dims,
@@ -279,8 +253,6 @@ function placementsForEdge(
   const result: PlacedConnection[] = [];
   const zones = cached?.zones ?? zoneList(ctx, assignment);
   const headroom = headroomLayers(ctx.agent);
-  const staticSurfaces = cached?.staticSurfaces
-    ?? collectConservativeSurfaces({ ...ctx, zones, connections: new Map(connections) });
   for (const candidate of options) {
     const { fromPort, toPort } = candidate.placement;
     if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) continue;
@@ -318,40 +290,6 @@ function placementsForEdge(
       if (!valid) break;
     }
     if (!valid) continue;
-    let candIso = templateSatisfiesIsolation(candidate, staticSurfaces, ctx.agent);
-    if (candIso) {
-      for (const connection of connections.values()) {
-        const otherSurfaces = allConnectionSurfaces(connection);
-        if (!templateSatisfiesIsolation(candidate, otherSurfaces, ctx.agent)) {
-          candIso = false;
-          break;
-        }
-      }
-    }
-    if (!candIso) continue;
-    let existingIso = true;
-    if (templateAttacksHigherStage(candidate, staticSurfaces, ctx.agent)) {
-      existingIso = false;
-    }
-    if (existingIso) {
-      for (const connection of connections.values()) {
-        const candidateSurfaces = allConnectionSurfaces(candidate);
-        if (!templateSatisfiesIsolation(connection, candidateSurfaces, ctx.agent)) {
-          existingIso = false;
-          break;
-        }
-      }
-    }
-    if (existingIso) {
-      for (const zone of zones) {
-        if (zone.stage <= 0) continue;
-        if (templateAttacksHigherStage(candidate, zoneRangeSurfaces(zone, connections.values()), ctx.agent)) {
-          existingIso = false;
-          break;
-        }
-      }
-    }
-    if (!existingIso) continue;
     result.push(candidate);
   }
   return result;
@@ -447,8 +385,13 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   const stackGap = stackGapLayers(ctx.agent);
   const embedRng = rng.fork('embed');
   const connectionTemplates = createConnectionTemplates(ctx.agent);
-  const zoneCache: ZoneCache = { zones: new Map(), surfaces: new Map() };
-  const base = baseSurface(ctx.footprint, ctx.dims);
+  const zoneCache: ZoneCache = { zones: new Map() };
+  const world = new CoarseWorld({ x: ctx.dims.x, z: ctx.dims.z }, coarseLocks(ctx), ctx.agent);
+  // Search-time assumption (R3-3): every stage>0 zone is a hall and every
+  // template between two stage>0 zones is covered.
+  const choiceFor: EnclosureChoiceFor = (zone) => (zone.stage > 0
+    ? { kind: 'hall', wallHeight: stackGap }
+    : { kind: 'none', wallHeight: 0 });
   const incident = new Map<string, MissionEdge[]>(ctx.mission.nodes.map((node) => [node.id, []]));
   for (const edge of ctx.mission.edges) {
     (incident.get(edge.from) as MissionEdge[]).push(edge);
@@ -526,14 +469,12 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       if (occupied) continue;
       state.assignment.set(node.id, slot);
       const zone = cachedZone(ctx, node, slot, zoneCache);
-      const newZoneSurfaces = cachedZoneSurfaces(node.id, slot, zone, ctx.agent, zoneCache);
-      if (![...state.connections.values()].every((connection) =>
-        templateSatisfiesIsolation(connection, newZoneSurfaces, ctx.agent))) {
-        state.assignment.delete(node.id);
-        continue;
-      }
-      if (zone.stage > 0 && [...state.connections.values()].some((connection) =>
-        templateAttacksHigherStage(connection, zoneRangeSurfaces(zone, state.connections.values()), ctx.agent))) {
+      const assignedZones = zoneList(ctx, state.assignment, zoneCache);
+      const enclosedZoneIds = new Set(assignedZones.filter((entry) => choiceFor(entry).kind === 'hall').map((entry) => entry.id));
+      const zoneCheckpoint = world.begin();
+      addCoarseZone(world, ctx, zone, assignedZones, choiceFor);
+      if (!world.allLocksIsolated()) {
+        world.rollback(zoneCheckpoint);
         state.assignment.delete(node.id);
         continue;
       }
@@ -550,18 +491,12 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           tie: embedRng.fork(`tie_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
           order: `${slot.column.plotZ}:${slot.column.plotX}:${slot.tier}`,
         });
+        world.rollback(zoneCheckpoint);
         state.assignment.delete(node.id);
         continue;
       }
-      const assignedZones = zoneList(ctx, state.assignment, zoneCache);
-      const staticSurfaces: CoarseSurface[] = [base];
-      for (const assigned of assignedZones) {
-        const assignedSlot = state.assignment.get(assigned.id) as EmbedSlot;
-        staticSurfaces.push(...cachedZoneSurfaces(assigned.id, assignedSlot, assigned, ctx.agent, zoneCache));
-      }
       const cached: PlacementCache = {
         zones: assignedZones,
-        staticSurfaces,
         raw,
         templates: connectionTemplates,
         zoneCache,
@@ -569,6 +504,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       const added: PlacedConnection[] = [];
       const localPorts = new Set<string>();
       let selectedAdded: PlacedConnection[] | undefined;
+      const connectionsCheckpoint = world.begin();
       const combine = (index: number): boolean => {
         if (index === edges.length) {
           selectedAdded = [...added];
@@ -589,17 +525,20 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           return ranked.map((entry) => entry.plan);
         })();
         for (const plan of ordered) {
+          const planCheckpoint = world.begin();
           added.push(plan);
           addOccupied(plan);
           state.connections.set(edge.id, plan);
           localPorts.add(portKey(plan.placement.fromPort));
           localPorts.add(portKey(plan.placement.toPort));
-          if (combine(index + 1)) return true;
+          addCoarseConnection(world, plan, plan.covered, enclosedZoneIds);
+          if (world.allLocksIsolated() && combine(index + 1)) return true;
           localPorts.delete(portKey(plan.placement.fromPort));
           localPorts.delete(portKey(plan.placement.toPort));
           state.connections.delete(edge.id);
           removeOccupied(plan);
           added.pop();
+          world.rollback(planCheckpoint);
         }
         return false;
       };
@@ -622,13 +561,15 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         removeOccupied(plan);
       }
       localPorts.clear();
+      world.rollback(connectionsCheckpoint);
+      world.rollback(zoneCheckpoint);
       state.assignment.delete(node.id);
     }
     candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
     return candidates;
   };
 
-  const apply = (node: MissionNode, candidate: SlotCandidate): void => {
+  const apply = (node: MissionNode, candidate: SlotCandidate): CoarseCheckpoint => {
     state.assignment.set(node.id, candidate.slot);
     addTier(candidate.slot);
     for (const connection of candidate.added) {
@@ -637,8 +578,18 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       state.usedPorts.add(portKey(connection.placement.toPort));
       addOccupied(connection);
     }
+    const checkpoint = world.begin();
+    const zone = cachedZone(ctx, node, candidate.slot, zoneCache);
+    const assignedZones = zoneList(ctx, state.assignment, zoneCache);
+    addCoarseZone(world, ctx, zone, assignedZones, choiceFor);
+    const enclosedZoneIds = new Set(assignedZones.filter((entry) => choiceFor(entry).kind === 'hall').map((entry) => entry.id));
+    for (const connection of candidate.added) {
+      addCoarseConnection(world, connection, connection.covered, enclosedZoneIds);
+    }
+    return checkpoint;
   };
-  const undo = (node: MissionNode, candidate: SlotCandidate): void => {
+  const undo = (node: MissionNode, candidate: SlotCandidate, checkpoint: CoarseCheckpoint): void => {
+    world.rollback(checkpoint);
     state.assignment.delete(node.id);
     removeTier(candidate.slot);
     for (const connection of candidate.added) {
@@ -694,9 +645,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
     if (chosenCandidates.length === 0) return false;
     for (const candidate of chosenCandidates) {
-      apply(chosen, candidate);
+      const checkpoint = apply(chosen, candidate);
       if (visit()) return true;
-      undo(chosen, candidate);
+      undo(chosen, candidate, checkpoint);
       if (visits >= EMBED_NODE_BUDGET) break;
     }
     return false;

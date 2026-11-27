@@ -46,6 +46,8 @@ export interface TemplatePlacement {
   deltaLayers: number;
   direction: Direction;
   connectorWidth: number;
+  /** Enclose the walking corridor with HEADROOM walls and a roof (R3-3). */
+  covered?: boolean;
   agent: AgentSpec;
   units: LayoutUnits;
   dims: GridDimensions;
@@ -80,6 +82,11 @@ export interface PlacedConnection {
   portCells: ReadonlySet<string>;
   portCodes: ReadonlySet<number>;
   walkSurfaces: CoarseSurface[];
+  /** Walking faces of the template body (gutter corridor, stairs, ledges). */
+  bodyWalkSurfaces: CoarseSurface[];
+  fromPortSurfaces: CoarseSurface[];
+  toPortSurfaces: CoarseSurface[];
+  covered: boolean;
   /** Tops of every solid, non-walk voxel this template writes (shaft walls, etc.), stage 0. */
   solidSurfaces: CoarseSurface[];
   /** Tops of the door voxels plus the guaranteed `floorY + max(DOOR_LAYERS, HEADROOM)` level, stage 0. */
@@ -191,6 +198,7 @@ function connector(
     cells,
     dir: plan.direction,
     traversal,
+    covered: plan.covered === true,
     ...(primary && edge.kind === 'locked' && edge.keyId !== undefined ? { lockId: `lock_${edge.keyId}` } : {}),
     ...(primary && edge.kind === 'shortcut' && edge.opensFrom !== undefined
       ? { shortcut: { opensFrom: edge.opensFrom } }
@@ -394,11 +402,64 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
   return [...cells.values()];
 }
 
+/**
+ * Covered variant: walls on the sides of the walking corridor and a roof over
+ * it, with the two port ends left open. Each walk column is treated as a short
+ * vertical corridor, so stack ladders and shafts get one continuous enclosure.
+ */
+function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
+  if (plan.covered !== true) return geometry;
+  const headroom = headroomLayers(plan.agent, plan.units);
+  const walkKeys = new Set(geometry.walkCells.map(pointKey));
+  const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
+  const writes = [...geometry.writes];
+  const written = new Set(writes.map((write) => pointKey(write.cell)));
+  const byColumn = new Map<string, GridPoint[]>();
+  for (const cell of geometry.walkCells) {
+    const key = `${cell.x},${cell.z}`;
+    const column = byColumn.get(key) ?? [];
+    column.push(cell);
+    byColumn.set(key, column);
+  }
+  const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }] as const;
+  const push = (cell: GridPoint): void => {
+    const key = pointKey(cell);
+    if (written.has(key)) return;
+    written.add(key);
+    writes.push({ cell, kind: 'wall' });
+  };
+  for (const column of byColumn.values()) {
+    const sorted = [...column].sort((left, right) => left.y - right.y);
+    const low = (sorted[0] as GridPoint).y;
+    const high = (sorted[sorted.length - 1] as GridPoint).y;
+    for (const direction of directions) {
+      let open = false;
+      for (const cell of column) {
+        const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
+        if (portKeys.has(pointKey(neighbor)) || walkKeys.has(pointKey(neighbor))) {
+          open = true;
+          break;
+        }
+      }
+      if (open) continue;
+      for (let y = low; y <= high + headroom - 1; y += 1) {
+        push({ x: (sorted[0] as GridPoint).x + direction.x, y, z: (sorted[0] as GridPoint).z + direction.z });
+      }
+    }
+    for (const cell of column) {
+      if (cell.y !== high) continue;
+      push({ x: cell.x, y: high + headroom, z: cell.z });
+    }
+  }
+  return { ...geometry, writes };
+}
+
 function makeTemplate(
   id: ConnectionTemplate['id'],
   predicate: ConnectionTemplate['applies'],
-  build: GeometryBuilder,
+  baseBuild: GeometryBuilder,
 ): ConnectionTemplate & { build: GeometryBuilder } {
+  const build: GeometryBuilder = (plan) => applyCovered(plan, baseBuild(plan));
   return {
     id,
     applies: predicate,
@@ -526,7 +587,7 @@ export function placeTemplate(
   }
   const stage = surfaceStage(placement);
   const geometryStage = placement.edge.kind === 'locked' ? placement.from.stage : stage;
-  const geometrySurfaces = placement.edge.kind === 'oneWay'
+  const bodyWalkSurfaces = placement.edge.kind === 'oneWay'
     ? (() => {
       const drop = geometry.connectors.find((candidate) => candidate.kind === 'drop');
       const half = (drop?.cells.length ?? 0) / 2;
@@ -537,10 +598,12 @@ export function placeTemplate(
       ];
     })()
     : surfacesForCells(geometry.walkCells, geometryStage, placement.edge.id);
+  const fromPortSurfaces = surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id);
+  const toPortSurfaces = surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id);
   const walkSurfaces = [
-    ...geometrySurfaces,
-    ...surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id),
-    ...surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id),
+    ...bodyWalkSurfaces,
+    ...fromPortSurfaces,
+    ...toPortSurfaces,
   ];
   const walkKeys = new Set(geometry.walkCells.map(pointKey));
   // Only the top of each solid column can be stood on; intermediate tops are
@@ -597,6 +660,10 @@ export function placeTemplate(
     portCells,
     portCodes,
     walkSurfaces,
+    bodyWalkSurfaces,
+    fromPortSurfaces,
+    toPortSurfaces,
+    covered: placement.covered === true,
     solidSurfaces,
     doorSurfaces,
     doorCells: geometry.doorCells,
