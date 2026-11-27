@@ -82,15 +82,16 @@ export class CoarseWorld {
   private readonly units: LayoutUnits;
   private readonly dimsX: number;
   private readonly dimsZ: number;
-  private readonly adjacency = new Map<string, MutableEdge[]>();
-  private readonly cellIndex = new Map<number, string[]>();
+  private readonly adjacency = new Map<string, Map<string, MutableEdge>>();
+  /** Spatial index over 8x8 cell chunks; nodes span every chunk of their bbox. */
+  private readonly chunkIndex = new Map<number, Set<string>>();
+  private readonly chunksX: number;
   private readonly reached: Set<string>[];
   private readonly violations: boolean[];
   private readonly maxJumpReach: number;
   private nodeJournal: string[] = [];
   private reachedJournal: Array<[number, string]> = [];
   private violationJournal: number[] = [];
-  private readonly linkedKeys = new Set<string>();
 
   public constructor(
     dims: { x: number; z: number },
@@ -100,6 +101,7 @@ export class CoarseWorld {
   ) {
     this.dimsX = dims.x;
     this.dimsZ = dims.z;
+    this.chunksX = Math.ceil(dims.x / 8);
     this.locks = locks;
     this.agent = agent;
     this.units = units;
@@ -134,27 +136,23 @@ export class CoarseWorld {
   private removeNode(id: string): void {
     const node = this.nodes.get(id);
     if (node === undefined) return;
-    for (const edge of this.adjacency.get(id) ?? []) {
-      const back = this.adjacency.get(edge.to);
-      if (back !== undefined) {
-        const index = back.findIndex((candidate) => candidate.to === id);
-        if (index >= 0) back.splice(index, 1);
-        if (back.length === 0) this.adjacency.delete(edge.to);
+    const outgoing = this.adjacency.get(id);
+    if (outgoing !== undefined) {
+      for (const to of outgoing.keys()) {
+        const back = this.adjacency.get(to);
+        if (back !== undefined) {
+          back.delete(id);
+          if (back.size === 0) this.adjacency.delete(to);
+        }
       }
-      this.linkedKeys.delete(`${id}>${edge.to}`);
-      this.linkedKeys.delete(`${edge.to}>${id}`);
+      this.adjacency.delete(id);
     }
-    this.adjacency.delete(id);
-    for (let z = node.minZ; z < node.maxZ; z += 1) {
-      for (let x = node.minX; x < node.maxX; x += 1) {
-        const key = x + this.dimsX * z;
-        const bucket = this.cellIndex.get(key);
-        if (bucket === undefined) continue;
-        const index = bucket.indexOf(id);
-        if (index >= 0) bucket.splice(index, 1);
-        if (bucket.length === 0) this.cellIndex.delete(key);
-      }
-    }
+    this.forEachChunk(node.minX, node.minZ, node.maxX, node.maxZ, (key) => {
+      const bucket = this.chunkIndex.get(key);
+      if (bucket === undefined) return;
+      bucket.delete(id);
+      if (bucket.size === 0) this.chunkIndex.delete(key);
+    });
     this.nodes.delete(id);
   }
 
@@ -166,14 +164,11 @@ export class CoarseWorld {
     const node: CoarseNode = { ...draft, enclosed: draft.enclosed === true };
     this.nodes.set(node.id, node);
     this.nodeJournal.push(node.id);
-    for (let z = node.minZ; z < node.maxZ; z += 1) {
-      for (let x = node.minX; x < node.maxX; x += 1) {
-        const key = x + this.dimsX * z;
-        const bucket = this.cellIndex.get(key);
-        if (bucket === undefined) this.cellIndex.set(key, [node.id]);
-        else bucket.push(node.id);
-      }
-    }
+    this.forEachChunk(node.minX, node.minZ, node.maxX, node.maxZ, (key) => {
+      const bucket = this.chunkIndex.get(key);
+      if (bucket === undefined) this.chunkIndex.set(key, new Set([node.id]));
+      else bucket.add(node.id);
+    });
     const created = this.connect(node);
     if (node.entrance === true) {
       this.seedEntrance();
@@ -224,19 +219,31 @@ export class CoarseWorld {
     return edge === undefined ? [] : [[from, edge]];
   }
 
+  private forEachChunk(minX: number, minZ: number, maxX: number, maxZ: number, visit: (key: number) => void): void {
+    const firstX = Math.max(0, Math.floor(minX / 8));
+    const lastX = Math.min(this.chunksX - 1, Math.floor((maxX - 1) / 8));
+    const firstZ = Math.max(0, Math.floor(minZ / 8));
+    const lastZ = Math.floor((maxZ - 1) / 8);
+    for (let z = firstZ; z <= lastZ; z += 1) {
+      for (let x = firstX; x <= lastX; x += 1) visit(x + this.chunksX * z);
+    }
+  }
+
   private connect(node: CoarseNode): Array<[string, MutableEdge]> {
     const created: Array<[string, MutableEdge]> = [];
     const candidates = new Set<string>();
     const expand = Math.max(1, this.maxJumpReach);
-    for (let z = node.minZ - expand; z < node.maxZ + expand; z += 1) {
-      if (z < 0 || z >= this.dimsZ) continue;
-      for (let x = node.minX - expand; x < node.maxX + expand; x += 1) {
-        if (x < 0 || x >= this.dimsX) continue;
-        for (const id of this.cellIndex.get(x + this.dimsX * z) ?? []) {
+    this.forEachChunk(
+      Math.max(0, node.minX - expand),
+      Math.max(0, node.minZ - expand),
+      Math.min(this.dimsX, node.maxX + expand),
+      Math.min(this.dimsZ, node.maxZ + expand),
+      (key) => {
+        for (const id of this.chunkIndex.get(key) ?? []) {
           if (id !== node.id) candidates.add(id);
         }
-      }
-    }
+      },
+    );
     for (const id of candidates) {
       const other = this.nodes.get(id);
       if (other === undefined) continue;
@@ -281,13 +288,11 @@ export class CoarseWorld {
     kind: 'walk' | 'jump',
     reachOnly: boolean,
   ): MutableEdge | undefined {
-    const key = `${from}>${to}`;
-    if (this.linkedKeys.has(key)) return undefined;
-    this.linkedKeys.add(key);
-    const edge: MutableEdge = { to, weight, kind, reachOnly };
     const bucket = this.adjacency.get(from);
-    if (bucket === undefined) this.adjacency.set(from, [edge]);
-    else bucket.push(edge);
+    if (bucket?.has(to) === true) return undefined;
+    const edge: MutableEdge = { to, weight, kind, reachOnly };
+    if (bucket === undefined) this.adjacency.set(from, new Map([[to, edge]]));
+    else bucket.set(to, edge);
     return edge;
   }
 
@@ -323,6 +328,9 @@ export class CoarseWorld {
   }
 
   private extendReach(lockIndex: number, created: ReadonlyArray<[string, MutableEdge]>): void {
+    // The verdict for this lock is already known: further expansion cannot
+    // change it, and the embed search is about to roll the candidate back.
+    if (this.violations[lockIndex] === true) return;
     const queue: string[] = [];
     const reached = this.reached[lockIndex] as Set<string>;
     const enqueue = (id: string): void => {
@@ -337,8 +345,9 @@ export class CoarseWorld {
       enqueue(edge.to);
     }
     for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      if (this.isViolated(lockIndex)) return;
       const current = queue[cursor] as string;
-      for (const edge of this.adjacency.get(current) ?? []) {
+      for (const edge of this.adjacency.get(current)?.values() ?? []) {
         enqueue(edge.to);
       }
     }
@@ -360,7 +369,7 @@ export class CoarseWorld {
     const queue = [start.id];
     for (let cursor = 0; cursor < queue.length; cursor += 1) {
       const current = queue[cursor] as string;
-      for (const edge of this.adjacency.get(current) ?? []) {
+      for (const edge of this.adjacency.get(current)?.values() ?? []) {
         const next = this.nodes.get(edge.to);
         if (next === undefined || seen.has(next.id) || !this.nodeActive(next, lockIndex)) continue;
         seen.add(next.id);
@@ -410,7 +419,7 @@ export class CoarseWorld {
     const queue = [start.id];
     for (let cursor = 0; cursor < queue.length; cursor += 1) {
       const current = queue[cursor] as string;
-      for (const edge of this.adjacency.get(current) ?? []) {
+      for (const edge of this.adjacency.get(current)?.values() ?? []) {
         const next = this.nodes.get(edge.to);
         if (next === undefined || result.has(next.id) || !active(next)) continue;
         result.add(next.id);
@@ -438,7 +447,7 @@ export class CoarseWorld {
       settled.add(current);
       const node = this.nodes.get(current);
       if (node === undefined || node.kind === 'door') continue;
-      for (const edge of this.adjacency.get(current) ?? []) {
+      for (const edge of this.adjacency.get(current)?.values() ?? []) {
         if (edge.kind !== 'walk' || edge.reachOnly) continue;
         const target = this.nodes.get(edge.to);
         if (target === undefined || target.kind === 'door') continue;
