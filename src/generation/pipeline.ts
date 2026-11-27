@@ -9,6 +9,7 @@ import {
   validateLayout,
 } from '../core';
 import type { Degradation, Diagnostic, DioramaLayout, DioramaParams, Rng } from '../core';
+import type { GenerationHooks } from './types';
 import { validateScene, type ValidationReport } from '../validation';
 import { solveMissionStages } from '../validation/progression';
 import { embedMission, embedPass } from './embed';
@@ -48,7 +49,11 @@ export interface GenerationResult {
   trace: PassTrace[];
 }
 
-export function createGenerationContext(seed: string, overrides: Partial<DioramaParams> = {}): GenContext {
+export function createGenerationContext(
+  seed: string,
+  overrides: Partial<DioramaParams> = {},
+  hooks?: GenerationHooks,
+): GenContext {
   const params = createDioramaParams(overrides);
   const dims = { x: params.width, y: params.heightLayers, z: params.depth };
   return {
@@ -81,6 +86,8 @@ export function createGenerationContext(seed: string, overrides: Partial<Diorama
       degradations: [],
       issues: [],
     },
+    embedVisits: 0,
+    ...(hooks === undefined ? {} : { hooks }),
   };
 }
 
@@ -144,13 +151,29 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     lockCount: ctx.params.lockCount,
     tierCount: availableTierCount(ctx.params, ctx.agent),
   };
+  let attemptIndex = 0;
   const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation): PlanAttempt => {
+    const index = (attemptIndex += 1);
     applyPlan(ctx, rng, controls);
     const plan = snapshot(ctx);
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
-    if (!embedMission(ctx, rng)) return { status: 'embed', plan };
+    if (!embedMission(ctx, rng)) {
+      ctx.hooks?.onAttempt?.({
+        index,
+        status: 'embed',
+        visits: ctx.embedVisits,
+        ...(degradation === undefined ? {} : { degradation: degradation.feature }),
+      });
+      return { status: 'embed', plan };
+    }
     const embed = snapshot(ctx);
     const status = selectShortcuts(ctx);
+    ctx.hooks?.onAttempt?.({
+      index,
+      status,
+      visits: ctx.embedVisits,
+      ...(degradation === undefined ? {} : { degradation: degradation.feature }),
+    });
     return { status, plan, embed, shortcuts: snapshot(ctx) };
   };
 
@@ -204,8 +227,12 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
   throw new Error(`Unable to embed mission and select shortcuts after explicit degradations within the node budget; params=${JSON.stringify(ctx.params)}.`);
 }
 
-export function generateDiorama(seed: string, overrides: Partial<DioramaParams> = {}): GenerationResult {
-  const ctx = createGenerationContext(seed, overrides);
+export function generateDiorama(
+  seed: string,
+  overrides: Partial<DioramaParams> = {},
+  hooks?: GenerationHooks,
+): GenerationResult {
+  const ctx = createGenerationContext(seed, overrides, hooks);
   const trace: PassTrace[] = [];
   footprintPass.run(ctx);
   trace.push({ id: 'footprint', state: snapshot(ctx) });

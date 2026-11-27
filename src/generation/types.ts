@@ -41,6 +41,18 @@ export interface ConnectionCandidate {
   to: string;
 }
 
+export interface EmbedAttemptRecord {
+  index: number;
+  status: 'ok' | 'embed' | 'shortcut-count' | 'pattern-shortcut';
+  visits: number;
+  degradation?: string;
+}
+
+/** Observation hooks used by development tooling; they never alter generation. */
+export interface GenerationHooks {
+  onAttempt?(record: EmbedAttemptRecord): void;
+}
+
 export interface GenContext {
   params: DioramaParams;
   rng: Rng;
@@ -60,6 +72,9 @@ export interface GenContext {
   agent: AgentSpec;
   validation: ValidationSummary;
   validationReport?: ValidationReport;
+  hooks?: GenerationHooks;
+  /** Node expansions used by the last embed search; observation only. */
+  embedVisits: number;
 }
 
 export interface GenerationPass {

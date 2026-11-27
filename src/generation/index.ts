@@ -29,7 +29,9 @@ export type { ConnectionTemplate, OccupancyBox, PlacedConnection, TemplatePlacem
 export { validatePass } from './validate';
 export type {
   ConnectionCandidate,
+  EmbedAttemptRecord,
   GenContext,
+  GenerationHooks,
   GenerationPass,
   PassId,
   ZonePlacement,

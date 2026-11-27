@@ -431,7 +431,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   const allColumns = columns(ctx);
   const tierCount = availableTierCount(ctx.params, ctx.agent);
   const slots = allColumns.flatMap((column) => Array.from({ length: tierCount }, (_, tier) => ({ column, tier })));
-  if (slots.length === 0) return false;
+  if (slots.length === 0) {
+    ctx.embedVisits = 0;
+    return false;
+  }
   const state: SearchState = {
     assignment: new Map(),
     connections: new Map(),
@@ -699,6 +702,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     return false;
   };
   const solved = visit();
+  ctx.embedVisits = visits;
   return solved;
 }
 
