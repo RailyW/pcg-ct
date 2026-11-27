@@ -11,36 +11,13 @@ const server = await createServer({ server: { middlewareMode: true }, appType: '
 const { generateDiorama } = await server.ssrLoadModule('/src/generation/index.ts');
 const val = await server.ssrLoadModule('/src/validation/index.ts');
 
-function bypassInterior(layout) {
+function voxelBreaches(layout) {
   const scene = val.validationSceneFromLayout(layout);
   const graph = val.buildTraversalGraph(scene, 'relaxed');
-  const strict = val.buildTraversalGraph(scene, 'strict');
-  const solve = val.solveProgression(strict, scene);
-  const stages = val.solveMissionStages(layout.mission).stages;
-  const counts = [];
-  for (const lock of layout.locks) {
-    const connector = layout.connectors.find((c) => c.id === lock.connectorId);
-    if (connector === undefined) { counts.push(-1); continue; }
-    const stage = stages.get(connector.to) ?? 999;
-    const openLocks = new Set(layout.locks.filter((other) => {
-      const c = layout.connectors.find((x) => x.id === other.connectorId);
-      return c !== undefined && (stages.get(c.to) ?? 999) < stage;
-    }).map((other) => other.id));
-    const reached = val.flood(graph, graph.entranceKey, { openLocks, openShortcuts: new Set() });
-    let count = 0;
-    for (const key of reached) {
-      const node = graph.nodes.get(key);
-      if (node?.zoneId === undefined) continue;
-      const zone = layout.zones.find((z) => z.id === node.zoneId);
-      if (zone === undefined || (stages.get(zone.id) ?? 0) < stage) continue;
-      const p = node.point;
-      if (p.y === zone.floorY &&
-        p.x >= zone.aabb.min.x + 1 && p.x < zone.aabb.max.x - 1 &&
-        p.z >= zone.aabb.min.z + 1 && p.z < zone.aabb.max.z - 1) count += 1;
-    }
-    counts.push(count);
-  }
-  return counts;
+  const breaches = val.findLockBreaches(scene, graph);
+  const counts = new Map(layout.locks.map((lock) => [lock.id, 0]));
+  for (const breach of breaches) counts.set(breach.lockId, (counts.get(breach.lockId) ?? 0) + 1);
+  return layout.locks.map((lock) => counts.get(lock.id) ?? 0);
 }
 
 const rows = [];
@@ -50,12 +27,16 @@ for (const seed of list) {
   const started = performance.now();
   let result;
   let error;
+  let coarse;
   try {
     result = generateDiorama(seed, {}, {
       onAttempt(record) {
         const now = performance.now();
         attempts.push({ ...record, ms: Math.round(now - last) });
         last = now;
+      },
+      onCoarseReport(report) {
+        coarse = report;
       },
     });
   } catch (caught) {
@@ -73,7 +54,23 @@ for (const seed of list) {
   for (const issue of result?.layout.validation.issues ?? []) {
     issueCounts[issue.code] = (issueCounts[issue.code] ?? 0) + 1;
   }
-  const interior = result === undefined ? [] : bypassInterior(result.layout);
+  const coveredKinds = {};
+  const missionKind = new Map((result?.layout.mission.edges ?? []).map((edge) => [edge.id, edge.kind]));
+  for (const edgeId of covered) {
+    const kind = missionKind.get(edgeId) ?? 'unknown';
+    coveredKinds[kind] = (coveredKinds[kind] ?? 0) + 1;
+  }
+  const voxel = result === undefined ? [] : voxelBreaches(result.layout);
+  const locks = result?.layout.locks ?? [];
+  const perLock = locks.map((lock) => {
+    const connector = result.layout.connectors.find((candidate) => candidate.id === lock.connectorId);
+    const csg = coarse?.locks.find((candidate) => candidate.edgeId === connector?.edgeId);
+    return {
+      lock: lock.id,
+      voxel: voxel[locks.indexOf(lock)] ?? 0,
+      csg: csg?.violated ?? null,
+    };
+  });
   rows.push({
     seed,
     attempts,
@@ -89,18 +86,19 @@ for (const seed of list) {
     zones: result?.layout.zones.length,
     nodes: mission?.nodes.length,
     issues: issueCounts,
-    interior,
+    coveredKinds,
+    perLock,
   });
 }
 
 for (const row of rows) {
   const attempts = row.attempts
-    .map((a) => `#${a.index} ${a.status}/${a.visits}/${a.ms}ms${a.degradation ? `(${a.degradation})` : ''}`)
+    .map((a) => `#${a.index} ${a.status}/${a.visits}/${a.ms}ms/${(a.ms / Math.max(1, a.visits)).toFixed(2)}ms-per-visit${a.degradation ? `(${a.degradation})` : ''}`)
     .join(' | ');
   console.log(`${row.seed}\t${attempts || '(none)'}`);
-  console.log(`\toutcome=${row.outcome}${row.error ? ` error=${row.error.slice(0, 90)}` : ''} total=${row.totalMs}ms locks=${row.locks} shortcuts=${row.shortcuts}/${row.requestedShortcuts} covered=${row.covered} zones=${row.zones} nodes=${row.nodes}`);
-  console.log(`\tdegradations=${JSON.stringify(row.degradations)} enclosure=${JSON.stringify(row.enclosure)} issues=${JSON.stringify(row.issues)}`);
-  console.log(`\tbehind-interior-reached=${JSON.stringify(row.interior)}`);
+  console.log(`\toutcome=${row.outcome}${row.error ? ` error=${row.error.slice(0, 90)}` : ''} total=${row.totalMs}ms locks=${row.locks} shortcuts=${row.shortcuts}/${row.requestedShortcuts} covered=${row.covered}${JSON.stringify(row.coveredKinds)} zones=${row.zones} nodes=${row.nodes}`);
+  console.log(`\tdegradations=${JSON.stringify(row.degradations)} enclosure=${JSON.stringify(row.enclosure)} voxel-issues=${JSON.stringify(row.issues)}`);
+  console.log(`\tper-lock=${JSON.stringify(row.perLock)}`);
 }
 
 await server.close();
