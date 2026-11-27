@@ -347,7 +347,7 @@ describe('capsule roaming on exported collision data', () => {
         expect(
           displacement,
           `${layout.seed} substep teleport: ${displacement}m`,
-        ).toBeLessThanOrEqual(layout.agent.moveSpeed * delta + layout.agent.radius + 1e-6);
+        ).toBeLessThanOrEqual(layout.agent.moveSpeed * delta + 0.05);
         expect(controller.respawns, `${layout.seed} respawned on the stair`).toBe(0);
       }
       expect(
