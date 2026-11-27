@@ -44,18 +44,26 @@ export function jumpTrajectoryHeight(source: GridPoint, target: GridPoint, t: nu
 
 function relaxedJumpClear(scene: ValidationScene, source: GridPoint, target: GridPoint): boolean {
   const headroom = headroomLayers(scene.agent);
-  const steps = Math.max(2, (Math.abs(target.x - source.x) + Math.abs(target.z - source.z)) * 2);
+  const steps = Math.max(4, (Math.abs(target.x - source.x) + Math.abs(target.z - source.z)) * 4);
+  let previous = { x: source.x, z: source.z };
   for (let index = 1; index < steps; index += 1) {
     const t = index / steps;
     const x = Math.round(source.x + (target.x - source.x) * t);
     const z = Math.round(source.z + (target.z - source.z) * t);
     const y = Math.floor(jumpTrajectoryHeight(source, target, t, scene.agent.jumpLayers));
-    for (let offset = 0; offset < headroom; offset += 1) {
-      const cell = { x, y: y + offset, z };
-      if (!insideGrid(scene, cell)) return false;
-      const kind = scene.grid.get(cell);
-      if (kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft') return false;
+    const cells = [{ x, z }];
+    if (x !== previous.x && z !== previous.z) {
+      cells.push({ x: previous.x, z }, { x, z: previous.z });
     }
+    for (const horizontal of cells) {
+      for (let offset = 0; offset < headroom; offset += 1) {
+        const cell = { x: horizontal.x, y: y + offset, z: horizontal.z };
+        if (!insideGrid(scene, cell)) return false;
+        const kind = scene.grid.get(cell);
+        if (kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft') return false;
+      }
+    }
+    previous = { x, z };
   }
   return true;
 }
