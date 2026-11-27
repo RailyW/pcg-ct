@@ -1,4 +1,5 @@
 import type {
+  Degradation,
   Diagnostic,
   DioramaParams,
   MissionEdge,
@@ -26,6 +27,8 @@ export interface MissionPlan {
   graph: MissionGraph;
   diagnostics: Diagnostic[];
   appliedPatterns: string[];
+  /** Shortfalls decided while planning, recorded at their source. */
+  degradations: Degradation[];
 }
 
 function node(graph: MissionGraph, id: string): MissionNode {
@@ -356,5 +359,14 @@ export function planMission(
     });
   }
   assertShortcutEdgesIndependent(graph);
-  return { graph, diagnostics, appliedPatterns };
+  const realizedLocks = graph.edges.filter((edge) => edge.kind === 'locked').length;
+  const degradations: Degradation[] = realizedLocks < params.lockCount
+    ? [{
+      feature: 'lock',
+      requested: params.lockCount,
+      realized: realizedLocks,
+      reason: 'mission-plan: the cycle graph could not host every requested lock.',
+    }]
+    : [];
+  return { graph, diagnostics, appliedPatterns, degradations };
 }

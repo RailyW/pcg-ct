@@ -1,6 +1,7 @@
 import type {
   AgentSpec,
   Connector,
+  Degradation,
   Diagnostic,
   DioramaParams,
   Direction,
@@ -75,6 +76,8 @@ export interface GenContext {
   mission: MissionGraph;
   missionStages: Map<string, number>;
   appliedPatterns: string[];
+  /** Shortfalls of the most recently applied mission plan. */
+  planDegradations?: Degradation[];
   zones: Zone[];
   placements: Map<string, ZonePlacement>;
   connections: Map<string, PlacedConnection>;

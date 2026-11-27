@@ -66,6 +66,7 @@ export function createGenerationContext(
     mission: { nodes: [], edges: [] },
     missionStages: new Map(),
     appliedPatterns: [],
+    planDegradations: [],
     zones: [],
     placements: new Map(),
     connections: new Map(),
@@ -129,6 +130,7 @@ function applyPlan(ctx: GenContext, rng: Rng, controls: MissionPlanParams): void
   const plan = planMission(rng, controls);
   ctx.mission = plan.graph;
   ctx.appliedPatterns = plan.appliedPatterns;
+  ctx.planDegradations = plan.degradations;
   ctx.missionStages = new Map(solveMissionStages(ctx.mission).stages);
   ctx.diagnostics.push(...plan.diagnostics);
 }
@@ -146,18 +148,6 @@ interface PlanAttempt {
   shortcuts?: string;
 }
 
-function recordLockShortfall(ctx: GenContext): void {
-  if (ctx.validation.degradations.some((degradation) => degradation.feature === 'lock')) return;
-  const realized = ctx.mission.edges.filter((edge) => edge.kind === 'locked').length;
-  if (realized >= ctx.params.lockCount) return;
-  ctx.validation.degradations.push({
-    feature: 'lock',
-    requested: ctx.params.lockCount,
-    realized,
-    reason: 'Mission planning could not place every requested lock.',
-  });
-}
-
 function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
   const initial: MissionPlanParams = {
     cycleCount: ctx.params.cycleCount,
@@ -169,6 +159,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     const index = (attemptIndex += 1);
     applyPlan(ctx, rng, controls);
     const plan = snapshot(ctx);
+    const planDegradations = [...(ctx.planDegradations ?? [])];
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
     if (!embedMission(ctx, rng)) {
       ctx.hooks?.onAttempt?.({
@@ -197,8 +188,16 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       visits: ctx.embedVisits,
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
+    const effective = selection.status === 'shortcut-count' ? 'ok' : selection.status;
+    if (effective === 'ok') {
+      // Plan shortfalls are recorded where the plan is produced. A retry that
+      // already degraded the same feature owns the record for this attempt.
+      for (const shortfall of planDegradations) {
+        if (shortfall.feature !== degradation?.feature) ctx.validation.degradations.push(shortfall);
+      }
+    }
     return {
-      status: selection.status === 'shortcut-count' ? 'ok' : selection.status,
+      status: effective,
       plan,
       embed,
       shortcuts: snapshot(ctx),
@@ -207,7 +206,6 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
 
   const first = attempt(ctx.rng, initial);
   if (first.status === 'ok') {
-    recordLockShortfall(ctx);
     return { plan: first.plan, embed: first.embed as string, shortcuts: first.shortcuts as string };
   }
   const limits = { vista: 0, altRoute: 0, shortcutLoop: 0 };
@@ -250,7 +248,6 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     const rng = ctx.rng.fork('degrade').fork(String(index + 1));
     const result = attempt(rng, configuration.controls, configuration.degradation);
     if (result.status === 'ok') {
-      recordLockShortfall(ctx);
       return { plan: result.plan, embed: result.embed as string, shortcuts: result.shortcuts as string };
     }
   }
