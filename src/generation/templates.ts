@@ -451,6 +451,24 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
       push({ x: cell.x, y: high + headroom, z: cell.z });
     }
   }
+  // The port cells are the mouths of the closed body. Wall the side of a mouth
+  // that lies outside both zones (a corner doorway), so the opening is exactly
+  // the corridor cross-section and no exterior jump can slip in diagonally.
+  const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
+    cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
+    cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
+  for (const port of [plan.fromPort, plan.toPort]) {
+    for (const cell of port.inside) {
+      for (const direction of directions) {
+        const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
+        if (portKeys.has(pointKey(neighbor)) || walkKeys.has(pointKey(neighbor))) continue;
+        if (insideZone(neighbor)) continue;
+        for (let y = cell.y; y < cell.y + headroom; y += 1) {
+          push({ x: neighbor.x, y, z: neighbor.z });
+        }
+      }
+    }
+  }
   return { ...geometry, writes };
 }
 

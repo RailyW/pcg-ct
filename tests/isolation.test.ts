@@ -51,6 +51,7 @@ function behindZone(
     kind: 'port',
     zoneId: 'b',
     edgeId: 'edge_b',
+    zoneStage: 1,
     fromStage: 0,
     toStage: 1,
     enclosed: options.enclosed,

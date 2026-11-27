@@ -2,7 +2,7 @@ import { DEFAULT_UNITS } from '../core';
 import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { zoneAnchor } from '../core';
 import { CoarseWorld } from '../validation/coarse';
-import type { CoarseLock } from '../validation/coarse';
+import type { CoarseGate, CoarseLock } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
 import { BASE_FLOOR, pointKey } from './templates';
 import type { PlacedConnection } from './templates';
@@ -192,11 +192,13 @@ export function addCoarseConnection(
   const toStage = placed.placement.to.stage;
   const edgeId = edge.id;
   const oneWay = edge.kind === 'oneWay';
-  const gate = edge.kind === 'locked'
-    ? { kind: 'lock' as const, stage: toStage, edgeId }
-    : edge.kind === 'shortcut'
-      ? { kind: 'shortcut' as const, stage: toStage, edgeId }
-      : undefined;
+  // A node has at most one gate: locked and shortcut edges put theirs on the
+  // target end, everything else is ungated. Two gates on one port is a bug.
+  const gates: CoarseGate[] = [];
+  if (edge.kind === 'locked') gates.push({ kind: 'lock', stage: toStage, edgeId });
+  if (edge.kind === 'shortcut') gates.push({ kind: 'shortcut', stage: toStage, edgeId });
+  if (gates.length > 1) throw new Error(`Template ${edgeId} cannot carry more than one gate.`);
+  const gate = gates[0];
 
   const ordered = placed.bodyWalkSurfaces
     .map((surface, index) => ({
@@ -206,6 +208,11 @@ export function addCoarseConnection(
     }))
     .sort((left, right) => left.distance - right.distance || left.index - right.index)
     .map((entry) => entry.surface);
+  // R4-1: a covered drop keeps its landing cell open; that cell is the mouth a
+  // player falls out of, not part of the sealed body.
+  const dropEndIndex = covered && (placed.template.id === 'dropLedge' || placed.template.id === 'stackDrop')
+    ? ordered.length - 1
+    : -1;
 
   const bodyIds: string[] = [];
   for (const [index, surface] of ordered.entries()) {
@@ -223,7 +230,7 @@ export function addCoarseConnection(
       maxZ: surface.aabb.max.z,
       fromStage,
       toStage,
-      enclosed: covered,
+      enclosed: covered && index !== dropEndIndex,
     });
   }
 
@@ -271,7 +278,11 @@ export function addCoarseConnection(
       maxZ: cell.z + 1,
       fromStage,
       toStage,
-      enclosed: enclosedZones.has(placed.placement.from.id),
+      zoneStage: fromStage,
+      // R4-1: only a covered template's port is part of the closed body. An
+      // open template's port is a hole in the wall, so exterior jump edges may
+      // land there; the gate decides whether the port is active at all.
+      enclosed: covered && enclosedZones.has(placed.placement.from.id),
     });
     world.link(zoneCoarseId(placed.placement.from.id), id, manhattan(zoneAnchor(placed.placement.from), cell));
     if (bodyIds.length > 0) world.link(id, bodyIds[0] as string, 1, 'walk', false, !oneWay);
@@ -291,7 +302,8 @@ export function addCoarseConnection(
       maxZ: cell.z + 1,
       fromStage,
       toStage,
-      enclosed: enclosedZones.has(placed.placement.to.id),
+      zoneStage: toStage,
+      enclosed: covered && enclosedZones.has(placed.placement.to.id),
       ...(gate === undefined ? {} : { gate }),
     });
     world.link(zoneCoarseId(placed.placement.to.id), id, manhattan(zoneAnchor(placed.placement.to), cell));

@@ -1,5 +1,6 @@
 import { DEFAULT_UNITS } from '../core';
 import type { AgentSpec, LayoutUnits } from '../core';
+import { isBehindSurface } from './isolation';
 import { reach } from './physics';
 
 /**
@@ -159,6 +160,9 @@ export class CoarseWorld {
 
   public addNode(draft: CoarseNodeDraft): CoarseNode {
     if (this.nodes.has(draft.id)) throw new Error(`Duplicate coarse node ${draft.id}.`);
+    if (draft.gate !== undefined && draft.kind !== 'port' && draft.kind !== 'door') {
+      throw new Error(`Coarse node ${draft.id} cannot carry a gate on kind ${draft.kind}.`);
+    }
     const node: CoarseNode = { ...draft, enclosed: draft.enclosed === true };
     this.nodes.set(node.id, node);
     this.nodeJournal.push(node.id);
@@ -309,9 +313,11 @@ export class CoarseWorld {
 
   private isBehind(lockIndex: number, node: CoarseNode): boolean {
     const stage = (this.locks[lockIndex] as CoarseLock).stage;
-    if (node.kind === 'zone') return (node.zoneStage ?? 0) >= stage;
+    if (node.zoneId !== undefined) {
+      return isBehindSurface({ zoneId: node.zoneId, zoneStage: node.zoneStage }, stage);
+    }
     if (node.kind === 'walk' || node.kind === 'port') {
-      return (node.fromStage ?? 0) >= stage && (node.toStage ?? 0) >= stage;
+      return isBehindSurface({ fromStage: node.fromStage, toStage: node.toStage }, stage);
     }
     return false;
   }
