@@ -1,145 +1,226 @@
-import type { Connector, Zone } from '../core';
-import { shortcutDoorCells } from '../core';
-import { buildTraversalGraph, validateScene, walkingDistance } from '../validation';
-import { realizeConnector } from './realize';
-import { validationScene } from './scene';
+import { zoneAnchor } from '../core';
+import type { GridPoint, MissionEdge, Zone } from '../core';
+import { shortcutPlacements } from './embed';
+import { computeEnclosures } from './isolation';
+import { assertShortcutEdgesIndependent } from './mission';
+import type { PlacedConnection } from './templates';
+import { BASE_FLOOR, pointKey } from './templates';
 import type { GenContext, GenerationPass } from './types';
 
-interface ShortcutCandidate {
-  from: Zone;
-  to: Zone;
-  gain: number;
-  distance: number;
+interface CoarseEdge {
+  to: string;
+  weight: number;
+  /** Set for template edges, so a single shortcut can be closed during measurement. */
+  shortcutId?: string;
 }
 
-function samePlot(ctx: GenContext, left: Zone, right: Zone): boolean {
-  const a = ctx.placements.get(left.id);
-  const b = ctx.placements.get(right.id);
-  return a !== undefined && b !== undefined && a.plotX === b.plotX && a.plotZ === b.plotZ;
+interface CoarseGraph {
+  adjacency: Map<string, CoarseEdge[]>;
+  anchors: Map<string, string>;
 }
 
-function spatialDistance(left: Zone, right: Zone): number {
-  return horizontalGap(left, right);
+function manhattan(left: GridPoint, right: GridPoint): number {
+  return Math.abs(left.x - right.x) + Math.abs(left.z - right.z);
 }
 
-function horizontalGap(left: Zone, right: Zone): number {
-  const dx = Math.max(0, left.aabb.min.x - right.aabb.max.x, right.aabb.min.x - left.aabb.max.x);
-  const dz = Math.max(0, left.aabb.min.z - right.aabb.max.z, right.aabb.min.z - left.aabb.max.z);
-  return Math.max(dx, dz);
+function addDirected(adjacency: Map<string, CoarseEdge[]>, from: string, to: string, weight: number, shortcutId?: string): void {
+  const edges = adjacency.get(from) ?? [];
+  edges.push({ to, weight, ...(shortcutId === undefined ? {} : { shortcutId }) });
+  adjacency.set(from, edges);
 }
 
-export function pruneIneffectiveShortcuts(ctx: GenContext): number {
-  const report = validateScene(validationScene(ctx));
-  const ids = new Set(report.diagnostics.filter((diagnostic) => diagnostic.code === 'ineffective-shortcut').map((diagnostic) => {
-    return /^Shortcut (.+) does not/.exec(diagnostic.message)?.[1];
-  }).filter((id): id is string => id !== undefined));
-  if (ids.size === 0) return 0;
-  for (const connector of ctx.connectors) {
-    if (!ids.has(connector.id)) continue;
-    for (const helper of ctx.connectors.filter((candidate) => candidate.id.startsWith(`${connector.id}_approach_`))) {
-      for (const cell of helper.cells) ctx.grid.set(cell, 'empty');
-    }
-    for (const cell of connector.cells) ctx.grid.set(cell, 'empty');
-    for (const cell of shortcutDoorCells(connector)) ctx.grid.set(cell, 'empty');
+function addUndirected(adjacency: Map<string, CoarseEdge[]>, from: string, to: string, weight: number): void {
+  addDirected(adjacency, from, to, weight);
+  addDirected(adjacency, to, from, weight);
+}
+
+/**
+ * Coarse walk graph of the same shape as `invariants.ts` measures on: zone
+ * anchors plus port-inside cells, Manhattan weights inside a zone, template
+ * edges weighted by `walkSteps`, and the base plaza between ground zones.
+ * All locks are open; oneWay templates stay one-way.
+ */
+function buildCoarseGraph(ctx: GenContext, extra?: PlacedConnection): CoarseGraph {
+  const adjacency = new Map<string, CoarseEdge[]>();
+  const anchors = new Map<string, string>();
+  const points = new Map<string, GridPoint>();
+  const register = (id: string, point: GridPoint): void => {
+    if (!points.has(id)) points.set(id, point);
+  };
+  for (const zone of ctx.zones) {
+    const anchor = zoneAnchor(zone);
+    const id = pointKey(anchor);
+    anchors.set(zone.id, id);
+    register(id, anchor);
   }
-  ctx.connectors = ctx.connectors.filter((connector) => !ids.has(connector.id) &&
-    ![...ids].some((id) => connector.id.startsWith(`${id}_approach_`)));
-  ctx.mission.edges = ctx.mission.edges.filter((edge) => !ids.has(edge.id));
-  ctx.diagnostics.push({
-    code: 'shortcut-pattern-pruned',
-    severity: 'warning',
-    message: `Removed ${ids.size} shortcuts that did not halve walking distance.`,
-  });
-  return ids.size;
+  const connections = extra === undefined ? [...ctx.connections.values()] : [...ctx.connections.values(), extra];
+  const zonePorts = new Map<string, string[]>();
+  for (const connection of connections) {
+    for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
+      const cell = port.inside[0] as GridPoint;
+      const id = pointKey(cell);
+      register(id, cell);
+      const ports = zonePorts.get(port.zoneId) ?? [];
+      if (!ports.includes(id)) ports.push(id);
+      zonePorts.set(port.zoneId, ports);
+    }
+  }
+  for (const zone of ctx.zones) {
+    const anchor = anchors.get(zone.id) as string;
+    const ports = zonePorts.get(zone.id) ?? [];
+    for (const port of ports) {
+      addUndirected(adjacency, anchor, port, manhattan(points.get(anchor) as GridPoint, points.get(port) as GridPoint));
+    }
+    for (let left = 0; left < ports.length; left += 1) {
+      for (let right = left + 1; right < ports.length; right += 1) {
+        addUndirected(
+          adjacency,
+          ports[left] as string,
+          ports[right] as string,
+          manhattan(points.get(ports[left] as string) as GridPoint, points.get(ports[right] as string) as GridPoint),
+        );
+      }
+    }
+  }
+  for (let left = 0; left < ctx.zones.length; left += 1) {
+    const a = ctx.zones[left] as Zone;
+    if (a.floorY !== BASE_FLOOR) continue;
+    for (let right = left + 1; right < ctx.zones.length; right += 1) {
+      const b = ctx.zones[right] as Zone;
+      if (b.floorY !== BASE_FLOOR) continue;
+      addUndirected(
+        adjacency,
+        anchors.get(a.id) as string,
+        anchors.get(b.id) as string,
+        manhattan(zoneAnchor(a), zoneAnchor(b)),
+      );
+    }
+  }
+  for (const connection of connections) {
+    const from = pointKey(connection.placement.fromPort.inside[0] as GridPoint);
+    const to = pointKey(connection.placement.toPort.inside[0] as GridPoint);
+    const shortcutId = connection.placement.edge.kind === 'shortcut' ? connection.placement.edge.id : undefined;
+    addDirected(adjacency, from, to, connection.walkSteps, shortcutId);
+    if (connection.placement.edge.kind !== 'oneWay') {
+      addDirected(adjacency, to, from, connection.walkSteps, shortcutId);
+    }
+  }
+  return { adjacency, anchors };
+}
+
+function coarseDistance(
+  graph: CoarseGraph,
+  from: string,
+  to: string,
+  openShortcuts: ReadonlySet<string>,
+): number {
+  if (from === to) return 0;
+  const distances = new Map<string, number>([[from, 0]]);
+  const settled = new Set<string>();
+  for (;;) {
+    let current: string | undefined;
+    let best = Number.POSITIVE_INFINITY;
+    for (const [node, distance] of distances) {
+      if (settled.has(node) || distance >= best) continue;
+      current = node;
+      best = distance;
+    }
+    if (current === undefined) return Number.POSITIVE_INFINITY;
+    if (current === to) return best;
+    settled.add(current);
+    for (const edge of graph.adjacency.get(current) ?? []) {
+      if (edge.shortcutId !== undefined && !openShortcuts.has(edge.shortcutId)) continue;
+      const next = best + edge.weight;
+      if (next < (distances.get(edge.to) ?? Number.POSITIVE_INFINITY)) distances.set(edge.to, next);
+    }
+  }
+}
+
+/** before / after with every shortcut in `open` enabled; `before` closes just this one. */
+function shortcutGain(graph: CoarseGraph, edge: MissionEdge, open: ReadonlySet<string>): number {
+  if (edge.opensFrom === undefined) return 0;
+  const from = graph.anchors.get(edge.opensFrom);
+  const to = graph.anchors.get(edge.to);
+  if (from === undefined || to === undefined) return 0;
+  const before = coarseDistance(graph, from, to, new Set([...open].filter((id) => id !== edge.id)));
+  const after = coarseDistance(graph, from, to, open);
+  if (!Number.isFinite(before) || !Number.isFinite(after) || after <= 0) return 0;
+  return before / after;
+}
+
+export type ShortcutSelectionStatus = 'ok' | 'pattern-shortcut' | 'shortcut-count';
+
+export function selectShortcuts(ctx: GenContext): ShortcutSelectionStatus {
+  const pattern = [...ctx.connections.values()].filter((connection) => connection.placement.edge.kind === 'shortcut');
+  const openIds = new Set(pattern.map((connection) => connection.placement.edge.id));
+  const patternGraph = buildCoarseGraph(ctx);
+  for (const connection of pattern) {
+    const gain = shortcutGain(patternGraph, connection.placement.edge, openIds);
+    if (gain < 2) {
+      assertShortcutEdgesIndependent(ctx.mission);
+      return 'pattern-shortcut';
+    }
+  }
+
+  interface Candidate {
+    edge: MissionEdge;
+    placed: PlacedConnection;
+    gain: number;
+  }
+  const candidates: Candidate[] = [];
+  for (const a of ctx.zones) {
+    for (const b of ctx.zones) {
+      if (a.id === b.id || a.stage < b.stage) continue;
+      if (ctx.mission.edges.some((edge) =>
+        (edge.from === a.id && edge.to === b.id) || (edge.from === b.id && edge.to === a.id))) continue;
+      const id = `edge_shortcut_${a.id}_${b.id}`;
+      const edge: MissionEdge = { id, from: a.id, to: b.id, kind: 'shortcut', opensFrom: a.id };
+      const options = shortcutPlacements(ctx, edge, ctx.rng.fork('shortcuts').fork(id));
+      const openWithEdge = new Set(openIds);
+      openWithEdge.add(edge.id);
+      for (const placed of options) {
+        const gain = shortcutGain(buildCoarseGraph(ctx, placed), edge, openWithEdge);
+        candidates.push({ edge, placed, gain });
+      }
+    }
+  }
+  candidates.sort((left, right) => right.gain - left.gain || left.edge.id.localeCompare(right.edge.id));
+  let selected = 0;
+  const usedPairs = new Set<string>();
+  for (const candidate of candidates) {
+    if (selected >= ctx.params.shortcutCount) break;
+    const pair = [candidate.edge.from, candidate.edge.to].sort().join(':');
+    if (usedPairs.has(pair)) continue;
+    const fresh = shortcutPlacements(ctx, candidate.edge, ctx.rng.fork('shortcuts').fork(candidate.edge.id))
+      .find((option) => option.template.id === candidate.placed.template.id &&
+        option.placement.fromPort.side === candidate.placed.placement.fromPort.side &&
+        option.placement.fromPort.slot === candidate.placed.placement.fromPort.slot);
+    if (fresh === undefined) continue;
+    const trial = new Set(openIds);
+    trial.add(candidate.edge.id);
+    const graph = buildCoarseGraph(ctx, fresh);
+    const selectedEdges = [
+      ...pattern.map((connection) => connection.placement.edge),
+      ...[...ctx.connections.values()]
+        .filter((connection) => connection.placement.edge.kind === 'shortcut' && !openIds.has(connection.placement.edge.id))
+        .map((connection) => connection.placement.edge),
+      fresh.placement.edge,
+    ];
+    if (selectedEdges.some((edge) => shortcutGain(graph, edge, trial) < 2)) continue;
+    ctx.mission.edges.push(candidate.edge);
+    ctx.connections.set(candidate.edge.id, fresh);
+    openIds.add(candidate.edge.id);
+    usedPairs.add(pair);
+    selected += 1;
+    computeEnclosures(ctx);
+  }
+  assertShortcutEdgesIndependent(ctx.mission);
+  return selected < ctx.params.shortcutCount ? 'shortcut-count' : 'ok';
 }
 
 export const shortcutsPass: GenerationPass = {
   id: 'shortcuts',
   run(ctx): void {
-    pruneIneffectiveShortcuts(ctx);
-    const initialReport = validateScene(validationScene(ctx));
-    ctx.diagnostics.push(...initialReport.diagnostics.filter((diagnostic) => diagnostic.code === 'broken-connector'));
-    const scene = validationScene(ctx);
-    const { graph } = buildTraversalGraph(scene, 'strict');
-    const openLocks = new Set(ctx.locks.map((lock) => lock.id));
-    const openShortcuts = new Set(ctx.connectors.filter((connector) => connector.shortcut !== undefined).map((connector) => connector.id));
-    const existingPairs = new Set(ctx.connectors.map((connector) => [connector.from, connector.to].sort().join('|')));
-    const candidates: ShortcutCandidate[] = [];
-    for (const from of ctx.zones) {
-      for (const to of ctx.zones) {
-        if (from.id === to.id || from.role === 'lock' || to.role === 'lock' || from.stage < to.stage || existingPairs.has([from.id, to.id].sort().join('|'))) continue;
-        const vertical = samePlot(ctx, from, to) && from.floorY !== to.floorY;
-        const horizontal = from.floorY === to.floorY && horizontalGap(from, to) <= 2;
-        if (!vertical && !horizontal) continue;
-        const distance = walkingDistance(scene, graph, from.id, to.id, openLocks, openShortcuts);
-        const spatial = spatialDistance(from, to);
-        if (distance === undefined || distance / (spatial + 1) < 4) continue;
-        candidates.push({ from, to, gain: distance / (spatial + 1), distance });
-      }
-    }
-    candidates.sort((left, right) => right.gain - left.gain || left.from.id.localeCompare(right.from.id) || left.to.id.localeCompare(right.to.id));
-    const usedPlots = new Set<string>();
-    let created = 0;
-    for (const candidate of candidates) {
-      if (created >= ctx.params.shortcutCount) break;
-      const fromPlacement = ctx.placements.get(candidate.from.id);
-      const toPlacement = ctx.placements.get(candidate.to.id);
-      if (fromPlacement === undefined || toPlacement === undefined) continue;
-      const plotKeys = [`${fromPlacement.plotX},${fromPlacement.plotZ}`, `${toPlacement.plotX},${toPlacement.plotZ}`];
-      if (plotKeys.some((key) => usedPlots.has(key))) continue;
-      const connector: Connector = {
-        id: `shortcut_auto_${created + 1}`,
-        kind: samePlot(ctx, candidate.from, candidate.to) ? 'ladder' : 'bridge',
-        from: candidate.from.id,
-        to: candidate.to.id,
-        cells: [],
-        dir: 'up',
-        traversal: 'both',
-        shortcut: { opensFrom: candidate.from.id },
-      };
-      if (!realizeConnector(ctx, connector)) {
-        ctx.diagnostics.push({ code: 'shortcut-realize', severity: 'warning', message: `Skipped unrealizable shortcut ${connector.from} -> ${connector.to}.` });
-        continue;
-      }
-      ctx.connectors.push(connector);
-      const withScene = validationScene(ctx);
-      const withGraph = buildTraversalGraph(withScene, 'strict').graph;
-      const newDistance = walkingDistance(
-        withScene,
-        withGraph,
-        connector.from,
-        connector.to,
-        openLocks,
-        new Set([...openShortcuts, connector.id]),
-      );
-      if (newDistance === undefined || newDistance === 0 || candidate.distance / newDistance < 2) {
-        ctx.connectors.pop();
-        for (const cell of connector.cells) ctx.grid.set(cell, 'empty');
-        for (const cell of shortcutDoorCells(connector)) ctx.grid.set(cell, 'empty');
-        ctx.diagnostics.push({ code: 'shortcut-ineffective', severity: 'warning', message: `Skipped ineffective shortcut ${connector.from} -> ${connector.to}.` });
-        continue;
-      }
-      ctx.mission.edges.push({
-        id: connector.id,
-        from: connector.from,
-        to: connector.to,
-        kind: 'shortcut',
-        opensFrom: candidate.from.id,
-      });
-      plotKeys.forEach((key) => usedPlots.add(key));
-      ctx.diagnostics.push({
-        code: 'shortcut-created',
-        severity: 'info',
-        message: `Shortcut ${connector.id} reduces walking distance from ${candidate.distance} to ${newDistance}.`,
-      });
-      created += 1;
-    }
-    if (created < ctx.params.shortcutCount) {
-      ctx.diagnostics.push({
-        code: 'shortcut-budget-unmet',
-        severity: 'warning',
-        message: `Created ${created} of ${ctx.params.shortcutCount} requested Brogue shortcuts.`,
-      });
-    }
+    selectShortcuts(ctx);
   },
 };

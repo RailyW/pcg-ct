@@ -108,13 +108,13 @@ function addBoxTriangles(
 }
 
 /** Interior point of the voxel a triangle face belongs to. Mesh normals point outward. */
-function ownerCellForTriangle(triangle: Triangle): GridPoint | undefined {
+function ownerCellForTriangle(triangle: Triangle, layerHeight: number): GridPoint | undefined {
   const centroid = triangle.getMidpoint(new Vector3());
   const normal = triangle.getNormal(new Vector3());
   const probe = centroid.clone().addScaledVector(normal, -0.01);
   return {
     x: Math.floor(probe.x + CELL_EPSILON),
-    y: Math.floor(probe.y + CELL_EPSILON),
+    y: Math.floor((probe.y + CELL_EPSILON) / layerHeight),
     z: Math.floor(probe.z + CELL_EPSILON),
   };
 }
@@ -189,7 +189,7 @@ export class CollisionWorld {
     const staticTriangles: Triangle[] = [];
     const wallTriangles: Triangle[] = [];
     for (const triangle of trianglesFromMesh(bundle.collision)) {
-      const cell = ownerCellForTriangle(triangle);
+      const cell = ownerCellForTriangle(triangle, layout.units.layerHeight);
       if (cell === undefined) {
         staticTriangles.push(triangle);
         continue;

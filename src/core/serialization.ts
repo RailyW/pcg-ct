@@ -18,6 +18,7 @@ import {
   LAYOUT_VERSION,
   MARKER_KINDS,
   VOXEL_KINDS,
+  ZONE_ENCLOSURES,
   ZONE_SUPPORTS,
 } from './layout';
 import { MISSION_EDGE_KINDS, MISSION_NODE_ROLES } from './mission';
@@ -377,7 +378,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const zoneIds = new Set<string>();
   const zones = readArray(source.zones, 'layout.zones').map((value, index): Zone => {
     const path = `layout.zones[${index}]`;
-    const zone = readRecord(value, path, ['id', 'tier', 'aabb', 'floorY', 'support', 'role', 'stage']);
+    const zone = readRecord(value, path, ['id', 'tier', 'aabb', 'floorY', 'support', 'role', 'stage', 'enclosure']);
     const id = readString(zone.id, `${path}.id`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
@@ -386,6 +387,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     if (tier < 0) fail(`${path}.tier`, 'must not be negative');
     const support = readEnum(zone.support, ZONE_SUPPORTS, `${path}.support`, 'zone support');
     const role = readEnum(zone.role, MISSION_NODE_ROLES, `${path}.role`, 'mission node role');
+    const enclosure = readEnum(zone.enclosure, ZONE_ENCLOSURES, `${path}.enclosure`, 'zone enclosure');
     const stage = readInteger(zone.stage, `${path}.stage`);
     if (stage < 0) fail(`${path}.stage`, 'must not be negative');
 
@@ -401,16 +403,17 @@ export function validateLayout(input: unknown): DioramaLayout {
     if (floorY <= 0 || floorY > dims.y || floorY !== max.y) {
       fail(`${path}.floorY`, 'must be positive, inside the grid and equal to aabb.max.y');
     }
-    return { id, tier, aabb: { min, max }, floorY, support, role, stage };
+    return { id, tier, aabb: { min, max }, floorY, support, role, stage, enclosure };
   });
 
   const connectorIds = new Set<string>();
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
+    const edgeId = readString(connector.edgeId, `${path}.edgeId`);
     if (elementIds.has(id)) fail(`${path}.id`, `duplicate element id ${id}`);
     elementIds.add(id);
     connectorIds.add(id);
@@ -432,7 +435,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     }
     if (lockId !== undefined && shortcut !== undefined) fail(path, 'a connector cannot be both a lock and a shortcut');
     return {
-      id, kind, from, to, cells, dir, traversal,
+      id, edgeId, kind, from, to, cells, dir, traversal,
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),
     };
@@ -517,7 +520,9 @@ export function validateLayout(input: unknown): DioramaLayout {
     }
   }
 
-  const validation = readRecord(source.validation, 'layout.validation', ['reachable', 'deadZones', 'progression']);
+  const validation = readRecord(source.validation, 'layout.validation', [
+    'reachable', 'deadZones', 'progression', 'degradations', 'issues',
+  ]);
   const reachable = readBoolean(validation.reachable, 'layout.validation.reachable');
   const deadZones = readArray(validation.deadZones, 'layout.validation.deadZones').map((zone, index) => {
     const id = readString(zone, `layout.validation.deadZones[${index}]`);
@@ -525,6 +530,25 @@ export function validateLayout(input: unknown): DioramaLayout {
     return id;
   });
   const progression = readProgression(validation.progression, dims, zoneIds);
+  const degradationFeatures = ['vista', 'altRoute', 'shortcutLoop', 'lock', 'cycle', 'shortcut'] as const;
+  const degradations = readArray(validation.degradations, 'layout.validation.degradations').map((value, index) => {
+    const path = `layout.validation.degradations[${index}]`;
+    const entry = readRecord(value, path, ['feature', 'requested', 'realized', 'reason']);
+    const feature = readEnum(entry.feature, degradationFeatures, `${path}.feature`, 'degradation feature');
+    const requested = readInteger(entry.requested, `${path}.requested`);
+    const realized = readInteger(entry.realized, `${path}.realized`);
+    if (requested < 0 || realized < 0 || realized > requested) fail(path, 'expected 0 <= realized <= requested');
+    return { feature, requested, realized, reason: readString(entry.reason, `${path}.reason`) };
+  });
+  const issueCodes = ['unreachable', 'lock-bypass', 'one-way-trap', 'key-behind-lock', 'ineffective-shortcut'] as const;
+  const issues = readArray(validation.issues, 'layout.validation.issues').map((value, index) => {
+    const path = `layout.validation.issues[${index}]`;
+    const entry = readRecord(value, path, ['code', 'message', 'cells']);
+    const code = readEnum(entry.code, issueCodes, `${path}.code`, 'validation issue code');
+    const message = readString(entry.message, `${path}.message`);
+    const cells = entry.cells === undefined ? undefined : readCells(entry.cells, dims, `${path}.cells`);
+    return { code, message, ...(cells === undefined ? {} : { cells }) };
+  });
 
   return {
     version: LAYOUT_VERSION,
@@ -539,7 +563,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     markers,
     agent: agentSpec,
     mission,
-    validation: { reachable, deadZones, progression },
+    validation: { reachable, deadZones, progression, degradations, issues },
   };
 }
 

@@ -13,7 +13,8 @@
     "samples": "node scripts/generate-samples.mjs",
     "test:godot": "node scripts/verify-godot.mjs",
     "test:preview": "node scripts/verify-preview.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:scale": "vitest run --config vitest.scale.config.ts"
   },
   "dependencies": {
     "lil-gui": "0.20.0",

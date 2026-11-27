@@ -14,14 +14,17 @@ import type {
   Zone,
 } from '../core';
 
+import type { PlacedConnection } from './templates';
+import type { ValidationReport } from '../validation';
+
 export type PassId =
   | 'footprint'
   | 'plan'
   | 'embed'
+  | 'shortcuts'
   | 'solidify'
   | 'realize'
-  | 'shortcuts'
-  | 'seal'
+  | 'enclose'
   | 'markers'
   | 'validate';
 
@@ -45,17 +48,18 @@ export interface GenContext {
   grid: VoxelGrid;
   footprint: Uint8Array;
   mission: MissionGraph;
+  missionStages: Map<string, number>;
   appliedPatterns: string[];
   zones: Zone[];
   placements: Map<string, ZonePlacement>;
+  connections: Map<string, PlacedConnection>;
   connectors: Connector[];
   locks: LayoutLock[];
-  unrealized: Connector[];
-  unrealizedLocks: LayoutLock[];
   markers: Marker[];
   diagnostics: Diagnostic[];
   agent: AgentSpec;
   validation: ValidationSummary;
+  validationReport?: ValidationReport;
 }
 
 export interface GenerationPass {

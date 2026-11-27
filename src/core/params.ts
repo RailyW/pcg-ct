@@ -8,8 +8,7 @@ export type ParameterGroup =
   | 'solidify'
   | 'shortcuts'
   | 'realize'
-  | 'markers'
-  | 'validate';
+  | 'markers';
 
 interface ParameterDefinition {
   key: keyof DioramaParams;
@@ -34,7 +33,6 @@ export const PARAMETER_DEFINITIONS = [
   { key: 'cliffInset', group: 'solidify', defaultValue: 0, min: 0, max: 1, step: 1 },
   { key: 'connectorWidth', group: 'realize', defaultValue: 2, min: 1, max: 2, step: 1 },
   { key: 'poiCount', group: 'markers', defaultValue: 2, min: 1, max: 3, step: 1 },
-  { key: 'maxRepairConnections', group: 'validate', defaultValue: 4, min: 0, max: 8, step: 1 },
 ] as const satisfies readonly ParameterDefinition[];
 
 export const MAX_VOXEL_CELLS = PARAMETER_DEFINITIONS.filter(

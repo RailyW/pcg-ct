@@ -22,7 +22,6 @@ describe('diorama parameters', () => {
       cliffInset: 0,
       connectorWidth: 2,
       poiCount: 2,
-      maxRepairConnections: 4,
     });
     for (const definition of PARAMETER_DEFINITIONS) {
       expect(DEFAULT_PARAMS[definition.key]).toBe(definition.defaultValue);

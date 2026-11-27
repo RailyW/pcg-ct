@@ -23,6 +23,7 @@ function hashSeed(value: string): number {
 
 class DeterministicRng implements Rng {
   private state: number;
+  private childSeeds: Map<string, number> | undefined;
 
   public constructor(
     private readonly rootSeed: string,
@@ -63,8 +64,15 @@ class DeterministicRng implements Rng {
       throw new Error('RNG fork name must not contain the path separator "/".');
     }
     const path = [...this.path, name];
-    const streamKey = JSON.stringify([this.rootSeed, path]);
-    return new DeterministicRng(this.rootSeed, hashSeed(streamKey), path);
+    // The seed of a child stream is a pure function of (rootSeed, path), so the
+    // expensive stringify+hash is memoized per parent for identical fork names.
+    let seed = this.childSeeds?.get(name);
+    if (seed === undefined) {
+      seed = hashSeed(JSON.stringify([this.rootSeed, path]));
+      this.childSeeds ??= new Map();
+      this.childSeeds.set(name, seed);
+    }
+    return new DeterministicRng(this.rootSeed, seed, path);
   }
 }
 

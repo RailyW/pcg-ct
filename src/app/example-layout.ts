@@ -87,7 +87,7 @@ export function createExampleLayout(
     const max = point(maxX, floorY, maxZ);
     if (support === 'ground') fill(min, max, 'cliff');
     fill(point(minX, floorY - 1, minZ), max, 'platform');
-    zones.push({ id, role, stage, tier, support, aabb: { min, max }, floorY });
+    zones.push({ id, role, stage, tier, support, enclosure: 'none', aabb: { min, max }, floorY });
   };
 
   addZone('zone_entry', 'entrance', 0, 0, 'ground', 2, 8, 14, 20, 2);
@@ -145,6 +145,7 @@ export function createExampleLayout(
   const connectors: Connector[] = [
     {
       id: 'ramp_entry_terrace',
+      edgeId: 'edge_001_locked',
       kind: 'ramp',
       from: 'zone_entry',
       to: 'zone_terrace',
@@ -155,6 +156,7 @@ export function createExampleLayout(
     },
     {
       id: 'stair_terrace_upper',
+      edgeId: 'edge_002_open',
       kind: 'stair',
       from: 'zone_terrace',
       to: 'zone_upper',
@@ -164,6 +166,7 @@ export function createExampleLayout(
     },
     {
       id: 'bridge_upper_overlook',
+      edgeId: 'edge_003_open',
       kind: 'bridge',
       from: 'zone_upper',
       to: 'zone_overlook',
@@ -173,6 +176,7 @@ export function createExampleLayout(
     },
     {
       id: 'ladder_overlook_summit',
+      edgeId: 'edge_004_open',
       kind: 'ladder',
       from: 'zone_overlook',
       to: 'zone_summit',
@@ -233,6 +237,8 @@ export function createExampleLayout(
           criticalPathRatio: 0,
         },
       },
+      degradations: [],
+      issues: [],
     },
   });
 }

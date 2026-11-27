@@ -70,7 +70,11 @@ function updateStatus(message?: string): void {
     ? '全部可达'
     : `${report.deadZones.length} 个死区：${report.deadZones.join('、')}`;
   const reduction = Math.round((1 - currentBundle.visualTriangles / currentBundle.voxelBoxTriangles) * 100);
-  statusElement.textContent = `种子 ${layout.seed} · ${reachability} · ${layout.zones.length} 区域 · ${currentBundle.visualTriangles.toLocaleString('zh-CN')} 三角形（减面 ${reduction}%） · ${solidVoxels.toLocaleString('zh-CN')} 体素`;
+  const featureNames = { vista: '展望', altRoute: '双路线', shortcutLoop: '近路环', lock: '锁', cycle: '循环', shortcut: '近路' } as const;
+  const degraded = layout.validation.degradations.map((entry) =>
+    `${featureNames[entry.feature]} ${entry.requested}→${entry.realized}`).join('、');
+  const degradationText = degraded.length > 0 ? ` · 已降级：${degraded}` : '';
+  statusElement.textContent = `种子 ${layout.seed} · ${reachability} · ${layout.zones.length} 区域 · ${currentBundle.visualTriangles.toLocaleString('zh-CN')} 三角形（减面 ${reduction}%） · ${solidVoxels.toLocaleString('zh-CN')} 体素${degradationText}`;
   statusElement.dataset.reachable = String(report.reachable);
 }
 

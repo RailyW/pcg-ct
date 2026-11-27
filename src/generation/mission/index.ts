@@ -7,6 +7,10 @@ import type {
   Rng,
 } from '../../core';
 
+export interface MissionPlanParams extends Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'> {
+  patternLimits?: Partial<Record<'vista' | 'altRoute' | 'shortcutLoop', number>>;
+}
+
 export interface CycleBudget {
   lockCount: number;
 }
@@ -128,7 +132,7 @@ const lockKeyPattern: CyclePattern = {
 const shortcutLoopPattern: CyclePattern = {
   id: 'shortcutLoop',
   weight: 3,
-  canApply: (_graph, edge) => edge.kind === 'open',
+  canApply: (graph, edge) => edge.kind === 'open' && node(graph, edge.to).role !== 'goal',
   apply: (graph, edge) => {
     const from = node(graph, edge.from);
     const to = node(graph, edge.to);
@@ -138,7 +142,7 @@ const shortcutLoopPattern: CyclePattern = {
     addEdge(graph, from, high);
     addEdge(graph, high, descent);
     addEdge(graph, descent, to);
-    addEdge(graph, high, from, 'shortcut', { opensFrom: high.id });
+    addEdge(graph, to, from, 'shortcut', { opensFrom: to.id });
   },
 };
 
@@ -264,9 +268,20 @@ function weightedPattern(
   return patterns[patterns.length - 1] as CyclePattern;
 }
 
+export function assertShortcutEdgesIndependent(graph: MissionGraph): void {
+  for (const shortcut of graph.edges.filter((edge) => edge.kind === 'shortcut')) {
+    const parallel = graph.edges.find((edge) => edge.id !== shortcut.id &&
+      ((edge.from === shortcut.from && edge.to === shortcut.to) ||
+        (edge.from === shortcut.to && edge.to === shortcut.from)));
+    if (parallel !== undefined) {
+      throw new Error(`Shortcut ${shortcut.id} has parallel mission edge ${parallel.id}.`);
+    }
+  }
+}
+
 export function planMission(
   rootRng: Rng,
-  params: Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'>,
+  params: MissionPlanParams,
 ): MissionPlan {
   const rng = rootRng.fork('plan');
   const graph: MissionGraph = { nodes: [], edges: [] };
@@ -290,7 +305,11 @@ export function planMission(
   for (let step = 0; step < params.cycleCount; step += 1) {
     const requiredLocks = params.lockCount - appliedLocks;
     const budget = { lockCount: requiredLocks };
-    let candidates = [...CYCLE_PATTERNS];
+    let candidates = [...CYCLE_PATTERNS].filter((pattern) => {
+      if (pattern.id === 'lockKey') return true;
+      const limit = params.patternLimits?.[pattern.id];
+      return limit === undefined || appliedPatterns.filter((id) => id === pattern.id).length < limit;
+    });
     if (requiredLocks > 0) {
       candidates = candidates.filter((pattern) => pattern.id === 'lockKey');
     }
@@ -302,7 +321,7 @@ export function planMission(
     });
     let viable = findViable(candidates);
     if (requiredLocks > 0 && viable.length === 0 && step + 1 + requiredLocks <= params.cycleCount) {
-      candidates = CYCLE_PATTERNS.filter((pattern) => pattern.id !== 'lockKey');
+      candidates = candidates.filter((pattern) => pattern.id !== 'lockKey');
       viable = findViable(candidates, true);
     }
     if (viable.length === 0) {
@@ -336,5 +355,6 @@ export function planMission(
       message: `Requested ${params.lockCount} locks but only ${appliedLocks} lockKey patterns were applied.`,
     });
   }
+  assertShortcutEdgesIndependent(graph);
   return { graph, diagnostics, appliedPatterns };
 }
