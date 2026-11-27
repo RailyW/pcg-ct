@@ -1,4 +1,5 @@
 import type { Diagnostic, GridPoint, ValidationIssue } from '../core';
+import { isBehindSurface } from './isolation';
 import { solveMissionStages } from './progression';
 import { flood, walkingDistance } from './search';
 import type { LockBreach, ProgressionSolve, TraversalGraph, ValidationReport, ValidationScene } from './types';
@@ -17,11 +18,27 @@ function issue(
 export function findLockBreaches(
   scene: ValidationScene,
   graph: TraversalGraph,
-  solve: ProgressionSolve,
 ): LockBreach[] {
   const missionStages = solveMissionStages(scene.mission).stages;
-  const fullCellStages = new Map(solve.report.cellStages.map((entry) =>
-    [`${entry.cell.x},${entry.cell.y},${entry.cell.z}`, entry.stage]));
+  const connectors = new Map(scene.connectors.map((connector) => [connector.id, connector]));
+  const behindNode = (key: string, stage: number): boolean => {
+    const node = graph.nodes.get(key);
+    if (node === undefined) return false;
+    if (node.zoneId !== undefined &&
+      isBehindSurface({ zoneId: node.zoneId, zoneStage: missionStages.get(node.zoneId) ?? 0 }, stage)) {
+      return true;
+    }
+    // Only template walking faces carry connector ids; door tops and other
+    // solid tops stay ordinary nodes without a preset stage.
+    return node.connectorIds.some((id) => {
+      const connector = connectors.get(id);
+      if (connector === undefined) return false;
+      return isBehindSurface({
+        fromStage: missionStages.get(connector.from) ?? 0,
+        toStage: missionStages.get(connector.to) ?? 0,
+      }, stage);
+    });
+  };
   const breaches: LockBreach[] = [];
   for (const lock of scene.locks) {
     const connector = scene.connectors.find((candidate) => candidate.id === lock.connectorId);
@@ -31,15 +48,9 @@ export function findLockBreaches(
       const otherConnector = scene.connectors.find((candidate) => candidate.id === other.connectorId);
       return otherConnector !== undefined && (missionStages.get(otherConnector.to) ?? Number.MAX_SAFE_INTEGER) < stage;
     }).map((other) => other.id));
-    const protectedNode = (key: string): boolean => {
-      if ((fullCellStages.get(key) ?? -1) >= stage) return true;
-      const node = graph.nodes.get(key);
-      if (node?.zoneId !== undefined && (missionStages.get(node.zoneId) ?? Number.MAX_SAFE_INTEGER) >= stage) return true;
-      return false;
-    };
     const reached = flood(graph, graph.entranceKey, { openLocks, openShortcuts: new Set() });
     for (const key of reached) {
-      if (!protectedNode(key)) continue;
+      if (!behindNode(key, stage)) continue;
       const point = graph.nodes.get(key)?.point;
       if (point !== undefined) breaches.push({ lockId: lock.id, from: point, to: point });
     }
@@ -68,7 +79,7 @@ export function checkInvariants(
   for (const markerId of deadMarkers) issue(issues, diagnostics, 'unreachable', `Marker ${markerId} is unreachable.`);
   if (goalKey === undefined || !solve.reached.has(goalKey)) issue(issues, diagnostics, 'unreachable', 'The goal is unreachable.');
 
-  const breaches = findLockBreaches(scene, relaxed, solve);
+  const breaches = findLockBreaches(scene, relaxed);
   for (const breach of breaches) {
     issue(issues, diagnostics, 'lock-bypass', `Lock ${breach.lockId} can be bypassed at ${breach.to.x},${breach.to.y},${breach.to.z}.`, [breach.from, breach.to]);
   }
