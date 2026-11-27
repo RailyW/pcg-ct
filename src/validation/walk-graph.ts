@@ -1,5 +1,5 @@
 import { DEFAULT_UNITS, shortcutDoorCells } from '../core';
-import type { Connector, Diagnostic, GridPoint } from '../core';
+import type { Connector, Diagnostic, GridDimensions, GridPoint } from '../core';
 import { headroomLayers, reach } from './physics';
 import type { DoorOwner, TraversalGraph, ValidationScene, WalkEdge, WalkNode } from './types';
 
@@ -42,26 +42,61 @@ export function jumpTrajectoryHeight(source: GridPoint, target: GridPoint, t: nu
   return source.y + (target.y - source.y) * t + 4 * jumpLayers * t * (1 - t);
 }
 
-function relaxedJumpClear(scene: ValidationScene, source: GridPoint, target: GridPoint): boolean {
+interface JumpClearance {
+  /** 1 where the cell plus the headroom above it is not clear. */
+  blocked: Uint8Array;
+  dims: Readonly<GridDimensions>;
+  headroom: number;
+}
+
+function buildJumpClearance(scene: ValidationScene): JumpClearance {
+  const { x: sizeX, y: sizeY, z: sizeZ } = scene.dims;
   const headroom = headroomLayers(scene.agent);
+  const cells = scene.grid.toUint8Array();
+  const solid = new Uint8Array(cells.length);
+  for (let index = 0; index < cells.length; index += 1) {
+    const kind = cells[index];
+    // empty, ladder and shaft are the only cells a body can occupy.
+    solid[index] = kind !== 0 && kind !== 7 && kind !== 8 ? 1 : 0;
+  }
+  const blocked = new Uint8Array(cells.length);
+  for (let z = 0; z < sizeZ; z += 1) {
+    for (let x = 0; x < sizeX; x += 1) {
+      for (let y = 0; y < sizeY; y += 1) {
+        const base = x + sizeX * (y + sizeY * z);
+        if (y + headroom > sizeY) {
+          blocked[base] = 1;
+          continue;
+        }
+        for (let offset = 0; offset < headroom; offset += 1) {
+          if (solid[base + sizeX * offset] === 1) {
+            blocked[base] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return { blocked, dims: scene.dims, headroom };
+}
+
+function relaxedJumpClear(clearance: JumpClearance, source: GridPoint, target: GridPoint, jumpLayers: number): boolean {
+  const { blocked, dims, headroom } = clearance;
   const steps = Math.max(4, (Math.abs(target.x - source.x) + Math.abs(target.z - source.z)) * 4);
   let previous = { x: source.x, z: source.z };
   for (let index = 1; index < steps; index += 1) {
     const t = index / steps;
     const x = Math.round(source.x + (target.x - source.x) * t);
     const z = Math.round(source.z + (target.z - source.z) * t);
-    const y = Math.floor(jumpTrajectoryHeight(source, target, t, scene.agent.jumpLayers));
-    const cells = [{ x, z }];
+    const y = Math.floor(jumpTrajectoryHeight(source, target, t, jumpLayers));
+    const horizontal = [{ x, z }];
     if (x !== previous.x && z !== previous.z) {
-      cells.push({ x: previous.x, z }, { x, z: previous.z });
+      horizontal.push({ x: previous.x, z }, { x, z: previous.z });
     }
-    for (const horizontal of cells) {
-      for (let offset = 0; offset < headroom; offset += 1) {
-        const cell = { x: horizontal.x, y: y + offset, z: horizontal.z };
-        if (!insideGrid(scene, cell)) return false;
-        const kind = scene.grid.get(cell);
-        if (kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft') return false;
-      }
+    for (const cell of horizontal) {
+      if (cell.x < 0 || cell.z < 0 || cell.x >= dims.x || cell.z >= dims.z ||
+        y < 0 || y + headroom > dims.y) return false;
+      if (blocked[cell.x + dims.x * (y + dims.y * cell.z)] !== 0) return false;
     }
     previous = { x, z };
   }
@@ -231,6 +266,7 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
   }
 
   if (mode === 'relaxed') {
+    const clearance = buildJumpClearance(scene);
     const byColumn = new Map<string, WalkNode[]>();
     for (const node of nodes.values()) {
       const key = `${node.point.x},${node.point.z}`;
@@ -249,7 +285,7 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
             const drop = source.point.y - target.point.y;
             if (rise > scene.agent.jumpLayers || drop > scene.agent.maxDropLayers) continue;
             if (distance > reach(Math.max(0, drop), scene.agent)) continue;
-            if (!relaxedJumpClear(scene, source.point, target.point)) continue;
+            if (!relaxedJumpClear(clearance, source.point, target.point, scene.agent.jumpLayers)) continue;
             addEdge(graph, {
               from: source.key,
               to: target.key,
