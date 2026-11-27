@@ -1,6 +1,14 @@
 import type { GridPoint, MissionEdge, MissionGraph, MissionNode, Rng, Zone } from '../core';
 import { availableTierCount } from './plan';
-import { baseSurface, collectConservativeSurfaces, conservativeZoneSurfaces, templateSatisfiesIsolation } from './isolation';
+import {
+  allConnectionSurfaces,
+  baseSurface,
+  collectConservativeSurfaces,
+  conservativeZoneSurfaces,
+  templateAttacksHigherStage,
+  templateSatisfiesIsolation,
+  zoneRangeSurfaces,
+} from './isolation';
 import {
   BASE_FLOOR,
   PLOT_SIZE,
@@ -313,7 +321,8 @@ function placementsForEdge(
     let candIso = templateSatisfiesIsolation(candidate, staticSurfaces, ctx.agent);
     if (candIso) {
       for (const connection of connections.values()) {
-        if (!templateSatisfiesIsolation(candidate, connection.walkSurfaces, ctx.agent)) {
+        const otherSurfaces = allConnectionSurfaces(connection);
+        if (!templateSatisfiesIsolation(candidate, otherSurfaces, ctx.agent)) {
           candIso = false;
           break;
         }
@@ -321,10 +330,25 @@ function placementsForEdge(
     }
     if (!candIso) continue;
     let existingIso = true;
-    for (const connection of connections.values()) {
-      if (!templateSatisfiesIsolation(connection, candidate.walkSurfaces, ctx.agent)) {
-        existingIso = false;
-        break;
+    if (templateAttacksHigherStage(candidate, staticSurfaces, ctx.agent)) {
+      existingIso = false;
+    }
+    if (existingIso) {
+      for (const connection of connections.values()) {
+        const candidateSurfaces = allConnectionSurfaces(candidate);
+        if (!templateSatisfiesIsolation(connection, candidateSurfaces, ctx.agent)) {
+          existingIso = false;
+          break;
+        }
+      }
+    }
+    if (existingIso) {
+      for (const zone of zones) {
+        if (zone.stage <= 0) continue;
+        if (templateAttacksHigherStage(candidate, zoneRangeSurfaces(zone, connections.values()), ctx.agent)) {
+          existingIso = false;
+          break;
+        }
       }
     }
     if (!existingIso) continue;
@@ -492,6 +516,11 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       const newZoneSurfaces = cachedZoneSurfaces(node.id, slot, zone, ctx.agent, zoneCache);
       if (![...state.connections.values()].every((connection) =>
         templateSatisfiesIsolation(connection, newZoneSurfaces, ctx.agent))) {
+        state.assignment.delete(node.id);
+        continue;
+      }
+      if (zone.stage > 0 && [...state.connections.values()].some((connection) =>
+        templateAttacksHigherStage(connection, zoneRangeSurfaces(zone, state.connections.values()), ctx.agent))) {
         state.assignment.delete(node.id);
         continue;
       }

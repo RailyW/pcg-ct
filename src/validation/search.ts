@@ -1,3 +1,4 @@
+import { zoneAnchor } from '../core';
 import type { GridPoint } from '../core';
 import type { TraversalGraph, WalkEdge, WalkNode } from './types';
 
@@ -83,8 +84,10 @@ export function shortestPath(
 }
 
 export function zoneAnchorCell(graph: TraversalGraph, zoneId: string): string | undefined {
-  const keys = [...(graph.zoneNodes.get(zoneId) ?? [])].sort();
-  return keys[Math.floor(keys.length / 2)];
+  const zone = graph.zones.get(zoneId);
+  if (zone === undefined) return undefined;
+  const anchor = zoneAnchor(zone);
+  return `${anchor.x},${anchor.y},${anchor.z}`;
 }
 
 export function walkingPathBetweenZones(

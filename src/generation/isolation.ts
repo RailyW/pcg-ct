@@ -81,8 +81,13 @@ export function collectConservativeSurfaces(ctx: GenContext): CoarseSurface[] {
   return [
     baseSurface(ctx.footprint, ctx.dims),
     ...ctx.zones.flatMap((zone) => conservativeZoneSurfaces(zone, ctx.agent)),
-    ...[...ctx.connections.values()].flatMap((connection) => connection.walkSurfaces),
+    ...[...ctx.connections.values()].flatMap((connection) => allConnectionSurfaces(connection)),
   ];
+}
+
+/** Every face a placed template contributes: walking surfaces plus stage-0 solid tops. */
+export function allConnectionSurfaces(connection: PlacedConnection): CoarseSurface[] {
+  return [...connection.walkSurfaces, ...connection.solidSurfaces, ...connection.doorSurfaces];
 }
 
 export function templateSatisfiesIsolation(
@@ -99,7 +104,73 @@ export function templateSatisfiesIsolation(
       if (canCoarselyReach(source, target, agent, units)) return false;
     }
   }
+  // Non-walk tops are counted at stage 0 as sources, but they are protected by
+  // the template's own stage: no earlier-stage face may stand on them (2-B.1).
+  for (const target of [...candidate.solidSurfaces, ...candidate.doorSurfaces]) {
+    for (const source of surfaces) {
+      if (source.stage >= candidate.stage) continue;
+      if (source.ownerId === edge.from || source.ownerId === edge.to || source.ownerId === edge.id) continue;
+      if (canCoarselyReach(source, target, agent, units)) return false;
+    }
+  }
   return true;
+}
+
+/**
+ * Rule 1 direction 2: the candidate's stage-0 solid tops (door tops, shaft walls)
+ * must not let a player reach an already placed stage>0 face or zone.
+ */
+export function templateAttacksHigherStage(
+  candidate: PlacedConnection,
+  targets: readonly CoarseSurface[],
+  agent: AgentSpec,
+  units: LayoutUnits = DEFAULT_UNITS,
+): boolean {
+  if (candidate.solidSurfaces.length === 0 && candidate.doorSurfaces.length === 0) return false;
+  const edge = candidate.placement.edge;
+  for (const source of candidate.solidSurfaces) {
+    for (const target of targets) {
+      if (target.stage <= 0) continue;
+      if (target.ownerId === edge.from || target.ownerId === edge.to || target.ownerId === edge.id) continue;
+      if (canCoarselyReach(source, target, agent, units)) return true;
+    }
+  }
+  for (const source of candidate.doorSurfaces) {
+    for (const target of targets) {
+      if (target.stage <= 0) continue;
+      if (target.ownerId === edge.from || target.ownerId === edge.to || target.ownerId === edge.id) continue;
+      if (canCoarselyReach(source, target, agent, units)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rule 2 target range for a zone: its plot floor plus the door cells that lead
+ * into it (2-C). A threat that can reach the doorway can enter the zone.
+ */
+export function zoneRangeSurfaces(
+  zone: Zone,
+  connections: Iterable<PlacedConnection>,
+): CoarseSurface[] {
+  const targets = [zoneSurface(zone)];
+  const doorCells = new Map<string, GridPoint>();
+  for (const connection of connections) {
+    if (connection.placement.edge.to !== zone.id) continue;
+    for (const cell of connection.doorCells) {
+      if (cell.y !== zone.floorY) continue;
+      doorCells.set(pointKey(cell), cell);
+    }
+  }
+  for (const cell of doorCells.values()) {
+    targets.push({
+      y: zone.floorY,
+      stage: zone.stage,
+      ownerId: zone.id,
+      aabb: { min: { ...cell }, max: { x: cell.x + 1, y: zone.floorY + 1, z: cell.z + 1 } },
+    });
+  }
+  return targets;
 }
 
 export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecision> {
@@ -120,15 +191,19 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     const surfaces = [
       baseSurface(ctx.footprint, ctx.dims),
       ...ctx.zones.map(zoneSurface),
-      ...[...ctx.connections.values()].flatMap((connection) => connection.walkSurfaces),
+      ...[...ctx.connections.values()].flatMap((connection) => allConnectionSurfaces(connection)),
       ...actualSurfaces,
     ];
     for (const zone of ctx.zones) {
       if (zone.stage === 0) continue;
       const previous = decisions.get(zone.id) as EnclosureDecision;
-      const target = zoneSurface(zone);
-      const threats = surfaces.filter((source) => source.ownerId !== zone.id && source.stage < zone.stage &&
-        canCoarselyReach(source, target, ctx.agent));
+      const targets = zoneRangeSurfaces(zone, ctx.connections.values());
+      const ownDoorOwners = new Set([...ctx.connections.values()]
+        .filter((connection) => connection.placement.edge.to === zone.id)
+        .map((connection) => connection.placement.edge.id));
+      const threats = surfaces.filter((source) => source.ownerId !== zone.id &&
+        !ownDoorOwners.has(source.ownerId) && source.stage < zone.stage &&
+        targets.some((target) => canCoarselyReach(source, target, ctx.agent)));
       let next: EnclosureDecision = { kind: 'none', wallHeight: 0 };
       if (threats.length > 0) {
         const height = Math.max(

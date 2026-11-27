@@ -65,7 +65,8 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
   const zoneNodes = new Map<string, Set<string>>(scene.zones.map((zone) => [zone.id, new Set<string>()]));
   const connectorNodes = new Set<string>();
   const diagnostics: Diagnostic[] = [];
-  const graph: TraversalGraph = { mode, nodes, edges: new Map(), zoneNodes, connectorNodes, diagnostics };
+  const zones = new Map(scene.zones.map((zone) => [zone.id, zone]));
+  const graph: TraversalGraph = { mode, nodes, edges: new Map(), zoneNodes, zones, connectorNodes, diagnostics };
   const doors = new Map<string, DoorOwner>();
   for (const lock of scene.locks) {
     for (const cell of lock.cells) doors.set(cellKey(cell), { lockId: lock.id, connectorId: lock.connectorId });

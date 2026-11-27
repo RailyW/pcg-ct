@@ -56,6 +56,7 @@ export interface TraversalGraph {
   nodes: Map<string, WalkNode>;
   edges: Map<string, WalkEdge[]>;
   zoneNodes: Map<string, Set<string>>;
+  zones: Map<string, Zone>;
   connectorNodes: Set<string>;
   diagnostics: Diagnostic[];
   entranceKey?: string;

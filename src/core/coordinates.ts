@@ -1,4 +1,4 @@
-import type { GridPoint, LayoutUnits, WorldPoint } from './layout';
+import type { GridPoint, LayoutUnits, WorldPoint, Zone } from './layout';
 
 export const DEFAULT_UNITS: Readonly<LayoutUnits> = Object.freeze({
   cellSize: 1,
@@ -33,5 +33,14 @@ export function worldToGrid(
     x: point.x / units.cellSize,
     y: point.y / units.layerHeight,
     z: point.z / units.cellSize,
+  };
+}
+
+/** The standing cell at the centre of a zone's plot; the single anchor shared by generation and validation. */
+export function zoneAnchor(zone: Zone): GridPoint {
+  return {
+    x: Math.floor((zone.aabb.min.x + zone.aabb.max.x - 1) / 2),
+    y: zone.floorY,
+    z: Math.floor((zone.aabb.min.z + zone.aabb.max.z - 1) / 2),
   };
 }

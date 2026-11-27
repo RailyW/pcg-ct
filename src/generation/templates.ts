@@ -80,8 +80,13 @@ export interface PlacedConnection {
   portCells: ReadonlySet<string>;
   portCodes: ReadonlySet<number>;
   walkSurfaces: CoarseSurface[];
+  /** Tops of every solid, non-walk voxel this template writes (shaft walls, etc.), stage 0. */
+  solidSurfaces: CoarseSurface[];
+  /** Tops of the door voxels plus the guaranteed `floorY + max(DOOR_LAYERS, HEADROOM)` level, stage 0. */
+  doorSurfaces: CoarseSurface[];
   doorCells: GridPoint[];
-  walkLength: number;
+  /** G_min walking steps from the from-port inside cell to the to-port inside cell (lane 0). */
+  walkSteps: number;
   stage: number;
 }
 
@@ -483,6 +488,25 @@ function surfacesForCells(cells: GridPoint[], stage: number, ownerId: string): C
   }));
 }
 
+/**
+ * G_min steps between the two port-inside standing cells (lane 0), per template
+ * shape. A unit test measures the same distance on a real traversal graph.
+ */
+export function templateWalkSteps(id: ConnectionTemplate['id'], deltaLayers: number): number {
+  switch (id) {
+    case 'bridge':
+    case 'straightStair':
+      return GUTTER + 1;
+    case 'sideLadder':
+      return GUTTER + 1 + deltaLayers;
+    case 'stackLadder':
+      return deltaLayers + 2;
+    case 'dropLedge':
+    case 'stackDrop':
+      return 3;
+  }
+}
+
 export function placeTemplate(
   template: ConnectionTemplate & { build: GeometryBuilder },
   placement: TemplatePlacement,
@@ -518,6 +542,32 @@ export function placeTemplate(
     ...surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id),
     ...surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id),
   ];
+  const walkKeys = new Set(geometry.walkCells.map(pointKey));
+  // Only the top of each solid column can be stood on; intermediate tops are
+  // covered by the column itself and never carry headroom.
+  const solidTops = new Map<string, GridPoint>();
+  for (const write of geometry.writes) {
+    if (write.kind === 'ladder' || write.kind === 'shaft') continue;
+    const top = { x: write.cell.x, y: write.cell.y + 1, z: write.cell.z };
+    // A solid whose top is already a walking surface keeps the template stage.
+    if (walkKeys.has(pointKey(top))) continue;
+    const key = `${top.x},${top.z}`;
+    const current = solidTops.get(key);
+    if (current === undefined || top.y > current.y) solidTops.set(key, top);
+  }
+  const solidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
+  // A door is a filled column: its single standing face is the guaranteed top
+  // at `floorY + max(DOOR_LAYERS, HEADROOM)` (2-A).
+  let doorSurfaces: CoarseSurface[] = [];
+  if (geometry.doorCells.length > 0) {
+    const guaranteedTop = placement.to.floorY + Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
+    const columns = new Map<string, GridPoint>();
+    for (const cell of geometry.doorCells) {
+      if (cell.y < placement.to.floorY) continue;
+      columns.set(`${cell.x},${cell.z}`, { x: cell.x, y: guaranteedTop, z: cell.z });
+    }
+    doorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
+  }
   const bounds = {
     min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
     max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
@@ -547,14 +597,10 @@ export function placeTemplate(
     portCells,
     portCodes,
     walkSurfaces,
+    solidSurfaces,
+    doorSurfaces,
     doorCells: geometry.doorCells,
-    walkLength: template.id === 'bridge' || template.id === 'straightStair'
-      ? GUTTER
-      : template.id === 'sideLadder'
-        ? GUTTER + placement.deltaLayers
-        : template.id === 'stackLadder'
-          ? placement.deltaLayers
-          : 1,
+    walkSteps: templateWalkSteps(template.id, placement.deltaLayers),
     stage,
   };
 }
