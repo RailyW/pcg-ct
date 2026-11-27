@@ -48,9 +48,22 @@ export interface EmbedAttemptRecord {
   degradation?: string;
 }
 
+export interface CoarseLockReport {
+  edgeId: string;
+  stage: number;
+  violated: boolean;
+}
+
+export interface CoarseReport {
+  isolated: boolean;
+  locks: CoarseLockReport[];
+}
+
 /** Observation hooks used by development tooling; they never alter generation. */
 export interface GenerationHooks {
   onAttempt?(record: EmbedAttemptRecord): void;
+  /** Final CSG verdict, after enclosure minimization, for cross-checks. */
+  onCoarseReport?(report: CoarseReport): void;
 }
 
 export interface GenContext {

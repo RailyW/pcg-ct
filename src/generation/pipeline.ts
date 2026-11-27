@@ -12,6 +12,7 @@ import type { Degradation, Diagnostic, DioramaLayout, DioramaParams, Rng } from 
 import type { GenerationHooks } from './types';
 import { validateScene, type ValidationReport } from '../validation';
 import { solveMissionStages } from '../validation/progression';
+import { buildCoarseWorld, coarseLocks } from './coarse';
 import { embedMission, embedPass } from './embed';
 import { enclosePass } from './isolation';
 import { footprintPass } from './footprint';
@@ -272,6 +273,23 @@ export function generateDiorama(
   for (const pass of [solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
     pass.run(ctx);
     trace.push({ id: pass.id, state: snapshot(ctx) });
+  }
+  if (ctx.hooks?.onCoarseReport !== undefined) {
+    const world = buildCoarseWorld(ctx, {
+      enclosure: ctx.enclosureDecisions ?? new Map(ctx.zones.map((zone) => [zone.id, { kind: zone.enclosure, wallHeight: 0 }])),
+      covered: new Set([...ctx.connections.values()]
+        .filter((connection) => connection.placement.covered === true)
+        .map((connection) => connection.placement.edge.id)),
+    });
+    const locks = coarseLocks(ctx);
+    ctx.hooks.onCoarseReport({
+      isolated: world.allLocksIsolated(),
+      locks: locks.map((lock, index) => ({
+        edgeId: lock.id,
+        stage: lock.stage,
+        violated: world.isViolated(index),
+      })),
+    });
   }
   const report = ctx.validationReport ?? validateScene(validationScene(ctx));
   return { layout: contextToLayout(ctx, seed), report, diagnostics: ctx.diagnostics, trace };
