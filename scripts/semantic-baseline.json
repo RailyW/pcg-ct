@@ -1,7 +1,7 @@
 [
   {
     "seed": "exp-0",
-    "ms": 2427,
+    "ms": 445,
     "visits": 33,
     "attempts": [
       {
@@ -189,7 +189,7 @@
   },
   {
     "seed": "exp-1",
-    "ms": 3115,
+    "ms": 2066,
     "visits": 1780,
     "attempts": [
       {
@@ -357,7 +357,7 @@
   },
   {
     "seed": "exp-2",
-    "ms": 495,
+    "ms": 368,
     "visits": 132,
     "attempts": [
       {
@@ -535,7 +535,7 @@
   },
   {
     "seed": "exp-3",
-    "ms": 331,
+    "ms": 200,
     "visits": 40,
     "attempts": [
       {
@@ -730,7 +730,7 @@
   },
   {
     "seed": "exp-4",
-    "ms": 421,
+    "ms": 251,
     "visits": 116,
     "attempts": [
       {
@@ -900,7 +900,7 @@
   },
   {
     "seed": "exp-5",
-    "ms": 57017,
+    "ms": 34775,
     "visits": 14,
     "attempts": [
       {
@@ -1061,7 +1061,7 @@
   },
   {
     "seed": "exp-6",
-    "ms": 15253,
+    "ms": 9577,
     "visits": 77,
     "attempts": [
       {
@@ -1243,7 +1243,7 @@
   },
   {
     "seed": "exp-7",
-    "ms": 157,
+    "ms": 124,
     "visits": 7,
     "attempts": [
       {
@@ -1349,14 +1349,14 @@
         "feature": "lock",
         "requested": 2,
         "realized": 1,
-        "reason": "Mission planning could not place every requested lock."
+        "reason": "mission-plan: the cycle graph could not host every requested lock."
       }
     ],
-    "hash": "bbc470acbc94104ded35eb1467f0d9a2be85f5699aa3b2c7e4c6d78d13a35ae3"
+    "hash": "0d5da6a89b5b2d657f1c6497ee62d7adcf6cce13e8606ea80905a67c78e1e8af"
   },
   {
     "seed": "exp-8",
-    "ms": 8106,
+    "ms": 5306,
     "visits": 3859,
     "attempts": [
       {
@@ -1535,7 +1535,7 @@
   },
   {
     "seed": "exp-9",
-    "ms": 170,
+    "ms": 188,
     "visits": 8,
     "attempts": [
       {
@@ -1644,14 +1644,14 @@
         "feature": "lock",
         "requested": 2,
         "realized": 1,
-        "reason": "Mission planning could not place every requested lock."
+        "reason": "mission-plan: the cycle graph could not host every requested lock."
       }
     ],
-    "hash": "bccac8b49629d5be21727319f57448d564bee70122f7d0748518caaeff18a7ea"
+    "hash": "2e48a64cd1959c929fd4a67db14d173b2e8d5bdc69dbd2db1f4b7f229849aa43"
   },
   {
     "seed": "v2-smoke",
-    "ms": 659,
+    "ms": 374,
     "visits": 193,
     "attempts": [
       {
