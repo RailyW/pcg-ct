@@ -1,0 +1,36 @@
+// Semantic baseline for R4 optimization: assignments, visits, enclosure and
+// cover decisions, and a layout hash must not change under an optimization.
+// Run with: node scripts/semantic-baseline.mjs > scripts/semantic-baseline.json
+import { createHash } from 'node:crypto';
+import { createServer } from 'vite';
+
+const SEEDS = ['exp-0', 'exp-1', 'exp-2', 'exp-3', 'exp-4', 'exp-5', 'exp-6', 'exp-7', 'exp-8', 'exp-9', 'v2-smoke'];
+const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
+const { generateDiorama } = await server.ssrLoadModule('/src/generation/index.ts');
+
+const rows = [];
+for (const seed of SEEDS) {
+  const attempts = [];
+  let coarse;
+  const started = performance.now();
+  const result = generateDiorama(seed, {}, {
+    onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, degradation: record.degradation ?? null }); },
+    onCoarseReport(report) { coarse = report; },
+  });
+  const ms = Math.round(performance.now() - started);
+  const layout = result.layout;
+  rows.push({
+    seed,
+    ms,
+    visits: result.layout.mission.nodes.length === 0 ? 0 : attempts[attempts.length - 1]?.visits ?? 0,
+    attempts,
+    assignment: layout.zones.map((zone) => [zone.id, zone.tier, zone.aabb.min.x, zone.aabb.min.z]).sort(),
+    enclosure: layout.zones.map((zone) => [zone.id, zone.enclosure]).sort(),
+    covered: [...new Set(layout.connectors.filter((connector) => connector.covered).map((connector) => connector.edgeId))].sort(),
+    coarse,
+    degradations: layout.validation.degradations,
+    hash: createHash('sha256').update(JSON.stringify(layout)).digest('hex'),
+  });
+}
+console.log(JSON.stringify(rows, null, 2));
+await server.close();
