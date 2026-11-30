@@ -396,6 +396,18 @@ function emptyRejectionCounts(): EmbedRejectionCounts {
   return { isolation: 0, occupied: 0, noTemplate: 0 };
 }
 
+function assignmentPathKey(assignment: EmbedAssignment): string {
+  const signature = [...assignment.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([id, slot]) => `${id}@${slot.column.plotX},${slot.column.plotZ},${slot.tier}`)
+    .join('|');
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < signature.length; index += 1) {
+    hash = Math.imul(hash ^ signature.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 function bfsDepths(graph: MissionGraph): Map<string, number> {
   const entrance = graph.nodes.find((node) => node.role === 'entrance');
   const depths = new Map<string, number>();
@@ -597,10 +609,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
 
   const candidatesFor = (
     node: MissionNode,
-    visit: number,
     inherited?: readonly EmbedSlot[],
     stopAfter?: number,
   ): SlotCandidates => {
+    const pathKey = assignmentPathKey(state.assignment);
     const candidates: SlotCandidate[] = [];
     const feasibleSlots: EmbedSlot[] = [];
     const rejections = trackRejections ? emptyRejectionCounts() : undefined;
@@ -673,7 +685,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           slot,
           added: [],
           score: embedScore(ctx.mission, state.assignment, state.connections, ctx.params.verticality, tierCount - 1),
-          tie: embedRng.fork(`tie_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
+          tie: embedRng.fork(`tie_${pathKey}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
           order: `${slot.column.plotZ}:${slot.column.plotX}:${slot.tier}`,
         });
         world.rollback(zoneCheckpoint);
@@ -708,7 +720,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
             return {
               plan,
               signature,
-              tie: embedRng.fork(`plan_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}_${edge.id}_${signature}`).next(),
+              tie: embedRng.fork(`plan_${pathKey}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}_${edge.id}_${signature}`).next(),
             };
           }).sort((left, right) => left.tie - right.tie || left.signature.localeCompare(right.signature));
           return ranked.map((entry) => entry.plan);
@@ -743,7 +755,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           slot,
           added: chosen,
           score,
-          tie: embedRng.fork(`tie_${visit}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
+          tie: embedRng.fork(`tie_${pathKey}_${node.id}_${slot.column.plotX}_${slot.column.plotZ}_${slot.tier}`).next(),
           order: `${slot.column.plotZ}:${slot.column.plotX}:${slot.tier}`,
         });
       }
@@ -803,7 +815,8 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
 
   // B-3 global dynamic MRV (2-E): frontier domains contain structurally valid
   // slots only. Full template combinations and R3-2 run for the selected node.
-  // Ties still use BFS depth then node id; scores and tie RNG keys are unchanged.
+  // Ties still use BFS depth then node id; scores and ordering rules are unchanged.
+  // B-4a keys tie RNG streams by the current assignment path, not global visits.
   const visit = (inherited?: ReadonlyMap<string, readonly EmbedSlot[]>): boolean => {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
@@ -822,7 +835,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     if (state.assignment.size === 0) {
       chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
       if (chosen === undefined) return false;
-      const result = candidatesFor(chosen, visits, inherited?.get(chosen.id));
+      const result = candidatesFor(chosen, inherited?.get(chosen.id));
       chosenCandidates = result.candidates;
       if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     } else {
@@ -846,7 +859,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         }
       }
       if (chosen === undefined || chosenDomain === undefined) return false;
-      const result = candidatesFor(chosen, visits, chosenDomain.slots);
+      const result = candidatesFor(chosen, chosenDomain.slots);
       chosenCandidates = result.candidates;
       if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     }
