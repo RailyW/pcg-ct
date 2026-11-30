@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decodeVoxels } from '../src/core';
+import { decodeVoxels, shortcutDoorCells } from '../src/core';
 import type { LayoutUnits } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh } from '../src/meshing';
 import type { MeshData } from '../src/meshing';
+import type { WalkSurface } from '../src/meshing/types';
 import { buildNavigationQuads } from '../src/meshing/navigation';
 import { CollisionWorld } from '../src/app/collision-world';
 import { buildPreviewScene } from '../src/app/preview-scene';
@@ -68,19 +69,26 @@ function heightsAt(field: HeightField, x: number, z: number): number[] {
   return heights;
 }
 
-function triangleOwnerCells(mesh: MeshData, units: LayoutUnits): Point3[] {
-  const owners: Point3[] = [];
+interface OwnedTriangle {
+  owner: Point3;
+  triangle: Triangle;
+  normal: Point3;
+}
+
+function triangleOwnerCells(mesh: MeshData, units: LayoutUnits): OwnedTriangle[] {
+  const owners: OwnedTriangle[] = [];
   const point = (index: number): Point3 => ({
     x: mesh.positions[index * 3] as number,
     y: mesh.positions[index * 3 + 1] as number,
     z: mesh.positions[index * 3 + 2] as number,
   });
   for (let index = 0; index < mesh.indices.length; index += 3) {
-    const [a, b, c] = [
+    const triangle = [
       point(mesh.indices[index] as number),
       point(mesh.indices[index + 1] as number),
       point(mesh.indices[index + 2] as number),
     ] as const;
+    const [a, b, c] = triangle;
     const centroid = {
       x: (a.x + b.x + c.x) / 3,
       y: (a.y + b.y + c.y) / 3,
@@ -95,12 +103,73 @@ function triangleOwnerCells(mesh: MeshData, units: LayoutUnits): Point3[] {
     };
     const length = Math.hypot(normal.x, normal.y, normal.z) || 1;
     owners.push({
-      x: Math.floor(centroid.x - normal.x / length * 0.01 + 1e-4),
-      y: Math.floor((centroid.y - normal.y / length * 0.01) / units.layerHeight + 1e-4),
-      z: Math.floor(centroid.z - normal.z / length * 0.01 + 1e-4),
+      owner: {
+        x: Math.floor(centroid.x - normal.x / length * 0.01 + 1e-4),
+        y: Math.floor((centroid.y - normal.y / length * 0.01) / units.layerHeight + 1e-4),
+        z: Math.floor(centroid.z - normal.z / length * 0.01 + 1e-4),
+      },
+      triangle,
+      normal: { x: normal.x / length, y: normal.y / length, z: normal.z / length },
     });
   }
   return owners;
+}
+
+function walkHeightAt(surface: WalkSurface, point: Point3, units: LayoutUnits): number | undefined {
+  const localX = point.x / units.cellSize - surface.support.x;
+  const localZ = point.z / units.cellSize - surface.support.z;
+  if (localX < -1e-6 || localX > 1 + 1e-6 || localZ < -1e-6 || localZ > 1 + 1e-6) return undefined;
+  const x = Math.max(0, Math.min(1, localX));
+  const z = Math.max(0, Math.min(1, localZ));
+  const [northwest, southwest, southeast, northeast] = surface.heights;
+  return (
+    (northwest as number) * (1 - x) * (1 - z) +
+    (southwest as number) * (1 - x) * z +
+    (southeast as number) * x * z +
+    (northeast as number) * x * (1 - z)
+  ) * units.layerHeight;
+}
+
+function matchesWalkSurface(
+  owned: OwnedTriangle,
+  surface: WalkSurface,
+  units: LayoutUnits,
+): boolean {
+  if (owned.normal.y <= 0) return false;
+  if (owned.triangle.some((point) => point.y >= (owned.owner.y + 1) * units.layerHeight)) return false;
+  return owned.triangle.every((point) => {
+    const height = walkHeightAt(surface, point, units);
+    return height !== undefined && Math.abs(point.y - height) <= 1e-4;
+  });
+}
+
+function matchesWalkSkirt(
+  owned: OwnedTriangle,
+  surface: WalkSurface,
+  units: LayoutUnits,
+): boolean {
+  if (Math.abs(owned.normal.y) > 1e-6) return false;
+  const x0 = surface.support.x * units.cellSize;
+  const x1 = (surface.support.x + 1) * units.cellSize;
+  const z0 = surface.support.z * units.cellSize;
+  const z1 = (surface.support.z + 1) * units.cellSize;
+  const onXBoundary = [x0, x1].some((boundary) =>
+    owned.triangle.every((point) => Math.abs(point.x - boundary) <= 1e-6) &&
+    Math.abs(owned.normal.z) <= 1e-6 && Math.abs(owned.normal.x) > 0 &&
+    owned.triangle.every((point) => point.z >= z0 - 1e-6 && point.z <= z1 + 1e-6));
+  const onZBoundary = [z0, z1].some((boundary) =>
+    owned.triangle.every((point) => Math.abs(point.z - boundary) <= 1e-6) &&
+    Math.abs(owned.normal.x) <= 1e-6 && Math.abs(owned.normal.z) > 0 &&
+    owned.triangle.every((point) => point.x >= x0 - 1e-6 && point.x <= x1 + 1e-6));
+  if (!onXBoundary && !onZBoundary) return false;
+  const bottom = surface.support.y * units.layerHeight;
+  let touchesSurface = false;
+  for (const point of owned.triangle) {
+    const height = walkHeightAt(surface, point, units);
+    if (height === undefined || point.y < bottom - 1e-4 || point.y > height + 1e-4) return false;
+    if (Math.abs(point.y - height) <= 1e-4) touchesSurface = true;
+  }
+  return touchesSurface;
 }
 
 function closest(heights: number[], target: number): number | undefined {
@@ -185,14 +254,84 @@ describe('collision and navigation surface contract', () => {
           }
         }
       }
-      for (const owner of triangleOwnerCells(bundle.collision, layout.units)) {
-        expect(doorCells.has(`${owner.x},${owner.y},${owner.z}`), `${seed} static collision owns a door voxel`).toBe(false);
+      const doorOwners = new Map<string, string>();
+      for (const lock of layout.locks) {
+        for (const cell of lock.cells) doorOwners.set(`${cell.x},${cell.y},${cell.z}`, lock.connectorId);
+      }
+      for (const connector of layout.connectors) {
+        if (connector.shortcut === undefined) continue;
+        for (const cell of shortcutDoorCells(
+          connector,
+          layout.zones,
+          Math.ceil(layout.agent.stepHeight / layout.units.layerHeight),
+          layout.connectors.filter((part) => part.edgeId === connector.edgeId),
+        )) {
+          doorOwners.set(`${cell.x},${cell.y},${cell.z}`, connector.id);
+        }
+      }
+      const doorSlopeTriangles: { owned: OwnedTriangle; surface: WalkSurface; walkTop: boolean }[] = [];
+      for (const owned of triangleOwnerCells(bundle.collision, layout.units)) {
+        const { owner } = owned;
+        const key = `${owner.x},${owner.y},${owner.z}`;
+        if (!doorCells.has(key)) continue;
+        const connectorId = doorOwners.get(key);
+        const surface = bundle.walkSurfaces.find((candidate) =>
+          candidate.connectorId !== undefined && candidate.connectorId === connectorId &&
+          candidate.support.x === owner.x && candidate.support.z === owner.z &&
+          (matchesWalkSurface(owned, candidate, layout.units) || matchesWalkSkirt(owned, candidate, layout.units)));
+        expect(
+          surface,
+          `${seed} static triangle in door voxel ${key} has no matching connector walk surface: ${JSON.stringify(owned)}`,
+        ).toBeDefined();
+        if (surface !== undefined) {
+          doorSlopeTriangles.push({ owned, surface, walkTop: matchesWalkSurface(owned, surface, layout.units) });
+        }
+      }
+      for (const node of bundle.root.children) {
+        const connectorId = typeof node.extras.connectorId === 'string' ? node.extras.connectorId : undefined;
+        if (node.kind !== 'collision' || connectorId === undefined || node.mesh === undefined) continue;
+        for (const owned of triangleOwnerCells(node.mesh, layout.units)) {
+          const matchesDoorUnderlyingGeometry = bundle.walkSurfaces.some((candidate) =>
+            candidate.connectorId === connectorId &&
+            candidate.support.x === owned.owner.x && candidate.support.z === owned.owner.z &&
+            (matchesWalkSurface(owned, candidate, layout.units) || matchesWalkSkirt(owned, candidate, layout.units)));
+          expect(
+            matchesDoorUnderlyingGeometry,
+            `${seed} ${node.name} dynamic door triangle matched walk top/skirt: ${JSON.stringify(owned)}`,
+          ).toBe(false);
+        }
+      }
+      const navQuads = buildNavigationQuads(layout, bundle.walkSurfaces);
+      for (const lock of layout.locks) world.setLockOpen(lock.id, true);
+      for (const connector of layout.connectors) {
+        if (connector.shortcut !== undefined) world.setShortcutOpen(connector.id, true);
+      }
+      const enabled = world.enabledTriangles();
+      for (const surface of new Set(doorSlopeTriangles.map((entry) => entry.surface))) {
+        expect(
+          doorSlopeTriangles.some((entry) => entry.surface === surface && entry.walkTop),
+          `${seed} ${surface.connectorId} has a skirt but no retained walk-top triangle`,
+        ).toBe(true);
+      }
+      for (const { owned, surface, walkTop } of doorSlopeTriangles) {
+        const retained = enabled.some((candidate) =>
+          [candidate.a, candidate.b, candidate.c].every((point, index) => {
+            const expected = owned.triangle[index] as Point3;
+            return Math.abs(point.x - expected.x) <= 1e-6 &&
+              Math.abs(point.y - expected.y) <= 1e-6 && Math.abs(point.z - expected.z) <= 1e-6;
+          }));
+        expect(retained, `${seed} removed door-underlying walk surface after dynamic doors opened`).toBe(true);
+        if (!walkTop) continue;
+        const quad = navQuads.find((candidate) => candidate.surface === surface);
+        expect(
+          quad !== undefined && 4 - quad.openEdges.length >= 2,
+          `${seed} ${surface.connectorId} lacks portals on both sides of its door-underlying slope`,
+        ).toBe(true);
       }
       const surfaces = new Map(bundle.walkSurfaces.map((surface) => [
         `${surface.support.x},${surface.support.y},${surface.support.z}`,
         surface,
       ]));
-      const navQuads = buildNavigationQuads(layout, bundle.walkSurfaces);
       for (const [index, lock] of layout.locks.entries()) {
         const column = [...lock.cells].sort((left, right) => left.y - right.y);
         const bottom = column[0] as { x: number; y: number; z: number };
