@@ -101,11 +101,20 @@ export interface Connector {
   id: string;
   edgeId: string;
   kind: ConnectorKind;
+  /** Mission-edge owners; a horizontal part need not itself connect both Zones. */
   from: string;
   to: string;
   cells: GridPoint[];
   dir: Direction;
   traversal: ConnectorTraversal;
+  /** The template's walking corridor is walled and roofed (R3-3). */
+  covered: boolean;
+  /** Template-provided standable endpoints for ladder/shaft traversal. */
+  endpoints?: { lower: GridPoint; upper: GridPoint };
+  /** Exact per-edge standing heights for a template-declared sloped profile. */
+  profile?: { edgeHeights: number[] };
+  /** Exact door-column output on the primary locked/shortcut connector. */
+  doorCells?: GridPoint[];
   lockId?: string;
   shortcut?: { opensFrom: string };
 }

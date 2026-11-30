@@ -57,8 +57,8 @@ function oneWayTrapScene(): ValidationScene {
     agent,
     locks: [],
     connectors: [
-      { id: 'goal_bridge', edgeId: 'goal_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both' },
-      { id: 'pit_drop', edgeId: 'pit_drop', kind: 'drop', from: 'start', to: 'pit', cells: [{ x: 5, y: 10, z: 5 }, { x: 5, y: 2, z: 8 }], dir: 'down', traversal: 'oneWay' },
+      { id: 'goal_bridge', edgeId: 'goal_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both', covered: false },
+      { id: 'pit_drop', edgeId: 'pit_drop', kind: 'drop', from: 'start', to: 'pit', cells: [{ x: 5, y: 10, z: 5 }, { x: 5, y: 2, z: 8 }], dir: 'down', traversal: 'oneWay', covered: false },
     ],
     mission: {
       nodes: zones.map((zone) => ({ id: zone.id, role: zone.role, progress: zone.id === 'pit' ? 1 : 0, tier: zone.tier })),
@@ -88,7 +88,7 @@ function lockedScene(keyBehindOwnLock: boolean): ValidationScene {
     zones,
     agent,
     connectors: [
-      { id: 'locked_bridge', edgeId: 'locked_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both', lockId: 'lock' },
+      { id: 'locked_bridge', edgeId: 'locked_bridge', kind: 'bridge', from: 'start', to: 'goal', cells: bridgeCells, dir: 'east', traversal: 'both', covered: false, lockId: 'lock' },
     ],
     locks: [{ id: 'lock', keyId: 'key', color: 0xff0000, connectorId: 'locked_bridge', cells: doorCells }],
     markers: [

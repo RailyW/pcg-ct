@@ -410,7 +410,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'profile', 'doorCells', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
     const edgeId = readString(connector.edgeId, `${path}.edgeId`);
@@ -420,11 +420,32 @@ export function validateLayout(input: unknown): DioramaLayout {
     const kind = readEnum(connector.kind, CONNECTOR_KINDS, `${path}.kind`, 'connector kind');
     const dir = readEnum(connector.dir, DIRECTIONS, `${path}.dir`, 'direction');
     const traversal = readEnum(connector.traversal, CONNECTOR_TRAVERSALS, `${path}.traversal`, 'connector traversal');
+    const covered = readBoolean(connector.covered, `${path}.covered`);
     const from = readString(connector.from, `${path}.from`);
     const to = readString(connector.to, `${path}.to`);
     if (!zoneIds.has(from)) fail(`${path}.from`, `unknown zone ${from}`);
     if (!zoneIds.has(to)) fail(`${path}.to`, `unknown zone ${to}`);
     const cells = readCells(connector.cells, dims, `${path}.cells`);
+    let endpoints: Connector['endpoints'];
+    if (connector.endpoints !== undefined) {
+      const endpointSource = readRecord(connector.endpoints, `${path}.endpoints`, ['lower', 'upper']);
+      const lower = readPoint(endpointSource.lower, `${path}.endpoints.lower`);
+      const upper = readPoint(endpointSource.upper, `${path}.endpoints.upper`);
+      assertCellInside(lower, dims, `${path}.endpoints.lower`);
+      assertCellInside(upper, dims, `${path}.endpoints.upper`);
+      endpoints = { lower, upper };
+    }
+    let profile: Connector['profile'];
+    if (connector.profile !== undefined) {
+      const profileSource = readRecord(connector.profile, `${path}.profile`, ['edgeHeights']);
+      const edgeHeights = readArray(profileSource.edgeHeights, `${path}.profile.edgeHeights`)
+        .map((height, index) => readNumber(height, `${path}.profile.edgeHeights[${index}]`));
+      if (edgeHeights.length < 2) fail(`${path}.profile.edgeHeights`, 'must contain both profile endpoints');
+      profile = { edgeHeights };
+    }
+    const doorCells = connector.doorCells === undefined
+      ? undefined
+      : readCells(connector.doorCells, dims, `${path}.doorCells`);
     const lockId = connector.lockId === undefined ? undefined : readString(connector.lockId, `${path}.lockId`);
     let shortcut: Connector['shortcut'];
     if (connector.shortcut !== undefined) {
@@ -435,7 +456,10 @@ export function validateLayout(input: unknown): DioramaLayout {
     }
     if (lockId !== undefined && shortcut !== undefined) fail(path, 'a connector cannot be both a lock and a shortcut');
     return {
-      id, edgeId, kind, from, to, cells, dir, traversal,
+      id, edgeId, kind, from, to, cells, dir, traversal, covered,
+      ...(endpoints === undefined ? {} : { endpoints }),
+      ...(profile === undefined ? {} : { profile }),
+      ...(doorCells === undefined ? {} : { doorCells }),
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),
     };

@@ -29,9 +29,10 @@ export function validationSceneFromLayout(layout: DioramaLayout): ValidationScen
   };
 }
 
-export { cellKey, buildTraversalGraph, jumpTrajectoryHeight } from './walk-graph';
+export { cellKey, buildTraversalGraph, jumpTrajectoryHeight, supercoverColumns } from './walk-graph';
 export { reach, headroomLayers, stackGapLayers } from './physics';
 export { solveProgression, solveMissionStages } from './progression';
 export { flood, shortestPath, walkingDistance, walkingPathBetweenZones, zoneAnchorCell } from './search';
 export { findLockBreaches } from './invariants';
+export { zoneStandingFace } from './coarse';
 export type { LockBreach, ProgressionSolve, TraversalGraph, ValidationReport, ValidationScene } from './types';

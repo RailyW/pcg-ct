@@ -56,4 +56,27 @@ describe('Layout v2 mission smoke tests', () => {
     expect(result.layout.validation.progression.metrics.shortcutGain).toBeGreaterThanOrEqual(2);
     expect(result.layout.validation.progression.metrics.criticalPathRatio).toBeLessThanOrEqual(0.5);
   }, 30_000);
+
+  it.each(Array.from({ length: 10 }, (_, index) => `exp-${index}`))(
+    '%s stays valid and below 2000ms with default parameters',
+    (seed) => {
+      const started = performance.now();
+      const result = generateDiorama(seed);
+      const elapsed = performance.now() - started;
+      expect(result.layout.validation.issues, `${seed}: ${JSON.stringify(result.layout.validation.issues)}`).toEqual([]);
+      expect(result.report.reachable, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(elapsed, `${seed} took ${elapsed.toFixed(1)}ms`).toBeLessThan(2000);
+    },
+    30_000,
+  );
+
+  it('records explicit degradation without validation issues on a cramped cycle request', () => {
+    const result = generateDiorama('v2-explicit-degradation', {
+      width: 24,
+      depth: 24,
+      cycleCount: 6,
+    });
+    expect(result.layout.validation.degradations.length).toBeGreaterThan(0);
+    expect(result.layout.validation.issues).toEqual([]);
+  }, 30_000);
 });

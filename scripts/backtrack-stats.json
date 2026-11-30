@@ -1,0 +1,147 @@
+[
+  {
+    "seed": "exp-5",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "pattern-shortcut",
+        "visits": 100
+      },
+      {
+        "index": 2,
+        "status": "shortcut-count",
+        "visits": 15
+      }
+    ],
+    "reports": [
+      {
+        "visits": 100,
+        "frontierDomainEmpty": 45,
+        "completeCandidatesEmpty": 0,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 0,
+          "noTemplate": 0
+        },
+        "backjumps": 0,
+        "backjumpLevels": 0,
+        "conflictSets": 45,
+        "conservativeConflictSets": 0
+      },
+      {
+        "visits": 15,
+        "frontierDomainEmpty": 4,
+        "completeCandidatesEmpty": 0,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 0,
+          "noTemplate": 0
+        },
+        "backjumps": 0,
+        "backjumpLevels": 0,
+        "conflictSets": 4,
+        "conservativeConflictSets": 0
+      }
+    ],
+    "total": {
+      "visits": 115,
+      "frontierDomainEmpty": 49,
+      "completeCandidatesEmpty": 0,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 0,
+        "noTemplate": 0
+      },
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 49,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
+    }
+  },
+  {
+    "seed": "exp-6",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "ok",
+        "visits": 267
+      }
+    ],
+    "reports": [
+      {
+        "visits": 267,
+        "frontierDomainEmpty": 156,
+        "completeCandidatesEmpty": 1,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 3,
+          "noTemplate": 0
+        },
+        "backjumps": 1,
+        "backjumpLevels": 1,
+        "conflictSets": 157,
+        "conservativeConflictSets": 1
+      }
+    ],
+    "total": {
+      "visits": 267,
+      "frontierDomainEmpty": 156,
+      "completeCandidatesEmpty": 1,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 3,
+        "noTemplate": 0
+      },
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 157,
+      "conservativeConflictSets": 1,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0.006369426751592357
+    }
+  },
+  {
+    "seed": "exp-8",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "ok",
+        "visits": 115
+      }
+    ],
+    "reports": [
+      {
+        "visits": 115,
+        "frontierDomainEmpty": 52,
+        "completeCandidatesEmpty": 0,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 0,
+          "noTemplate": 0
+        },
+        "backjumps": 1,
+        "backjumpLevels": 1,
+        "conflictSets": 52,
+        "conservativeConflictSets": 0
+      }
+    ],
+    "total": {
+      "visits": 115,
+      "frontierDomainEmpty": 52,
+      "completeCandidatesEmpty": 0,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 0,
+        "noTemplate": 0
+      },
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 52,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0
+    }
+  }
+]

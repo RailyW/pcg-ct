@@ -10,13 +10,21 @@ const PATH_EDGES: Record<PathDirection, readonly [number, number]> = {
   west: [1, 0],
 };
 
+const OPPOSITE_PATH: Record<PathDirection, PathDirection> = {
+  north: 'south',
+  east: 'west',
+  south: 'north',
+  west: 'east',
+};
+
 function cellKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
 }
 
 /** Doors are conditional openings: navigation treats them as passable. */
-function passable(kind: string): boolean {
-  return kind === 'empty' || kind === 'door';
+function passable(kind: string, connectorSurface = false): boolean {
+  return kind === 'empty' || kind === 'door' ||
+    (connectorSurface && (kind === 'ladder' || kind === 'shaft'));
 }
 
 function supporting(grid: VoxelGrid, point: GridPoint): boolean {
@@ -26,12 +34,12 @@ function supporting(grid: VoxelGrid, point: GridPoint): boolean {
   return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door' && kind !== 'wall';
 }
 
-function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): boolean {
+function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint, connectorSurface: boolean): boolean {
   const standing = { x: support.x, y: support.y + 1, z: support.z };
   const headroomLayers = Math.ceil(layout.agent.height / layout.units.layerHeight);
   if (standing.y + headroomLayers > layout.dims.y) return false;
   for (let offset = 0; offset < headroomLayers; offset += 1) {
-    if (!passable(grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }))) return false;
+    if (!passable(grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }), connectorSurface)) return false;
   }
   return true;
 }
@@ -39,7 +47,7 @@ function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): 
 function hasSlopeHeadroom(layout: DioramaLayout, grid: VoxelGrid, surface: WalkSurface): boolean {
   const highest = Math.max(...surface.heights);
   for (let y = surface.support.y + 1; y < layout.dims.y; y += 1) {
-    if (passable(grid.get({ x: surface.support.x, y, z: surface.support.z }))) continue;
+    if (passable(grid.get({ x: surface.support.x, y, z: surface.support.z }), surface.connectorId !== undefined)) continue;
     return (y - highest) * layout.units.layerHeight >= layout.agent.height - 1e-9;
   }
   return true;
@@ -96,6 +104,15 @@ function connectorPaths(connector: Connector): GridPoint[][] {
   return [cells];
 }
 
+function endpointProfileHeight(connector: Connector, support: GridPoint): number | undefined {
+  if (connector.profile === undefined) return undefined;
+  for (const path of connectorPaths(connector)) {
+    if (cellKey(path[0] as GridPoint) === cellKey(support)) return connector.profile.edgeHeights[0];
+    if (cellKey(path.at(-1) as GridPoint) === cellKey(support)) return connector.profile.edgeHeights.at(-1);
+  }
+  return undefined;
+}
+
 /** Builds planar per-path ramps. Bends and path endpoints are horizontal landings. */
 export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkSurface[] {
   const surfaces: WalkSurface[] = [];
@@ -137,8 +154,8 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
     for (let y = 0; y < layout.dims.y - 1; y += 1) {
       for (let x = 0; x < layout.dims.x; x += 1) {
         const support = { x, y, z };
-        if (!supporting(grid, support) || !standable(layout, grid, support)) continue;
         const connectorId = connectorCells.get(cellKey(support));
+        if (!supporting(grid, support) || !standable(layout, grid, support, connectorId !== undefined)) continue;
         const surface: WalkSurface = {
           support,
           smooth: connectorId !== undefined,
@@ -180,7 +197,7 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
         }
       }
 
-      for (const cell of path) {
+      for (const [index, cell] of path.entries()) {
         const surface = byKey.get(cellKey(cell));
         if (surface === undefined) continue;
         for (const direction of Object.keys(PATH_EDGES) as PathDirection[]) {
@@ -190,15 +207,40 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
           if (adjacent === undefined) continue;
           const ownHeight = surface.support.y + 1;
           const adjacentHeight = adjacent.support.y + 1;
-          const edgeHeight = landings.has(cellKey(cell))
+          const adjacentIndex = path[index + 1] !== undefined && cellKey(path[index + 1] as GridPoint) === adjacentKey
+            ? index + 1
+            : index - 1;
+          const declaredHeight = connector.profile?.edgeHeights[Math.max(index, adjacentIndex)];
+          const edgeHeight = declaredHeight ?? (landings.has(cellKey(cell))
             ? ownHeight
             : landings.has(adjacentKey)
               ? adjacentHeight
-              : (ownHeight + adjacentHeight) / 2;
+              : (ownHeight + adjacentHeight) / 2);
           const [first, second] = PATH_EDGES[direction];
           surface.heights[first] = edgeHeight;
           surface.heights[second] = edgeHeight;
         }
+      }
+    }
+  }
+  for (const surface of surfaces) {
+    // Zone floors and port-inside cells are landings: connector slopes meet the
+    // Zone's contract height instead of moving the Zone edge to a midpoint.
+    if (surface.connectorId !== undefined || surface.seamConnectorIds.length === 0) continue;
+    for (const direction of Object.keys(PATH_EDGES) as PathDirection[]) {
+      const adjacentPoint = neighbor(surface.support, direction);
+      for (let drop = -stepLayers; drop <= stepLayers; drop += 1) {
+        const adjacent = byKey.get(cellKey({ x: adjacentPoint.x, y: surface.support.y + drop, z: adjacentPoint.z }));
+        if (adjacent?.connectorId === undefined || !surface.seamConnectorIds.includes(adjacent.connectorId)) continue;
+        if (!canSlopeBetween(surface, adjacent)) continue;
+        const connector = layout.connectors.find((candidate) => candidate.id === adjacent.connectorId) as Connector;
+        const edgeHeight = endpointProfileHeight(connector, adjacent.support) ?? surface.support.y + 1;
+        const [first, second] = PATH_EDGES[direction];
+        surface.heights[first] = edgeHeight;
+        surface.heights[second] = edgeHeight;
+        const [otherFirst, otherSecond] = PATH_EDGES[OPPOSITE_PATH[direction]];
+        adjacent.heights[otherFirst] = edgeHeight;
+        adjacent.heights[otherSecond] = edgeHeight;
       }
     }
   }

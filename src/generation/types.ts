@@ -1,6 +1,7 @@
 import type {
   AgentSpec,
   Connector,
+  Degradation,
   Diagnostic,
   DioramaParams,
   Direction,
@@ -16,6 +17,7 @@ import type {
 
 import type { PlacedConnection } from './templates';
 import type { ValidationReport } from '../validation';
+import type { CoarseWorld } from '../validation/coarse';
 
 export type PassId =
   | 'footprint'
@@ -41,6 +43,77 @@ export interface ConnectionCandidate {
   to: string;
 }
 
+export interface EmbedAttemptRecord {
+  index: number;
+  status: 'ok' | 'embed' | 'shortcut-count' | 'pattern-shortcut';
+  visits: number;
+  ms: number;
+  embedMs: number;
+  degradation?: string;
+}
+
+export interface CoarseLockReport {
+  edgeId: string;
+  stage: number;
+  violated: boolean;
+}
+
+export interface CoarseReport {
+  isolated: boolean;
+  locks: CoarseLockReport[];
+}
+
+export interface EnclosureReport {
+  shortcutRetained: number;
+}
+
+export interface EmbedRejectionCounts {
+  isolation: number;
+  occupied: number;
+  noTemplate: number;
+}
+
+export interface EmbedSearchReport {
+  visits: number;
+  frontierDomainEmpty: number;
+  completeCandidatesEmpty: number;
+  rejections: EmbedRejectionCounts;
+  backjumps: number;
+  backjumpLevels: number;
+  conflictSets: number;
+  conservativeConflictSets: number;
+  coveredDropIsolation: number;
+  coveredDropSources: Record<string, number>;
+  coveredDropLocations: Record<string, number>;
+  coveredDropStages: Record<string, number>;
+  coveredDropEqualSolidOwners: Record<string, number>;
+  f2StructuralRejections: number;
+  r3ConflictSets: number;
+  r3ConflictSetSize: number;
+  r3PathFallbacks: number;
+}
+
+export interface StageTimingRecord {
+  id: PassId;
+  ms: number;
+}
+
+/** Observation hooks used by development tooling; they never alter generation. */
+export interface GenerationHooks {
+  /** Observation-only clock supplied by development tooling; defaults to zero. */
+  now?(): number;
+  onAttempt?(record: EmbedAttemptRecord): void;
+  /** Final CSG verdict, after enclosure minimization, for cross-checks. */
+  onCoarseReport?(report: CoarseReport): void;
+  /** The same final CSG, exposed read-only for exact-distance cross-checks. */
+  onCoarseWorld?(world: CoarseWorld): void;
+  /** R3-4 minimization counters, including shortcut-driven enclosure retention. */
+  onEnclosureReport?(report: EnclosureReport): void;
+  /** Backtrack and rejection counters for one embed search. */
+  onEmbedSearch?(report: EmbedSearchReport): void;
+  onStageTiming?(record: StageTimingRecord): void;
+}
+
 export interface GenContext {
   params: DioramaParams;
   rng: Rng;
@@ -50,6 +123,8 @@ export interface GenContext {
   mission: MissionGraph;
   missionStages: Map<string, number>;
   appliedPatterns: string[];
+  /** Shortfalls of the most recently applied mission plan. */
+  planDegradations?: Degradation[];
   zones: Zone[];
   placements: Map<string, ZonePlacement>;
   connections: Map<string, PlacedConnection>;
@@ -60,6 +135,13 @@ export interface GenContext {
   agent: AgentSpec;
   validation: ValidationSummary;
   validationReport?: ValidationReport;
+  /** Resolved by `computeEnclosures` before realize; read by enclose. */
+  enclosureDecisions?: Map<string, { kind: Zone['enclosure']; wallHeight: number }>;
+  /** Objects kept more enclosed solely to preserve every selected shortcut's gain. */
+  enclosureShortcutRetained?: number;
+  hooks?: GenerationHooks;
+  /** Node expansions used by the last embed search; observation only. */
+  embedVisits: number;
 }
 
 export interface GenerationPass {

@@ -20,6 +20,20 @@ function findConnector(kind: ConnectorKind): { layout: DioramaLayout; connector:
   throw new Error(`No ${kind} connector was generated in 64 seeds.`);
 }
 
+function findStackedLadder(): { layout: DioramaLayout; connector: Connector } {
+  for (let index = 0; index < 64; index += 1) {
+    const layout = generateDiorama(`connector-stacked-${index}`).layout;
+    for (const connector of layout.connectors) {
+      if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
+      const from = layout.zones.find((zone) => zone.id === connector.from);
+      const to = layout.zones.find((zone) => zone.id === connector.to);
+      if (from !== undefined && to !== undefined &&
+        from.aabb.min.x === to.aabb.min.x && from.aabb.min.z === to.aabb.min.z) return { layout, connector };
+    }
+  }
+  throw new Error('No stacked ladder was generated in 64 seeds.');
+}
+
 function hasHeadroom(grid: VoxelGrid, point: GridPoint): boolean {
   return point.y + 4 <= grid.dims.y && [0, 1, 2, 3].every(
     (offset) => grid.get({ x: point.x, y: point.y + offset, z: point.z }) === 'empty',
@@ -38,12 +52,14 @@ function touchesGroundedZone(
   layout: DioramaLayout,
 ): boolean {
   const approachCells = layout.connectors
-    .filter((candidate) => candidate.id === `${connector.id}_approach_${zone.id}`)
+    .filter((candidate) => candidate.edgeId === connector.edgeId && candidate.id !== connector.id)
     .flatMap((candidate) => candidate.cells);
   const cells = [...connector.cells, ...approachCells];
+  const stepLayers = Math.ceil(layout.agent.stepHeight / layout.units.layerHeight);
   for (const cell of cells) {
     const endpoint = vertical && !approachCells.includes(cell) ? cell : { x: cell.x, y: cell.y + 1, z: cell.z };
-    if (endpoint.y !== zone.floorY || (!vertical && !hasHeadroom(grid, endpoint))) continue;
+    if (vertical ? endpoint.y !== zone.floorY : Math.abs(endpoint.y - zone.floorY) > stepLayers) continue;
+    if (!vertical && !hasHeadroom(grid, endpoint)) return false;
     for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
       for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
         const zoneCell = { x, y: zone.floorY, z };
@@ -100,7 +116,7 @@ describe('connector realization', () => {
         expect(zone).toBeDefined();
         expect(
           touchesGroundedZone(grid, connector, zone as Zone, vertical, layout),
-          `${connector.id} does not touch grounded zone ${zoneId}`,
+          `${layout.seed} ${connector.id} does not touch grounded zone ${zoneId}`,
         ).toBe(true);
       }
       expect(validateAccessibility(layout).reachable).toBe(true);
@@ -109,7 +125,7 @@ describe('connector realization', () => {
   );
 
   it('keeps every lower stacked floor cell clear beneath the overhang', () => {
-    const { layout, connector } = findConnector('ladder');
+    const { layout, connector } = findStackedLadder();
     const grid = decodeVoxels(layout.voxels, layout.dims);
     const from = layout.zones.find((zone) => zone.id === connector.from) as Zone;
     const to = layout.zones.find((zone) => zone.id === connector.to) as Zone;

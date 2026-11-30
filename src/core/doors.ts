@@ -1,6 +1,20 @@
+import { DEFAULT_UNITS } from './coordinates';
+import { DEFAULT_AGENT_SPEC } from './layout';
 import type { Connector, GridPoint, Marker, Zone } from './layout';
 
+const DEFAULT_STEP_LAYERS = Math.ceil(DEFAULT_AGENT_SPEC.stepHeight / DEFAULT_UNITS.layerHeight);
+
 export const DOOR_LAYERS = 4;
+
+/** Every voxel in one door column, from its standable base to the opening top. */
+export function doorColumn(base: GridPoint, targetFloorY: number, openingHeight: number): GridPoint[] {
+  const top = targetFloorY + openingHeight - 1;
+  return Array.from({ length: Math.max(0, top - base.y + 1) }, (_, offset) => ({
+    x: base.x,
+    y: base.y + offset,
+    z: base.z,
+  }));
+}
 
 function horizontalDistance(left: GridPoint, right: GridPoint): number {
   return Math.abs(left.x - right.x) + Math.abs(left.z - right.z);
@@ -12,16 +26,16 @@ function insideZoneFloor(cell: GridPoint, zone: Zone): boolean {
 }
 
 function connectorStandingCells(connector: Connector): GridPoint[] {
-  if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') {
-    return connector.cells;
-  }
-  return connector.cells.map((cell) => ({ ...cell, y: cell.y + 1 }));
+  const cells = connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop'
+    ? connector.cells
+    : connector.cells.map((cell) => ({ ...cell, y: cell.y + 1 }));
+  return connector.endpoints === undefined ? cells : [...cells, connector.endpoints.lower, connector.endpoints.upper];
 }
 
-function portCellsForZone(connector: Connector, zone: Zone): GridPoint[] {
+function portCellsForZone(connector: Connector, zone: Zone, stepLayers = DEFAULT_STEP_LAYERS): GridPoint[] {
   const result = new Map<string, GridPoint>();
   for (const standing of connectorStandingCells(connector)) {
-    if (standing.y !== zone.floorY) continue;
+    if (Math.abs(standing.y - zone.floorY) > stepLayers) continue;
     for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
       for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
         if (x !== zone.aabb.min.x && x !== zone.aabb.max.x - 1 &&
@@ -34,12 +48,16 @@ function portCellsForZone(connector: Connector, zone: Zone): GridPoint[] {
   return [...result.values()];
 }
 
-export function shortcutDoorBase(connector: Connector, zones: readonly Zone[] = []): GridPoint | undefined {
+export function shortcutDoorBase(
+  connector: Connector,
+  zones: readonly Zone[] = [],
+  stepLayers = DEFAULT_STEP_LAYERS,
+): GridPoint | undefined {
   if (connector.shortcut === undefined) return undefined;
   const target = zones.find((zone) => zone.id === connector.to);
   if (target !== undefined) {
-    const outside = connectorStandingCells(connector).find((cell) => cell.y === target.floorY &&
-      portCellsForZone(connector, target).some((port) => horizontalDistance(cell, port) === 1));
+    const outside = connectorStandingCells(connector).find((cell) => Math.abs(cell.y - target.floorY) <= stepLayers &&
+      portCellsForZone(connector, target, stepLayers).some((port) => horizontalDistance(cell, port) === 1));
     if (outside !== undefined) return outside;
   }
   const cells = connectorStandingCells(connector);
@@ -50,27 +68,31 @@ export function shortcutDoorBase(connector: Connector, zones: readonly Zone[] = 
   return cells.at(-1);
 }
 
-export function shortcutDoorCells(connector: Connector, zones: readonly Zone[] = []): GridPoint[] {
+export function shortcutDoorCells(
+  connector: Connector,
+  zones: readonly Zone[] = [],
+  stepLayers = DEFAULT_STEP_LAYERS,
+  parts: readonly Connector[] = [connector],
+): GridPoint[] {
+  // Generated connectors carry the exact template output. The derivation below
+  // remains only for legacy/hand-authored layouts without that metadata.
+  if (connector.doorCells !== undefined) return connector.doorCells.map((cell) => ({ ...cell }));
   const target = zones.find((zone) => zone.id === connector.to);
   if (target !== undefined) {
-    const ports = portCellsForZone(connector, target);
+    const sources = parts.length > 0 ? parts : [connector];
+    const ports = [...new Map(sources.flatMap((part) => portCellsForZone(part, target, stepLayers))
+      .map((cell) => [`${cell.x},${cell.y},${cell.z}`, cell] as const)).values()];
     const bases = [
-      ...connectorStandingCells(connector).filter((cell) => cell.y === target.floorY &&
-        ports.some((port) => horizontalDistance(cell, port) === 1)),
+      ...sources.flatMap((part) => connectorStandingCells(part))
+        .filter((cell) => Math.abs(cell.y - target.floorY) <= stepLayers &&
+          ports.some((port) => horizontalDistance(cell, port) === 1))
+        .map((cell) => ({ ...cell })),
       ...ports,
     ];
-    return bases.flatMap((base) => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
-      x: base.x,
-      y: base.y + offset,
-      z: base.z,
-    })));
+    return bases.flatMap((base) => doorColumn(base, target.floorY, DOOR_LAYERS));
   }
-  const base = shortcutDoorBase(connector, zones);
-  return base === undefined ? [] : Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
-    x: base.x,
-    y: base.y + offset,
-    z: base.z,
-  }));
+  const base = shortcutDoorBase(connector, zones, stepLayers);
+  return base === undefined ? [] : doorColumn(base, base.y, DOOR_LAYERS);
 }
 
 export function isKeyPickupCell(cell: GridPoint, keyMarker: Marker): boolean {
@@ -78,11 +100,20 @@ export function isKeyPickupCell(cell: GridPoint, keyMarker: Marker): boolean {
     cell.y === keyMarker.position.y && cell.z === keyMarker.position.z;
 }
 
-export function canOpenShortcut(cell: GridPoint, connector: Connector, zones: readonly Zone[]): boolean {
+export function canOpenShortcut(
+  cell: GridPoint,
+  connector: Connector,
+  zones: readonly Zone[],
+  stepLayers = DEFAULT_STEP_LAYERS,
+  parts: readonly Connector[] = [connector],
+): boolean {
   if (connector.shortcut === undefined) return false;
   const zone = zones.find((candidate) => candidate.id === connector.shortcut?.opensFrom);
   if (zone === undefined) return false;
-  for (const port of portCellsForZone(connector, zone)) {
+  const sources = parts.length > 0 ? parts : [connector];
+  const ports = [...new Map(sources.flatMap((part) => portCellsForZone(part, zone, stepLayers))
+    .map((port) => [`${port.x},${port.y},${port.z}`, port] as const)).values()];
+  for (const port of ports) {
     if (cell.x === port.x && cell.y === port.y && cell.z === port.z) return true;
     if (horizontalDistance(cell, port) === 1 && insideZoneFloor(cell, zone)) return true;
   }

@@ -1,10 +1,12 @@
 import { Triangle, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { gridToWorld } from '../src/core';
+import { decodeVoxels, gridToWorld } from '../src/core';
 import type { DioramaLayout, Marker } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh } from '../src/meshing';
 import type { MeshData } from '../src/meshing';
+import { buildTraversalGraph } from '../src/validation';
+import type { TraversalGraph } from '../src/validation';
 
 function markerPoint(marker: Marker, layout: DioramaLayout): Vector3 {
   const point = gridToWorld(
@@ -22,23 +24,26 @@ function zoneIdForMarker(layout: DioramaLayout, marker: Marker): string {
   )?.id ?? 'missing';
 }
 
-function reachableWithoutVertical(layout: DioramaLayout, from: string, to: string): boolean {
-  const visited = new Set([from]);
-  const queue = [from];
+function reachableZonesWithoutVertical(graph: TraversalGraph, from: string): Set<string> {
+  const visited = new Set<string>(graph.zoneNodes.get(from) ?? []);
+  const queue = [...visited];
   for (let index = 0; index < queue.length; index += 1) {
     const current = queue[index] as string;
-    for (const connector of layout.connectors) {
-      // Drops (and ladders/shafts) are vertical-only traversal; the nav mesh
-      // intentionally excludes them.
-      if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
-      const next = connector.from === current ? connector.to : connector.to === current ? connector.from : undefined;
-      if (next !== undefined && !visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
-      }
+    const currentPoint = graph.nodes.get(current)?.point;
+    if (currentPoint === undefined) continue;
+    for (const edge of graph.edges.get(current) ?? []) {
+      // Navigation doors are passable, matching the original test's door model.
+      // Only horizontal walks and one-layer steps participate; no vertical links.
+      if (edge.kind !== 'walk' && edge.kind !== 'shortcut') continue;
+      const targetPoint = graph.nodes.get(edge.to)?.point;
+      if (targetPoint === undefined || Math.abs(targetPoint.y - currentPoint.y) > 1 || visited.has(edge.to)) continue;
+      visited.add(edge.to);
+      queue.push(edge.to);
     }
   }
-  return visited.has(to);
+  return new Set([...graph.zoneNodes.entries()]
+    .filter(([, nodes]) => [...nodes].some((node) => visited.has(node)))
+    .map(([zoneId]) => zoneId));
 }
 
 function navigationGraph(mesh: MeshData): { triangles: Triangle[]; adjacency: Set<number>[] } {
@@ -94,6 +99,17 @@ describe('navigation shared-edge graph', () => {
       const { triangles, adjacency } = navigationGraph(bundle.navigation);
       const entrance = layout.markers.find((marker) => marker.kind === 'entrance');
       if (entrance === undefined) throw new Error('Missing entrance.');
+      const traversal = buildTraversalGraph({
+        dims: layout.dims,
+        grid: decodeVoxels(layout.voxels, layout.dims),
+        zones: layout.zones,
+        connectors: layout.connectors,
+        locks: layout.locks,
+        markers: layout.markers,
+        agent: layout.agent,
+        mission: layout.mission,
+      }, 'strict');
+      const expectedZones = reachableZonesWithoutVertical(traversal, zoneIdForMarker(layout, entrance));
       const start = nearestTriangle(triangles, markerPoint(entrance, layout));
       const reached = new Set([start]);
       const queue = [start];
@@ -106,9 +122,12 @@ describe('navigation shared-edge graph', () => {
         }
       }
       for (const marker of layout.markers) {
-        if (!reachableWithoutVertical(layout, zoneIdForMarker(layout, entrance), zoneIdForMarker(layout, marker))) continue;
+        const expected = expectedZones.has(zoneIdForMarker(layout, marker));
         const target = nearestTriangle(triangles, markerPoint(marker, layout));
-        expect(reached.has(target), `${layout.seed} ${marker.id} is disconnected from the entrance`).toBe(true);
+        expect(
+          reached.has(target),
+          `${layout.seed} ${marker.id} nav/G_min reachability mismatch (G_min=${expected})`,
+        ).toBe(expected);
       }
     }
   }, 300_000);
