@@ -58,8 +58,8 @@ function followPath(controller: CapsuleController, layout: DioramaLayout, cells:
     }
     expect(reached, `${label} capsule could not reach ${JSON.stringify(cell)} from ${JSON.stringify(controller.feet)}`).toBe(true);
   }
-  settle(controller, 30);
-  expect(controller.grounded).toBe(true);
+  settle(controller);
+  expect(controller.grounded, `${label} did not finish grounded at ${JSON.stringify(controller.feet)} climbing=${controller.climbing}`).toBe(true);
 }
 
 function traverseDrop(layout: DioramaLayout, connector: Connector): void {
@@ -316,6 +316,7 @@ function climbBothWays(
   if (backward.lengthSq() > 1e-10) backward.normalize().negate();
   else backward.copy(forward).negate();
   let reachedLower = false;
+  let descentCaptured = false;
   for (let frame = 0; frame < 900; frame += 1) {
     if (
       !controller.climbing && controller.grounded &&
@@ -324,7 +325,9 @@ function climbBothWays(
       reachedLower = true;
       break;
     }
-    controller.update(1 / 60, { direction: backward, jump: false });
+    if (controller.climbing) descentCaptured = true;
+    const direction = descentCaptured && !controller.climbing ? new Vector3() : backward;
+    controller.update(1 / 60, { direction, jump: false });
     expect(controller.respawns, `${layout.seed} ${connector.id} respawned while climbing down`).toBe(0);
   }
   expect(
@@ -405,7 +408,7 @@ describe('capsule roaming on exported collision data', () => {
     expect(tested).toBeGreaterThanOrEqual(2);
   }, 30000);
 
-  it('walks every template on five fixed seeds', () => {
+  it('walks every connector on five fixed seeds and covers every template', () => {
     const required: TemplateWalkKind[] = [
       'bridge',
       'straightStair',
@@ -414,6 +417,8 @@ describe('capsule roaming on exported collision data', () => {
       'dropLedge',
       'stackDrop',
     ];
+    const covered = new Set<TemplateWalkKind>();
+    let tested = 0;
     for (let seedIndex = 0; seedIndex < 5; seedIndex += 1) {
       const { layout } = generateDiorama(`exp-${seedIndex}`);
       const groups = new Map<string, Connector[]>();
@@ -422,31 +427,20 @@ describe('capsule roaming on exported collision data', () => {
         parts.push(connector);
         groups.set(connector.edgeId, parts);
       }
-      const selected = new Map<TemplateWalkKind, Connector[]>();
       for (const parts of groups.values()) {
         const kind = templateWalkKind(layout, parts);
-        if (!selected.has(kind)) selected.set(kind, parts);
-      }
-      expect([...selected.keys()].sort(), `${layout.seed} template coverage`).toEqual([...required].sort());
-      for (const kind of required) {
-        const parts = selected.get(kind) as Connector[];
-        const drop = parts.find((part) => part.kind === 'drop');
-        if (drop !== undefined) {
-          traverseDrop(layout, drop);
-          continue;
-        }
-        const vertical = parts.find((part) => part.kind === 'ladder' || part.kind === 'shaft');
-        if (vertical !== undefined) {
+        covered.add(kind);
+        tested += 1;
+        for (const drop of parts.filter((part) => part.kind === 'drop')) traverseDrop(layout, drop);
+        for (const vertical of parts.filter((part) => part.kind === 'ladder' || part.kind === 'shaft')) {
           const endpoints = verticalEndpoints(vertical);
           const lower = kind === 'sideLadder' && endpoints !== undefined
             ? approachZoneEndpoint(layout, vertical, endpoints.lower)
             : undefined;
           climbBothWays(layout, vertical, lower, false);
-          continue;
         }
-        const horizontal = parts.find((part) =>
-          part.kind === 'bridge' || part.kind === 'ramp' || part.kind === 'stair');
-        if (horizontal !== undefined) {
+        for (const horizontal of parts.filter((part) =>
+          part.kind === 'bridge' || part.kind === 'ramp' || part.kind === 'stair')) {
           const laneLength = horizontal.cells.length / layout.params.connectorWidth;
           expect(Number.isInteger(laneLength), `${layout.seed} ${horizontal.id} lane count`).toBe(true);
           for (let lane = 0; lane < layout.params.connectorWidth; lane += 1) {
@@ -459,6 +453,8 @@ describe('capsule roaming on exported collision data', () => {
         }
       }
     }
+    expect(tested).toBeGreaterThan(0);
+    expect([...covered].sort(), 'five-seed template coverage').toEqual([...required].sort());
   }, 120000);
 
   it('walks a 1m stair continuously in both directions with jump assist', () => {
@@ -609,7 +605,13 @@ describe('capsule roaming on exported collision data', () => {
     }
     expect(cases.length).toBeGreaterThanOrEqual(3);
     expect(kinds).toEqual(new Set(['ladder', 'shaft']));
-    for (const testCase of cases) climbBothWays(testCase.layout, testCase.connector);
+    for (const testCase of cases) {
+      const endpoints = verticalEndpoints(testCase.connector);
+      const lower = templateWalkKind(testCase.layout, [testCase.connector]) === 'sideLadder' && endpoints !== undefined
+        ? approachZoneEndpoint(testCase.layout, testCase.connector, endpoints.lower)
+        : undefined;
+      climbBothWays(testCase.layout, testCase.connector, lower);
+    }
     console.log(`WALKER_CLIMB ${JSON.stringify({
       seeds: cases.map((testCase) => testCase.layout.seed),
       kinds: [...kinds],

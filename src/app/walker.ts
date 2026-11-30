@@ -287,7 +287,7 @@ export class CapsuleController {
         upperHeight: endpoints.upper.y * this.layout.units.layerHeight,
         upperTarget: this.landingTarget(endpoints.upper, connector),
         lowerFacing: facing(endpoints.lower, lowerZone),
-        upperFacing: facing(endpoints.upper, upperZone),
+        upperFacing: facing(endpoints.upper, upperZone).negate(),
       });
     }
   }
@@ -545,6 +545,7 @@ export class CapsuleController {
       this.feet.y <= route.lowerHeight + 1e-4 &&
       (vertical < 0 || (vertical === 0 && this.onFloor))
     ) {
+      this.climbCooldown = CLIMB_TUNING.dismountCooldown;
       this.exitClimb();
       return this.normalStep(delta, direction);
     }
@@ -557,7 +558,10 @@ export class CapsuleController {
     this.velocity.z = 0;
     this.velocity.y = vertical * CLIMB_TUNING.speed;
     const collision = this.moveAndCollide(delta, stepStart);
-    if (this.feet.y <= route.lowerHeight + 1e-4 && vertical < 0) this.exitClimb();
+    if (this.feet.y <= route.lowerHeight + 1e-4 && vertical < 0) {
+      this.climbCooldown = CLIMB_TUNING.dismountCooldown;
+      this.exitClimb();
+    }
     return collision;
   }
 
@@ -567,7 +571,7 @@ export class CapsuleController {
     const direction = input.direction.clone();
     direction.y = 0;
     if (direction.lengthSq() > 1) direction.normalize();
-    if (!this.climbing && this.climbCooldown <= 0) {
+    if (!this.climbing && this.climbCooldown <= 0 && !input.jump) {
       const route = this.findClimbRoute(direction);
       if (route !== undefined) this.enterClimb(route, direction);
     }
