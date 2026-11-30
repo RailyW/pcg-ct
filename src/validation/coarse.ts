@@ -13,7 +13,7 @@ import { headroomLayers, reach } from './physics';
  * zone floors, which are the surfaces the lock-isolation invariant protects.
  */
 
-export type CoarseNodeKind = 'base' | 'zone' | 'walk' | 'port' | 'solid' | 'door';
+export type CoarseNodeKind = 'base' | 'zone' | 'walk' | 'port' | 'solid' | 'door' | 'column';
 
 export interface CoarseGate {
   kind: 'lock' | 'shortcut';
@@ -30,6 +30,8 @@ export interface CoarseNodeDraft {
   edgeId?: string;
   /** Standing height of this face, in layers. */
   y: number;
+  /** Vertical column nodes cover standing layers [y, yTop]; horizontal faces omit it. */
+  yTop?: number;
   minX: number;
   minZ: number;
   maxX: number;
@@ -440,7 +442,7 @@ export class CoarseWorld {
 
   private insertNode(draft: CoarseNodeDraft, prepared = false): CoarseNode {
     if (this.nodes.has(draft.id)) throw new Error(`Duplicate coarse node ${draft.id}.`);
-    if (draft.gate !== undefined && draft.kind !== 'port' && draft.kind !== 'door') {
+    if (draft.gate !== undefined && draft.kind !== 'port' && draft.kind !== 'door' && draft.kind !== 'column') {
       throw new Error(`Coarse node ${draft.id} cannot carry a gate on kind ${draft.kind}.`);
     }
     const node = prepared ? draft as CoarseNode : { ...draft, enclosed: draft.enclosed === true };
@@ -582,15 +584,15 @@ export class CoarseWorld {
         created.push(...this.addEdge(other.id, node.id, 1, 'walk', false));
       }
       const apertureAllowed = this.apertureAllows(node, other) && this.apertureAllows(other, node);
-      const forwardHeight = apertureAllowed && !other.enclosed && this.jumpHeightAllowed(node, other);
-      const backwardHeight = apertureAllowed && !node.enclosed && this.jumpHeightAllowed(other, node);
-      if (!forwardHeight && !backwardHeight) return;
+      const forwardAllowed = apertureAllowed && !other.enclosed;
+      const backwardAllowed = apertureAllowed && !node.enclosed;
+      if (!forwardAllowed && !backwardAllowed) return;
       const distance = coarseJumpDistance(node, other);
       if (distance < 2 || distance > this.maxJumpReach) return;
-      if (forwardHeight && this.jumpReachAllowed(node, other, distance)) {
+      if (forwardAllowed && canCoarselyReach(node, other, this.agent, this.units)) {
         created.push(...this.addEdge(node.id, other.id, distance, 'jump', false));
       }
-      if (backwardHeight && this.jumpReachAllowed(other, node, distance)) {
+      if (backwardAllowed && canCoarselyReach(other, node, this.agent, this.units)) {
         created.push(...this.addEdge(other.id, node.id, distance, 'jump', false));
       }
     };
@@ -607,22 +609,13 @@ export class CoarseWorld {
   }
 
   private walkAdjacencyAllowed(left: CoarseNode, right: CoarseNode): boolean {
+    if (left.kind === 'column' || right.kind === 'column') return false;
     if (left.kind === 'port' || right.kind === 'port') return false;
     if (left.kind === 'zone' || right.kind === 'zone') return false;
     if (left.kind === 'base' || right.kind === 'base') return false;
     // Match G_min's joinable rule: touching pieces of different connectors do
     // not become a walking edge merely because their surfaces share a side.
     return left.edgeId !== undefined && left.edgeId === right.edgeId;
-  }
-
-  private jumpHeightAllowed(from: CoarseNode, to: CoarseNode): boolean {
-    const rise = to.y - from.y;
-    const drop = from.y - to.y;
-    return rise <= this.agent.jumpLayers && drop <= this.agent.maxDropLayers;
-  }
-
-  private jumpReachAllowed(from: CoarseNode, to: CoarseNode, distance: number): boolean {
-    return distance <= reach(Math.max(0, from.y - to.y), this.agent, this.units);
   }
 
   private apertureAllows(node: CoarseNode, other: CoarseNode): boolean {
@@ -672,7 +665,7 @@ export class CoarseWorld {
     if (node.zoneId !== undefined) {
       return isBehindSurface({ zoneId: node.zoneId, zoneStage: node.zoneStage }, stage);
     }
-    if (node.kind === 'walk' || node.kind === 'port') {
+    if (node.kind === 'walk' || node.kind === 'port' || node.kind === 'column') {
       return isBehindSurface({ fromStage: node.fromStage, toStage: node.toStage }, stage);
     }
     return false;
@@ -849,7 +842,7 @@ export class CoarseWorld {
       Math.min(this.dimsZ, box.maxZ + this.maxJumpReach),
       (key) => {
         for (const node of this.chunkIndex[key] ?? []) {
-          if (this.queryMarks.get(node) === queryId || node.y < minY || node.y > maxY) continue;
+          if (this.queryMarks.get(node) === queryId || (node.yTop ?? node.y) < minY || node.y > maxY) continue;
           this.queryMarks.set(node, queryId);
           result.push(node);
         }
@@ -898,17 +891,22 @@ export function coarseJumpDistance(
 }
 
 export function canCoarselyReach(
-  source: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
-  target: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
+  source: Pick<CoarseNode, 'y' | 'yTop' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
+  target: Pick<CoarseNode, 'y' | 'yTop' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
   agent: AgentSpec,
   units: LayoutUnits = DEFAULT_UNITS,
 ): boolean {
   if (!apertureAllows(source, target) || !apertureAllows(target, source)) return false;
-  const rise = target.y - source.y;
-  if (rise > agent.jumpLayers) return false;
-  const drop = source.y - target.y;
-  if (drop > agent.maxDropLayers) return false;
   const distance = coarseJumpDistance(source, target);
-  if (distance < 2) return true;
-  return distance <= reach(Math.max(0, drop), agent, units);
+  for (let sourceY = source.y; sourceY <= (source.yTop ?? source.y); sourceY += 1) {
+    for (let targetY = target.y; targetY <= (target.yTop ?? target.y); targetY += 1) {
+      const rise = targetY - sourceY;
+      if (rise > agent.jumpLayers) continue;
+      const drop = sourceY - targetY;
+      if (drop > agent.maxDropLayers) continue;
+      if (distance < 2) return true;
+      if (distance <= reach(Math.max(0, drop), agent, units)) return true;
+    }
+  }
+  return false;
 }

@@ -1,7 +1,7 @@
 import { DEFAULT_UNITS, DOOR_LAYERS } from '../core';
 import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { zoneAnchor } from '../core';
-import { CoarseWorld, zoneStandingFace } from '../validation/coarse';
+import { CoarseWorld, coarseHorizontalGap, zoneStandingFace } from '../validation/coarse';
 import type {
   CoarseFragment,
   CoarseGate,
@@ -365,6 +365,25 @@ export function addCoarseConnection(
       });
     }
 
+    for (const [index, surface] of placed.columnSurfaces.entries()) {
+      builder.addNode({
+        id: `tpl:${edgeId}:column:${index}`,
+        kind: 'column',
+        ownerId: edgeId,
+        edgeId,
+        y: surface.y,
+        yTop: surface.yTop,
+        minX: surface.aabb.min.x,
+        minZ: surface.aabb.min.z,
+        maxX: surface.aabb.max.x,
+        maxZ: surface.aabb.max.z,
+        fromStage,
+        toStage,
+        enclosed: surface.kind === 'door' ? false : covered,
+        ...(surface.kind === 'door' && gate !== undefined ? { gate } : {}),
+      });
+    }
+
     const walkSteps = placed.walkSteps;
     for (const [lane, cell] of placed.placement.fromPort.inside.entries()) {
       const id = `tpl:${edgeId}:from:${lane}`;
@@ -435,6 +454,24 @@ export function addCoarseConnection(
       }
       for (let index = 0; index + 1 < laneBody.length; index += 1) {
         builder.link(laneBody[index] as string, laneBody[index + 1] as string, 0, 'walk', false, true);
+      }
+    }
+    for (const [index, surface] of placed.columnSurfaces.entries()) {
+      const columnId = `tpl:${edgeId}:column:${index}`;
+      const step = surface.kind === 'door'
+        ? Math.ceil(placed.placement.agent.stepHeight / placed.placement.units.layerHeight)
+        : 0;
+      const columnFace = {
+        minX: surface.aabb.min.x,
+        minZ: surface.aabb.min.z,
+        maxX: surface.aabb.max.x,
+        maxZ: surface.aabb.max.z,
+      };
+      for (const other of builder.nodes.values()) {
+        if ((other.kind !== 'walk' && other.kind !== 'port') || other.edgeId !== edgeId) continue;
+        if (coarseHorizontalGap(columnFace, other) !== 0) continue;
+        if (other.y < surface.y - step || other.y > surface.yTop + step) continue;
+        builder.link(columnId, other.id, 0, 'walk', true, true);
       }
     }
     fragment = builder.fragment();

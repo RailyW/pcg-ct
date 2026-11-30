@@ -185,7 +185,7 @@ interface PlacementConflict {
   conservative: boolean;
 }
 
-type ClearanceFace = Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>;
+type ClearanceFace = Pick<CoarseNode, 'y' | 'yTop' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>;
 
 interface ClearanceConflict {
   owners: Set<string>;
@@ -653,8 +653,10 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     ...placed.walkSurfaces,
     ...placed.solidSurfaces,
     ...placed.doorSurfaces,
+    ...placed.columnSurfaces,
   ].map((surface) => ({
     y: surface.y,
+    ...('yTop' in surface && typeof surface.yTop === 'number' ? { yTop: surface.yTop } : {}),
     minX: surface.aabb.min.x,
     minZ: surface.aabb.min.z,
     maxX: surface.aabb.max.x,
@@ -685,6 +687,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     }));
   };
   const sameFace = (left: ClearanceFace, right: ClearanceFace): boolean => left.y === right.y &&
+    (left.yTop ?? left.y) === (right.yTop ?? right.y) &&
     left.minX === right.minX && left.minZ === right.minZ && left.maxX === right.maxX && left.maxZ === right.maxZ;
   const addClearanceOwner = (node: CoarseNode, currentNode: string, conflict: ClearanceConflict): void => {
     if (node.kind === 'base' || node.entrance === true) return;
@@ -720,7 +723,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       const nearby = world.nodesNear(
         face,
         face.y - ctx.agent.maxDropLayers,
-        face.y + ctx.agent.jumpLayers,
+        (face.yTop ?? face.y) + ctx.agent.jumpLayers,
       );
       for (const target of nearby) {
         if (target.aperture === undefined || !canCoarselyReach(face, target, ctx.agent)) continue;

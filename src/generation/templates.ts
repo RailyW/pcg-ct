@@ -70,6 +70,11 @@ export interface CoarseSurface {
   ownerId: string;
 }
 
+export interface CoarseColumnSurface extends CoarseSurface {
+  kind: 'ladder' | 'shaft' | 'door';
+  yTop: number;
+}
+
 export interface PlacedConnection {
   template: ConnectionTemplate;
   placement: TemplatePlacement;
@@ -93,6 +98,8 @@ export interface PlacedConnection {
   solidSurfaces: CoarseSurface[];
   /** Tops of the door voxels plus the guaranteed `floorY + max(DOOR_LAYERS, HEADROOM)` level, stage 0. */
   doorSurfaces: CoarseSurface[];
+  /** One standing-layer interval per vertical connector or door column. */
+  columnSurfaces: CoarseColumnSurface[];
   doorCells: GridPoint[];
   /** Exact connector ownership metadata produced by the same geometry build. */
   connectors: readonly Connector[];
@@ -695,16 +702,51 @@ export function placeTemplate(
   const solidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
   // A door is a filled column: its single standing face is the guaranteed top
   // at `floorY + max(DOOR_LAYERS, HEADROOM)` (2-A).
+  const guaranteedDoorTop = placement.to.floorY + Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
   let doorSurfaces: CoarseSurface[] = [];
   if (geometry.doorCells.length > 0) {
-    const guaranteedTop = placement.to.floorY + Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
     const columns = new Map<string, GridPoint>();
     for (const cell of geometry.doorCells) {
       if (cell.y < placement.to.floorY) continue;
-      columns.set(`${cell.x},${cell.z}`, { x: cell.x, y: guaranteedTop, z: cell.z });
+      columns.set(`${cell.x},${cell.z}`, { x: cell.x, y: guaranteedDoorTop, z: cell.z });
     }
     doorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
   }
+  const columnSurfaces: CoarseColumnSurface[] = [];
+  const addColumns = (
+    kind: CoarseColumnSurface['kind'],
+    cells: readonly GridPoint[],
+    standingOffset: number,
+    guaranteedTop?: number,
+  ): void => {
+    const columns = new Map<string, GridPoint[]>();
+    for (const cell of cells) {
+      const key = `${cell.x},${cell.z}`;
+      const column = columns.get(key) ?? [];
+      column.push(cell);
+      columns.set(key, column);
+    }
+    for (const column of columns.values()) {
+      const first = column[0] as GridPoint;
+      const y = Math.min(...column.map((cell) => cell.y)) + standingOffset;
+      const yTop = guaranteedTop ?? Math.max(...column.map((cell) => cell.y)) + standingOffset;
+      columnSurfaces.push({
+        kind,
+        y,
+        yTop,
+        stage: kind === 'door' ? 0 : geometryStage,
+        ownerId: placement.edge.id,
+        aabb: {
+          min: { x: first.x, y, z: first.z },
+          max: { x: first.x + 1, y: yTop + 1, z: first.z + 1 },
+        },
+      });
+    }
+  };
+  for (const connector of geometry.connectors) {
+    if (connector.kind === 'ladder' || connector.kind === 'shaft') addColumns(connector.kind, connector.cells, 0);
+  }
+  addColumns('door', geometry.doorCells, 1, guaranteedDoorTop);
   const bounds = {
     min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
     max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
@@ -758,6 +800,7 @@ export function placeTemplate(
     covered: placement.covered === true,
     solidSurfaces,
     doorSurfaces,
+    columnSurfaces,
     doorCells: geometry.doorCells,
     connectors: geometry.connectors,
     obstacles: [...obstacleCells.values()],

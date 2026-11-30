@@ -11,17 +11,44 @@ const SEEDS = ['exp-0', 'exp-2', 'exp-3', 'exp-4', 'exp-5'] as const;
 describe('R4-3 voxel and CSG lock verdicts agree', () => {
   it.each(SEEDS)('%s reports no bypass the CSG misses', (seed) => {
     let coarse: CoarseReport | undefined;
+    let world: CoarseWorld | undefined;
     const result = generateDiorama(seed, {}, {
       onCoarseReport(report) {
         coarse = report;
       },
+      onCoarseWorld(candidate) {
+        world = candidate;
+      },
     });
-    if (coarse === undefined) throw new Error('Generation did not report a coarse verdict.');
+    if (coarse === undefined || world === undefined) throw new Error('Generation did not report a coarse verdict.');
     const scene = validationSceneFromLayout(result.layout);
     if (seed === 'exp-0') {
       expect(result.layout.connectors.some((connector) => connector.kind === 'drop' && connector.covered)).toBe(true);
     }
     const relaxed = buildTraversalGraph(scene, 'relaxed');
+    const lockEdges = new Map(result.layout.locks.map((lock) => [
+      lock.id,
+      result.layout.connectors.find((connector) => connector.id === lock.connectorId)?.edgeId,
+    ]));
+    const connectorEdges = new Map(result.layout.connectors.map((connector) => [connector.id, connector.edgeId]));
+    const coarseNodes = [...world.nodes.values()];
+    const uncovered = [...relaxed.nodes.values()].filter((node) => !coarseNodes.some((candidate) => {
+      if (node.point.y < candidate.y || node.point.y > (candidate.yTop ?? candidate.y) ||
+        node.point.x < candidate.minX || node.point.x >= candidate.maxX ||
+        node.point.z < candidate.minZ || node.point.z >= candidate.maxZ) return false;
+      const lockMatch = node.closedLocks.length === 0 || (candidate.gate?.kind === 'lock' &&
+        node.closedLocks.every((id) => lockEdges.get(id) === candidate.gate?.edgeId));
+      const shortcutMatch = node.closedShortcuts.length === 0 || (candidate.gate?.kind === 'shortcut' &&
+        node.closedShortcuts.every((id) => connectorEdges.get(id) === candidate.gate?.edgeId));
+      return lockMatch && shortcutMatch;
+    }));
+    expect(uncovered.slice(0, 20).map((node) => ({
+      point: node.point,
+      zoneId: node.zoneId,
+      connectorIds: node.connectorIds,
+      closedLocks: node.closedLocks,
+      closedShortcuts: node.closedShortcuts,
+    })), `${seed} has ${uncovered.length} G_max cells missing from the CSG`).toEqual([]);
     const breaches = findLockBreaches(scene, relaxed);
     for (const breach of breaches) {
       const lock = result.layout.locks.find((candidate) => candidate.id === breach.lockId);
