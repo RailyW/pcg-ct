@@ -1,7 +1,7 @@
 [
   {
     "seed": "exp-0",
-    "ms": 556,
+    "ms": 494,
     "visits": 105,
     "attempts": [
       {
@@ -12,12 +12,20 @@
       }
     ],
     "timings": {
-      "embed": 179,
+      "embed": 167,
       "solidify": 1,
-      "realize": 37,
+      "realize": 32,
       "enclose": 1,
       "markers": 1,
-      "validate": 192
+      "validate": 157
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 50,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -197,7 +205,7 @@
   },
   {
     "seed": "exp-1",
-    "ms": 273,
+    "ms": 253,
     "visits": 88,
     "attempts": [
       {
@@ -208,12 +216,20 @@
       }
     ],
     "timings": {
-      "embed": 104,
+      "embed": 95,
       "solidify": 0,
-      "realize": 24,
+      "realize": 23,
       "enclose": 0,
       "markers": 0,
-      "validate": 113
+      "validate": 103
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 52,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -373,7 +389,7 @@
   },
   {
     "seed": "exp-2",
-    "ms": 203,
+    "ms": 221,
     "visits": 43,
     "attempts": [
       {
@@ -384,12 +400,20 @@
       }
     ],
     "timings": {
-      "embed": 57,
+      "embed": 78,
       "solidify": 0,
-      "realize": 28,
+      "realize": 20,
       "enclose": 0,
       "markers": 0,
-      "validate": 92
+      "validate": 96
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 17,
+      "conservativeConflictSets": 1,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0.058823529411764705
     },
     "assignment": [
       [
@@ -559,7 +583,7 @@
   },
   {
     "seed": "exp-3",
-    "ms": 696,
+    "ms": 681,
     "visits": 780,
     "attempts": [
       {
@@ -576,12 +600,20 @@
       }
     ],
     "timings": {
-      "embed": 568,
+      "embed": 558,
       "solidify": 0,
       "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 80
+      "validate": 78
+    },
+    "embedSearch": {
+      "backjumps": 3,
+      "backjumpLevels": 3,
+      "conflictSets": 624,
+      "conservativeConflictSets": 1,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0.0016025641025641025
     },
     "assignment": [
       [
@@ -728,7 +760,7 @@
   },
   {
     "seed": "exp-4",
-    "ms": 578,
+    "ms": 574,
     "visits": 1270,
     "attempts": [
       {
@@ -739,12 +771,20 @@
       }
     ],
     "timings": {
-      "embed": 447,
+      "embed": 439,
       "solidify": 0,
-      "realize": 20,
+      "realize": 19,
       "enclose": 0,
       "markers": 0,
-      "validate": 77
+      "validate": 83
+    },
+    "embedSearch": {
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 701,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -910,7 +950,7 @@
   },
   {
     "seed": "exp-5",
-    "ms": 210,
+    "ms": 212,
     "visits": 15,
     "attempts": [
       {
@@ -927,12 +967,20 @@
       }
     ],
     "timings": {
-      "embed": 100,
+      "embed": 106,
       "solidify": 0,
-      "realize": 18,
+      "realize": 16,
       "enclose": 0,
       "markers": 0,
-      "validate": 70
+      "validate": 71
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 49,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -1084,23 +1132,31 @@
   },
   {
     "seed": "exp-6",
-    "ms": 299,
-    "visits": 273,
+    "ms": 288,
+    "visits": 267,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 273,
+        "visits": 267,
         "degradation": null
       }
     ],
     "timings": {
       "embed": 152,
       "solidify": 0,
-      "realize": 27,
+      "realize": 28,
       "enclose": 0,
       "markers": 0,
-      "validate": 86
+      "validate": 83
+    },
+    "embedSearch": {
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 157,
+      "conservativeConflictSets": 1,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0.006369426751592357
     },
     "assignment": [
       [
@@ -1260,7 +1316,7 @@
   },
   {
     "seed": "exp-7",
-    "ms": 97,
+    "ms": 102,
     "visits": 13,
     "attempts": [
       {
@@ -1271,12 +1327,20 @@
       }
     ],
     "timings": {
-      "embed": 11,
+      "embed": 14,
       "solidify": 0,
-      "realize": 6,
+      "realize": 5,
       "enclose": 0,
       "markers": 0,
       "validate": 65
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 5,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -1383,23 +1447,31 @@
   },
   {
     "seed": "exp-8",
-    "ms": 254,
-    "visits": 121,
+    "ms": 208,
+    "visits": 115,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 121,
+        "visits": 115,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 102,
+      "embed": 83,
       "solidify": 0,
-      "realize": 24,
+      "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 102
+      "validate": 81
+    },
+    "embedSearch": {
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 52,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -1570,7 +1642,7 @@
   },
   {
     "seed": "exp-9",
-    "ms": 104,
+    "ms": 90,
     "visits": 14,
     "attempts": [
       {
@@ -1581,12 +1653,20 @@
       }
     ],
     "timings": {
-      "embed": 21,
+      "embed": 17,
       "solidify": 0,
-      "realize": 6,
+      "realize": 3,
       "enclose": 0,
       "markers": 0,
-      "validate": 65
+      "validate": 57
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 6,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [
@@ -1693,7 +1773,7 @@
   },
   {
     "seed": "v2-smoke",
-    "ms": 311,
+    "ms": 188,
     "visits": 36,
     "attempts": [
       {
@@ -1710,12 +1790,20 @@
       }
     ],
     "timings": {
-      "embed": 53,
+      "embed": 63,
       "solidify": 0,
-      "realize": 32,
+      "realize": 20,
       "enclose": 0,
       "markers": 0,
-      "validate": 197
+      "validate": 81
+    },
+    "embedSearch": {
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 19,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     },
     "assignment": [
       [

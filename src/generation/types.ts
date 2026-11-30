@@ -71,6 +71,10 @@ export interface EmbedSearchReport {
   frontierDomainEmpty: number;
   completeCandidatesEmpty: number;
   rejections: EmbedRejectionCounts;
+  backjumps: number;
+  backjumpLevels: number;
+  conflictSets: number;
+  conservativeConflictSets: number;
 }
 
 export interface StageTimingRecord {

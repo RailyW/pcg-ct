@@ -4,46 +4,60 @@
     "attempts": [
       {
         "index": 1,
-        "status": "embed",
-        "visits": 5000
+        "status": "pattern-shortcut",
+        "visits": 100
       },
       {
         "index": 2,
-        "status": "ok",
-        "visits": 14
+        "status": "shortcut-count",
+        "visits": 15
       }
     ],
     "reports": [
       {
-        "visits": 5000,
-        "frontierDomainEmpty": 2705,
-        "completeCandidatesEmpty": 14,
-        "rejections": {
-          "isolation": 0,
-          "occupied": 45,
-          "noTemplate": 0
-        }
-      },
-      {
-        "visits": 14,
-        "frontierDomainEmpty": 3,
+        "visits": 100,
+        "frontierDomainEmpty": 45,
         "completeCandidatesEmpty": 0,
         "rejections": {
           "isolation": 0,
           "occupied": 0,
           "noTemplate": 0
-        }
+        },
+        "backjumps": 0,
+        "backjumpLevels": 0,
+        "conflictSets": 45,
+        "conservativeConflictSets": 0
+      },
+      {
+        "visits": 15,
+        "frontierDomainEmpty": 4,
+        "completeCandidatesEmpty": 0,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 0,
+          "noTemplate": 0
+        },
+        "backjumps": 0,
+        "backjumpLevels": 0,
+        "conflictSets": 4,
+        "conservativeConflictSets": 0
       }
     ],
     "total": {
-      "visits": 5014,
-      "frontierDomainEmpty": 2708,
-      "completeCandidatesEmpty": 14,
+      "visits": 115,
+      "frontierDomainEmpty": 49,
+      "completeCandidatesEmpty": 0,
       "rejections": {
         "isolation": 0,
-        "occupied": 45,
+        "occupied": 0,
         "noTemplate": 0
-      }
+      },
+      "backjumps": 0,
+      "backjumpLevels": 0,
+      "conflictSets": 49,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 0,
+      "conservativeConflictRatio": 0
     }
   },
   {
@@ -51,46 +65,41 @@
     "attempts": [
       {
         "index": 1,
-        "status": "embed",
-        "visits": 5000
-      },
-      {
-        "index": 2,
         "status": "ok",
-        "visits": 77
+        "visits": 267
       }
     ],
     "reports": [
       {
-        "visits": 5000,
-        "frontierDomainEmpty": 2795,
-        "completeCandidatesEmpty": 2,
-        "rejections": {
-          "isolation": 0,
-          "occupied": 9,
-          "noTemplate": 0
-        }
-      },
-      {
-        "visits": 77,
-        "frontierDomainEmpty": 34,
+        "visits": 267,
+        "frontierDomainEmpty": 156,
         "completeCandidatesEmpty": 1,
         "rejections": {
           "isolation": 0,
           "occupied": 3,
           "noTemplate": 0
-        }
+        },
+        "backjumps": 1,
+        "backjumpLevels": 1,
+        "conflictSets": 157,
+        "conservativeConflictSets": 1
       }
     ],
     "total": {
-      "visits": 5077,
-      "frontierDomainEmpty": 2829,
-      "completeCandidatesEmpty": 3,
+      "visits": 267,
+      "frontierDomainEmpty": 156,
+      "completeCandidatesEmpty": 1,
       "rejections": {
         "isolation": 0,
-        "occupied": 12,
+        "occupied": 3,
         "noTemplate": 0
-      }
+      },
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 157,
+      "conservativeConflictSets": 1,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0.006369426751592357
     }
   },
   {
@@ -99,30 +108,40 @@
       {
         "index": 1,
         "status": "ok",
-        "visits": 3859
+        "visits": 115
       }
     ],
     "reports": [
       {
-        "visits": 3859,
-        "frontierDomainEmpty": 2045,
-        "completeCandidatesEmpty": 8,
+        "visits": 115,
+        "frontierDomainEmpty": 52,
+        "completeCandidatesEmpty": 0,
         "rejections": {
           "isolation": 0,
-          "occupied": 30,
+          "occupied": 0,
           "noTemplate": 0
-        }
+        },
+        "backjumps": 1,
+        "backjumpLevels": 1,
+        "conflictSets": 52,
+        "conservativeConflictSets": 0
       }
     ],
     "total": {
-      "visits": 3859,
-      "frontierDomainEmpty": 2045,
-      "completeCandidatesEmpty": 8,
+      "visits": 115,
+      "frontierDomainEmpty": 52,
+      "completeCandidatesEmpty": 0,
       "rejections": {
         "isolation": 0,
-        "occupied": 30,
+        "occupied": 0,
         "noTemplate": 0
-      }
+      },
+      "backjumps": 1,
+      "backjumpLevels": 1,
+      "conflictSets": 52,
+      "conservativeConflictSets": 0,
+      "averageBackjumpLevels": 1,
+      "conservativeConflictRatio": 0
     }
   }
 ]

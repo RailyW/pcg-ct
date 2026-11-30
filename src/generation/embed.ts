@@ -178,6 +178,12 @@ interface PlacementCache {
   zoneCache: ZoneCache;
 }
 
+interface PlacementConflict {
+  edgeIds: Set<string>;
+  zoneIds: Set<string>;
+  conservative: boolean;
+}
+
 function overlapsBox(aabb: PlacedConnection['aabb'], zone: Zone, headroom: number): boolean {
   return aabb.min.x < zone.aabb.max.x && aabb.max.x > zone.aabb.min.x &&
     aabb.min.z < zone.aabb.max.z && aabb.max.z > zone.aabb.min.z &&
@@ -196,20 +202,24 @@ function placementsForEdge(
   occupied?: ReadonlyMap<number, number>,
   extraPorts?: ReadonlySet<string>,
   rejections?: EmbedRejectionCounts,
+  conflict?: PlacementConflict,
 ): PlacedConnection[] {
   const fromSlot = assignment.get(edge.from);
   const toSlot = assignment.get(edge.to);
   if (fromSlot === undefined || toSlot === undefined) {
     if (rejections !== undefined) rejections.noTemplate += 1;
+    if (conflict !== undefined) conflict.conservative = true;
     return [];
   }
   const relation = sameColumn(fromSlot, toSlot) ? 'same-column' : adjacent(fromSlot, toSlot) ? 'adjacent' : undefined;
   if (relation === undefined) {
     if (rejections !== undefined) rejections.noTemplate += 1;
+    if (conflict !== undefined) conflict.conservative = true;
     return [];
   }
   if (edge.kind === 'oneWay' && fromSlot.tier <= toSlot.tier) {
     if (rejections !== undefined) rejections.noTemplate += 1;
+    if (conflict !== undefined) conflict.conservative = true;
     return [];
   }
   const from = cached === undefined
@@ -265,6 +275,7 @@ function placementsForEdge(
   }
   if (options.length === 0) {
     if (rejections !== undefined) rejections.noTemplate += 1;
+    if (conflict !== undefined) conflict.conservative = true;
     return [];
   }
   const result: PlacedConnection[] = [];
@@ -321,6 +332,34 @@ function placementsForEdge(
     }
     result.push(candidate);
   }
+  if (result.length === 0 && conflict !== undefined) {
+    for (const candidate of options) {
+      let attributed = false;
+      for (const zone of zones) {
+        if (!overlapsBox(candidate.aabb, zone, headroom)) continue;
+        for (let index = 0; index < candidate.cells.length; index += 1) {
+          const cell = candidate.cells[index] as GridPoint;
+          if (insideZoneVolume(ctx, cell, zone) && !candidate.portCodes.has(candidate.cellCodeList[index] as number)) {
+            conflict.zoneIds.add(zone.id);
+            attributed = true;
+            break;
+          }
+        }
+        if (attributed) break;
+      }
+      for (const other of connections.values()) {
+        const portsOverlap = [other.placement.fromPort, other.placement.toPort].some((port) => {
+          const key = portKey(port);
+          return key === portKey(candidate.placement.fromPort) || key === portKey(candidate.placement.toPort);
+        });
+        const cellsOverlap = portsOverlap || candidate.cellCodeList.some((code) => other.cellCodes.has(code));
+        if (!cellsOverlap) continue;
+        conflict.edgeIds.add(other.placement.edge.id);
+        attributed = true;
+      }
+      if (!attributed) conflict.conservative = true;
+    }
+  }
   return result;
 }
 
@@ -368,6 +407,8 @@ interface SearchState {
   occupied: Map<number, number>;
   /** Occupied tiers per column, for O(1) stack-gap checks. */
   columnTiers: Map<Column, Map<number, number>>;
+  /** Assignment depth of each permanently assigned node in this search frame. */
+  depths: Map<string, number>;
 }
 
 interface SlotCandidate {
@@ -381,7 +422,11 @@ interface SlotCandidate {
 interface StructuralDomain {
   slots: EmbedSlot[];
   complete: boolean;
+  conflict: Set<string>;
+  conservative: boolean;
 }
+
+type VisitResult = { solved: true } | { solved: false; conflict: Set<string> };
 
 interface SlotCandidates {
   candidates: SlotCandidate[];
@@ -427,7 +472,7 @@ function bfsDepths(graph: MissionGraph): Map<string, number> {
   return depths;
 }
 
-function searchEmbed(ctx: GenContext, rng: Rng): boolean {
+function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   const allColumns = columns(ctx);
   const tierCount = availableTierCount(ctx.params, ctx.agent);
   const slots = allColumns.flatMap((column) => Array.from({ length: tierCount }, (_, tier) => ({ column, tier })));
@@ -443,6 +488,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     enclosedZoneIds: new Set(),
     occupied: new Map(),
     columnTiers: new Map(),
+    depths: new Map(),
   };
   const raw = new Map<string, PlacedConnection[]>();
   const depths = bfsDepths(ctx.mission);
@@ -458,6 +504,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     ? { kind: 'hall', wallHeight: stackGap }
     : { kind: 'none', wallHeight: 0 });
   const incident = new Map<string, MissionEdge[]>(ctx.mission.nodes.map((node) => [node.id, []]));
+  const edgeById = new Map(ctx.mission.edges.map((edge) => [edge.id, edge]));
   const missionOrder = new Map(ctx.mission.nodes.map((node, index) => [node.id, index]));
   for (const edge of ctx.mission.edges) {
     (incident.get(edge.from) as MissionEdge[]).push(edge);
@@ -470,6 +517,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     frontierDomainEmpty: 0,
     completeCandidatesEmpty: 0,
     rejections: emptyRejectionCounts(),
+    backjumps: 0,
+    backjumpLevels: 0,
+    conflictSets: 0,
+    conservativeConflictSets: 0,
   };
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
 
@@ -517,33 +568,58 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     withGroundSupports(state.zones);
   };
 
+  const addLaterAssignment = (conflict: Set<string>, edgeId: string): boolean => {
+    const edge = edgeById.get(edgeId);
+    if (edge === undefined) return false;
+    const fromDepth = state.depths.get(edge.from);
+    const toDepth = state.depths.get(edge.to);
+    if (fromDepth === undefined || toDepth === undefined) return false;
+    conflict.add(fromDepth >= toDepth ? edge.from : edge.to);
+    return true;
+  };
+
   const structuralDomainFor = (
     node: MissionNode,
-    inherited?: readonly EmbedSlot[],
+    inherited?: StructuralDomain,
     stopAfter?: number,
   ): StructuralDomain => {
     const domain: EmbedSlot[] = [];
+    const allAssigned = new Set(state.assignment.keys());
+    const conflict = new Set(inherited?.conflict ?? []);
+    let conservative = inherited?.conservative ?? false;
     let complete = true;
+    const includeAllAssigned = (): void => {
+      for (const id of allAssigned) conflict.add(id);
+      conservative = true;
+    };
     const assignedSlots: EmbedSlot[] = [];
     for (const edge of incident.get(node.id) as MissionEdge[]) {
-      const other = state.assignment.get(edge.from === node.id ? edge.to : edge.from);
-      if (other !== undefined) assignedSlots.push(other);
+      const otherId = edge.from === node.id ? edge.to : edge.from;
+      const other = state.assignment.get(otherId);
+      if (other === undefined) continue;
+      assignedSlots.push(other);
+      conflict.add(otherId);
     }
-    const nodeSlots = inherited ?? (assignedSlots.length === 0
+    const nodeSlots = inherited?.slots ?? (assignedSlots.length === 0
       ? slots
       : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other))));
     for (const slot of nodeSlots) {
       const tiers = state.columnTiers.get(slot.column);
-      let conflict = false;
+      let rejected = false;
       if (tiers !== undefined) {
         for (let delta = -tierWindow; delta <= tierWindow; delta += 1) {
           if (tiers.has(slot.tier + delta)) {
-            conflict = true;
+            rejected = true;
             break;
           }
         }
       }
-      if (conflict) continue;
+      if (rejected) {
+        for (const [id, assigned] of state.assignment) {
+          if (assigned.column === slot.column && Math.abs(assigned.tier - slot.tier) <= tierWindow) conflict.add(id);
+        }
+        continue;
+      }
       for (const edge of incident.get(node.id) as MissionEdge[]) {
         const otherId = edge.from === node.id ? edge.to : edge.from;
         const other = state.assignment.get(otherId);
@@ -557,49 +633,66 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
             deltaLayers: Math.abs(slot.tier - other.tier) * ctx.params.heightStepLayers,
             edgeKind: edge.kind,
           }))) {
-          conflict = true;
+          conflict.add(otherId);
+          rejected = true;
           break;
         }
       }
-      if (conflict) continue;
+      if (rejected) continue;
       const zone = assignZone(node, slot);
-      conflict = false;
+      rejected = false;
       for (const connection of state.connections.values()) {
         for (const cell of connection.cells) {
           if (insideZoneVolume(ctx, cell, zone) && !connection.portCells.has(pointKey(cell))) {
-            conflict = true;
+            if (!addLaterAssignment(conflict, connection.placement.edge.id)) includeAllAssigned();
+            rejected = true;
             break;
           }
         }
-        if (conflict) break;
+        if (rejected) break;
       }
-      if (!conflict) {
+      if (!rejected) {
         const cached: PlacementCache = { zones: state.zones, raw, templates: connectionTemplates, zoneCache };
         for (const edge of incident.get(node.id) as MissionEdge[]) {
           const otherId = edge.from === node.id ? edge.to : edge.from;
           if (!state.assignment.has(otherId)) continue;
+          const placementConflict: PlacementConflict = {
+            edgeIds: new Set(),
+            zoneIds: new Set(),
+            conservative: false,
+          };
           const plans = placementsForEdge(
             ctx, edge, state.assignment, state.connections, state.usedPorts, rng, cached, state.occupied,
+            undefined, undefined, placementConflict,
           );
           if (plans.length === 0) {
-            conflict = true;
+            for (const zoneId of placementConflict.zoneIds) conflict.add(zoneId);
+            for (const edgeId of placementConflict.edgeIds) {
+              if (!addLaterAssignment(conflict, edgeId)) includeAllAssigned();
+            }
+            if (placementConflict.conservative ||
+              (placementConflict.edgeIds.size === 0 && placementConflict.zoneIds.size === 0)) includeAllAssigned();
+            rejected = true;
             break;
           }
         }
       }
-      if (!conflict) domain.push(slot);
+      if (!rejected) domain.push(slot);
       unassignZone(node);
       if (stopAfter !== undefined && domain.length > stopAfter) {
         complete = false;
         break;
       }
     }
-    return { slots: domain, complete };
+    if (domain.length === 0 && conflict.size === 0) includeAllAssigned();
+    return { slots: domain, complete, conflict, conservative };
   };
 
   const recordCompleteEmpty = (result: SlotCandidates): void => {
     if (!trackRejections) return;
     searchReport.completeCandidatesEmpty += 1;
+    searchReport.conflictSets += 1;
+    searchReport.conservativeConflictSets += 1;
     const rejections = result.rejections;
     if (rejections === undefined) return;
     searchReport.rejections.isolation += rejections.isolation;
@@ -779,6 +872,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
 
   const apply = (node: MissionNode, candidate: SlotCandidate): CoarseCheckpoint => {
     const zone = assignZone(node, candidate.slot);
+    state.depths.set(node.id, state.assignment.size);
     addTier(candidate.slot);
     for (const connection of candidate.added) {
       state.connections.set(connection.placement.edge.id, connection);
@@ -796,6 +890,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   const undo = (node: MissionNode, candidate: SlotCandidate, checkpoint: CoarseCheckpoint): void => {
     world.rollback(checkpoint);
     unassignZone(node);
+    state.depths.delete(node.id);
     removeTier(candidate.slot);
     for (const connection of candidate.added) {
       state.connections.delete(connection.placement.edge.id);
@@ -815,27 +910,28 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
 
   // B-3 global dynamic MRV (2-E): frontier domains contain structurally valid
   // slots only. Full template combinations and R3-2 run for the selected node.
-  // Ties still use BFS depth then node id; scores and ordering rules are unchanged.
-  // B-4a keys tie RNG streams by the current assignment path, not global visits.
-  const visit = (inherited?: ReadonlyMap<string, readonly EmbedSlot[]>): boolean => {
+  // B-4a keys ties by assignment path; B-4b returns conflict sets so failed
+  // subtrees can jump past assignments that cannot repair the conflict.
+  const visit = (inherited?: ReadonlyMap<string, StructuralDomain>): VisitResult => {
+    const assignedConflict = (): Set<string> => new Set(state.assignment.keys());
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
       ctx.connections = new Map(state.connections);
       const compatible = compatibleZoneGeometry(ctx, state.assignment);
       if (!compatible && trackRejections) searchReport.rejections.occupied += 1;
-      return compatible;
+      return compatible ? { solved: true } : { solved: false, conflict: assignedConflict() };
     }
-    if (visits >= EMBED_NODE_BUDGET) return false;
+    if (visits >= EMBED_NODE_BUDGET) return { solved: false, conflict: assignedConflict() };
     visits += 1;
     const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
-    const nextInherited = new Map<string, readonly EmbedSlot[]>();
+    const nextInherited = new Map<string, StructuralDomain>();
     let chosen: MissionNode | undefined;
     let chosenDomain: StructuralDomain | undefined;
     let chosenCandidates: SlotCandidate[] = [];
     if (state.assignment.size === 0) {
       chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
-      if (chosen === undefined) return false;
-      const result = candidatesFor(chosen, inherited?.get(chosen.id));
+      if (chosen === undefined) return { solved: false, conflict: new Set() };
+      const result = candidatesFor(chosen, inherited?.get(chosen.id)?.slots);
       chosenCandidates = result.candidates;
       if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     } else {
@@ -844,10 +940,14 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         if (!hasAssignedNeighbour(node)) continue;
         const stopAfter = chosenDomain === undefined ? undefined : chosenDomain.slots.length;
         const domain = structuralDomainFor(node, inherited?.get(node.id), stopAfter);
-        if (domain.complete) nextInherited.set(node.id, domain.slots);
+        if (domain.complete) nextInherited.set(node.id, domain);
         if (domain.slots.length === 0) {
-          if (trackRejections) searchReport.frontierDomainEmpty += 1;
-          return false;
+          if (trackRejections) {
+            searchReport.frontierDomainEmpty += 1;
+            searchReport.conflictSets += 1;
+            if (domain.conservative) searchReport.conservativeConflictSets += 1;
+          }
+          return { solved: false, conflict: domain.conflict };
         }
         const depth = depths.get(node.id) ?? ctx.mission.nodes.length;
         if (chosenDomain === undefined || domain.slots.length < chosenDomain.slots.length ||
@@ -858,29 +958,42 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           bestDepth = depth;
         }
       }
-      if (chosen === undefined || chosenDomain === undefined) return false;
+      if (chosen === undefined || chosenDomain === undefined) return { solved: false, conflict: assignedConflict() };
       const result = candidatesFor(chosen, chosenDomain.slots);
       chosenCandidates = result.candidates;
       if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     }
-    if (chosenCandidates.length === 0) return false;
+    if (chosenCandidates.length === 0) return { solved: false, conflict: assignedConflict() };
+    const conflict = new Set(chosenDomain?.conflict ?? []);
     for (const candidate of chosenCandidates) {
       const checkpoint = apply(chosen, candidate);
-      if (visit(nextInherited)) return true;
+      const depth = state.depths.get(chosen.id) ?? state.assignment.size;
+      const result = visit(nextInherited);
+      if (result.solved) return result;
       undo(chosen, candidate, checkpoint);
+      if (backjump && !result.conflict.has(chosen.id)) {
+        let targetDepth = 0;
+        for (const id of result.conflict) targetDepth = Math.max(targetDepth, state.depths.get(id) ?? 0);
+        searchReport.backjumps += 1;
+        searchReport.backjumpLevels += Math.max(1, depth - targetDepth);
+        return result;
+      }
+      for (const id of result.conflict) {
+        if (id !== chosen.id) conflict.add(id);
+      }
       if (visits >= EMBED_NODE_BUDGET) break;
     }
-    return false;
+    return { solved: false, conflict };
   };
   const solved = visit();
   ctx.embedVisits = visits;
   searchReport.visits = visits;
   ctx.hooks?.onEmbedSearch?.(searchReport);
-  return solved;
+  return solved.solved;
 }
 
-export function embedMission(ctx: GenContext, rng: Rng): boolean {
-  if (!searchEmbed(ctx, rng)) return false;
+export function embedMission(ctx: GenContext, rng: Rng, backjump = true): boolean {
+  if (!searchEmbed(ctx, rng, backjump)) return false;
   ctx.placements.clear();
   for (const zone of ctx.zones) {
     ctx.placements.set(zone.id, {

@@ -11,22 +11,36 @@ const { generateDiorama } = await server.ssrLoadModule('/src/generation/index.ts
 const rows = [];
 for (const seed of SEEDS) {
   const attempts = [];
+  const embedReports = [];
   const timings = {};
   let coarse;
   const started = performance.now();
   const result = generateDiorama(seed, {}, {
     onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, degradation: record.degradation ?? null }); },
     onCoarseReport(report) { coarse = report; },
+    onEmbedSearch(report) { embedReports.push(report); },
     onStageTiming(record) { timings[record.id] = (timings[record.id] ?? 0) + record.ms; },
   });
   const ms = Math.round(performance.now() - started);
   const layout = result.layout;
+  const embedSearch = { backjumps: 0, backjumpLevels: 0, conflictSets: 0, conservativeConflictSets: 0 };
+  for (const report of embedReports) {
+    embedSearch.backjumps += report.backjumps;
+    embedSearch.backjumpLevels += report.backjumpLevels;
+    embedSearch.conflictSets += report.conflictSets;
+    embedSearch.conservativeConflictSets += report.conservativeConflictSets;
+  }
   rows.push({
     seed,
     ms,
     visits: result.layout.mission.nodes.length === 0 ? 0 : attempts[attempts.length - 1]?.visits ?? 0,
     attempts,
     timings: Object.fromEntries(Object.entries(timings).map(([id, ms]) => [id, Math.round(ms)])),
+    embedSearch: {
+      ...embedSearch,
+      averageBackjumpLevels: embedSearch.backjumps === 0 ? 0 : embedSearch.backjumpLevels / embedSearch.backjumps,
+      conservativeConflictRatio: embedSearch.conflictSets === 0 ? 0 : embedSearch.conservativeConflictSets / embedSearch.conflictSets,
+    },
     assignment: layout.zones.map((zone) => [zone.id, zone.tier, zone.aabb.min.x, zone.aabb.min.z]).sort(),
     enclosure: layout.zones.map((zone) => [zone.id, zone.enclosure]).sort(),
     covered: [...new Set(layout.connectors.filter((connector) => connector.covered).map((connector) => connector.edgeId))].sort(),

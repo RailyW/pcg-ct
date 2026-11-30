@@ -18,6 +18,10 @@ for (const seed of seeds) {
     frontierDomainEmpty: 0,
     completeCandidatesEmpty: 0,
     rejections: { isolation: 0, occupied: 0, noTemplate: 0 },
+    backjumps: 0,
+    backjumpLevels: 0,
+    conflictSets: 0,
+    conservativeConflictSets: 0,
   };
   for (const report of reports) {
     total.visits += report.visits;
@@ -26,7 +30,13 @@ for (const seed of seeds) {
     total.rejections.isolation += report.rejections.isolation;
     total.rejections.occupied += report.rejections.occupied;
     total.rejections.noTemplate += report.rejections.noTemplate;
+    total.backjumps += report.backjumps;
+    total.backjumpLevels += report.backjumpLevels;
+    total.conflictSets += report.conflictSets;
+    total.conservativeConflictSets += report.conservativeConflictSets;
   }
+  total.averageBackjumpLevels = total.backjumps === 0 ? 0 : total.backjumpLevels / total.backjumps;
+  total.conservativeConflictRatio = total.conflictSets === 0 ? 0 : total.conservativeConflictSets / total.conflictSets;
   rows.push({ seed, attempts, reports, total });
 }
 console.log(JSON.stringify(rows, null, 2));
