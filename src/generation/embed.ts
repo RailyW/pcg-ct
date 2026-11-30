@@ -347,6 +347,14 @@ interface SlotCandidate {
   order: string;
 }
 
+interface SlotCandidates {
+  candidates: SlotCandidate[];
+  /** Feasible slots in enumeration order, before score/tie sorting. */
+  feasibleSlots: EmbedSlot[];
+  /** False when MRV stopped after proving this list cannot be the minimum. */
+  complete: boolean;
+}
+
 function bfsDepths(graph: MissionGraph): Map<string, number> {
   const entrance = graph.nodes.find((node) => node.role === 'entrance');
   const depths = new Map<string, number>();
@@ -426,8 +434,15 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     }
   };
 
-  const candidatesFor = (node: MissionNode, visit: number): SlotCandidate[] => {
+  const candidatesFor = (
+    node: MissionNode,
+    visit: number,
+    inherited?: readonly EmbedSlot[],
+    stopAfter?: number,
+  ): SlotCandidates => {
     const candidates: SlotCandidate[] = [];
+    const feasibleSlots: EmbedSlot[] = [];
+    let complete = true;
     // A node with assigned neighbours only needs slots that can carry every
     // edge to them; without one, every slot is still possible (2-E).
     const assignedSlots: EmbedSlot[] = [];
@@ -435,9 +450,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       const other = state.assignment.get(edge.from === node.id ? edge.to : edge.from);
       if (other !== undefined) assignedSlots.push(other);
     }
-    const nodeSlots = assignedSlots.length === 0
+    const nodeSlots = inherited ?? (assignedSlots.length === 0
       ? slots
-      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other)));
+      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other))));
     for (const slot of nodeSlots) {
       const tiers = state.columnTiers.get(slot.column);
       let occupied = false;
@@ -485,6 +500,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         (edge.to === node.id && state.assignment.has(edge.from)));
       if (edges.length === 0) {
         // Without an assigned neighbour no template is instantiated: score only.
+        feasibleSlots.push(slot);
         candidates.push({
           slot,
           added: [],
@@ -494,6 +510,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         });
         world.rollback(zoneCheckpoint);
         state.assignment.delete(node.id);
+        if (stopAfter !== undefined && candidates.length > stopAfter) {
+          complete = false;
+          break;
+        }
         continue;
       }
       const cached: PlacementCache = {
@@ -548,6 +568,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         const connectionMap = new Map(state.connections);
         for (const connection of chosen) connectionMap.set(connection.placement.edge.id, connection);
         const score = embedScore(ctx.mission, state.assignment, connectionMap, ctx.params.verticality, tierCount - 1);
+        feasibleSlots.push(slot);
         candidates.push({
           slot,
           added: chosen,
@@ -565,9 +586,13 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       world.rollback(connectionsCheckpoint);
       world.rollback(zoneCheckpoint);
       state.assignment.delete(node.id);
+      if (stopAfter !== undefined && candidates.length > stopAfter) {
+        complete = false;
+        break;
+      }
     }
     candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
-    return candidates;
+    return { candidates, feasibleSlots, complete };
   };
 
   const apply = (node: MissionNode, candidate: SlotCandidate): CoarseCheckpoint => {
@@ -612,7 +637,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   // Global dynamic MRV (2-E): the entrance is assigned first, then every step
   // picks the frontier node with the fewest feasible slots, breaking ties by
   // BFS depth and node id. A node with no feasible slot prunes the branch.
-  const visit = (): boolean => {
+  // R3-3 monotonicity lets a child recheck only its parent's feasible slots;
+  // template combinations, scores and ties still belong to the current visit.
+  const visit = (inherited?: ReadonlyMap<string, readonly EmbedSlot[]>): boolean => {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
       ctx.connections = new Map(state.connections);
@@ -621,17 +648,23 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     if (visits >= EMBED_NODE_BUDGET) return false;
     visits += 1;
     const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
+    const nextInherited = new Map<string, readonly EmbedSlot[]>();
     let chosen: MissionNode | undefined;
     let chosenCandidates: SlotCandidate[] = [];
     if (state.assignment.size === 0) {
       chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
       if (chosen === undefined) return false;
-      chosenCandidates = candidatesFor(chosen, visits);
+      const result = candidatesFor(chosen, visits, inherited?.get(chosen.id));
+      nextInherited.set(chosen.id, result.feasibleSlots);
+      chosenCandidates = result.candidates;
     } else {
       let bestDepth = Number.POSITIVE_INFINITY;
       for (const node of unassigned) {
         if (!hasAssignedNeighbour(node)) continue;
-        const candidates = candidatesFor(node, visits);
+        const stopAfter = chosen === undefined ? undefined : chosenCandidates.length;
+        const result = candidatesFor(node, visits, inherited?.get(node.id), stopAfter);
+        if (result.complete) nextInherited.set(node.id, result.feasibleSlots);
+        const candidates = result.candidates;
         if (candidates.length === 0) return false;
         const depth = depths.get(node.id) ?? ctx.mission.nodes.length;
         if (chosen === undefined || candidates.length < chosenCandidates.length ||
@@ -647,7 +680,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     if (chosenCandidates.length === 0) return false;
     for (const candidate of chosenCandidates) {
       const checkpoint = apply(chosen, candidate);
-      if (visit()) return true;
+      if (visit(nextInherited)) return true;
       undo(chosen, candidate, checkpoint);
       if (visits >= EMBED_NODE_BUDGET) break;
     }
