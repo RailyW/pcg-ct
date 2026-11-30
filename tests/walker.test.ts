@@ -489,11 +489,18 @@ describe('capsule roaming on exported collision data', () => {
     }
     if (layout === undefined) throw new Error('No seed with both stairs and a flat connector.');
     let tested = 0;
+    const verticalEdges = new Set(layout.connectors
+      .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop')
+      .map((connector) => connector.edgeId));
     for (const connector of layout.connectors) {
       if (connector.kind !== 'stair' && connector.kind !== 'bridge' && connector.kind !== 'ramp') continue;
+      // Horizontal landing parts of a vertical template are disjoint platforms,
+      // not a path between their mission-edge Zones. Vertical tests traverse them
+      // together with their ladder/drop; only pure horizontal edges form a path.
+      if (verticalEdges.has(connector.edgeId)) continue;
       const controller = new CapsuleController(layout, buildWorld(layout, true));
-      followPath(controller, layout, connector.cells);
-      followPath(controller, layout, [...connector.cells].reverse());
+      followPath(controller, layout, connector.cells, `${layout.seed} ${connector.id} forward`);
+      followPath(controller, layout, [...connector.cells].reverse(), `${layout.seed} ${connector.id} reverse`);
       controller.dispose();
       tested += 1;
     }
