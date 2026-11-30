@@ -14,7 +14,7 @@ import {
   type PlacedConnection,
   type TemplatePlacement,
 } from '../src/generation';
-import { buildTraversalGraph, cellKey, flood, supercoverColumns } from '../src/validation';
+import { buildTraversalGraph, cellKey, flood, shortestPath, supercoverColumns } from '../src/validation';
 import type { ValidationScene } from '../src/validation';
 import { headroomLayers, stackGapLayers } from '../src/validation/physics';
 
@@ -121,6 +121,16 @@ function expectLowSideCannotEnterHigh(templateId: 'dropLedge' | 'stackDrop', del
   const graph = buildTraversalGraph(scene, 'relaxed');
   const reached = flood(graph, graph.entranceKey, { openLocks: new Set(), openShortcuts: new Set() });
   const targets = scene.connectors.find((connector) => connector.kind === 'drop')?.cells.slice(sources.length) ?? [];
+  const strict = buildTraversalGraph(scene, 'strict');
+  for (let lane = 0; lane < sources.length; lane += 1) {
+    const sourceKey = cellKey(sources[lane] as GridPoint);
+    const targetKey = cellKey(targets[lane] as GridPoint);
+    expect(shortestPath(strict, sourceKey, targetKey).length, `G_min ${sourceKey} -> ${targetKey}`).toBeGreaterThan(0);
+    expect(shortestPath(strict, targetKey, sourceKey), `G_min reverse ${targetKey} -> ${sourceKey}`).toEqual([]);
+  }
+  const sourceReached = flood(graph, cellKey(sources[0] as GridPoint), { openLocks: new Set(), openShortcuts: new Set() });
+  for (const cell of highPort) expect(sourceReached.has(cellKey(cell)), `S must reach high port ${cellKey(cell)}`).toBe(true);
+  expect([...sourceReached].some((key) => graph.nodes.get(key)?.zoneId === 'high')).toBe(true);
   expect(targets.some((cell) => reached.has(cellKey(cell))), 'low side must reach T').toBe(true);
   for (const cell of [...sources, ...highPort]) expect(reached.has(cellKey(cell)), `voxel reached ${cellKey(cell)}`).toBe(false);
   expect([...reached].some((key) => graph.nodes.get(key)?.zoneId === 'high')).toBe(false);
@@ -143,6 +153,12 @@ function expectLowSideCannotEnterHigh(templateId: 'dropLedge' | 'stackDrop', del
   expect(sourceIds.size).toBeGreaterThan(0);
   for (const id of sourceIds) {
     expect(coarseReached.has(id), `CSG reached ${id}`).toBe(false);
+    const drops = world.edgesFrom(id).filter((edge) => edge.kind === 'drop');
+    expect(drops.length, `CSG ${id} must have its directed drop`).toBeGreaterThan(0);
+    for (const drop of drops) {
+      expect(world.edgesFrom(drop.to).some((edge) => edge.kind === 'drop' && edge.to === id),
+        `CSG reverse drop ${drop.to} -> ${id}`).toBe(false);
+    }
     for (const node of world.nodes.values()) {
       if (node.edgeId !== placed.placement.edge.id) continue;
       expect(world.edgesFrom(node.id).some((edge) => edge.kind === 'jump' && sourceIds.has(edge.to)),
