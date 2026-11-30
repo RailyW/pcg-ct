@@ -4,7 +4,7 @@ import { availableTierCount } from './plan';
 import { addCoarseConnection, addCoarseZone, coarseLocks } from './coarse';
 import type { CoarseConnectionCache, EnclosureChoiceFor } from './coarse';
 import { CoarseWorld } from '../validation/coarse';
-import type { CoarseCheckpoint } from '../validation/coarse';
+import type { CoarseCheckpoint, CoarseNode } from '../validation/coarse';
 import {
   BASE_FLOOR,
   GUTTER,
@@ -564,6 +564,8 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     conservativeConflictSets: 0,
     coveredDropIsolation: 0,
     coveredDropSources: {},
+    coveredDropLocations: {},
+    coveredDropStages: {},
     r3ConflictSets: 0,
     r3ConflictSetSize: 0,
     r3PathFallbacks: 0,
@@ -808,23 +810,53 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   };
 
   const recordCoveredDropRejection = (world: CoarseWorld, plan: PlacedConnection): void => {
-    if (!plan.covered || !plan.connectors.some((connector) => connector.kind === 'drop')) return;
+    const drop = plan.connectors.find((connector) => connector.kind === 'drop');
+    if (!plan.covered || drop === undefined) return;
     const edgeId = plan.placement.edge.id;
+    const source = drop.cells[0] as GridPoint;
+    const lowZone = source.y === plan.placement.from.floorY ? plan.placement.to : plan.placement.from;
+    const stageOf = (node: CoarseNode): number => {
+      if (node.edgeId !== undefined) {
+        const edge = edgeById.get(node.edgeId);
+        if (edge !== undefined) {
+          return Math.max(ctx.missionStages.get(edge.from) ?? 0, ctx.missionStages.get(edge.to) ?? 0);
+        }
+      }
+      return node.zoneId === undefined ? 0 : ctx.missionStages.get(node.zoneId) ?? 0;
+    };
     let counted = false;
     const sources = new Set<string>();
+    const locations = new Set<string>();
+    const stages = new Set<string>();
     for (let lockIndex = 0; lockIndex < coarseLocks(ctx).length; lockIndex += 1) {
       if (!world.isViolated(lockIndex)) continue;
       const path = world.violationPath(lockIndex);
-      const entry = path.findIndex((id) => world.nodes.get(id)?.edgeId === edgeId);
+      const entry = path.findIndex((id) => {
+        const node = world.nodes.get(id);
+        return node?.edgeId === edgeId && node.aperture !== undefined;
+      });
       if (entry < 0) continue;
       counted = true;
       const external = entry === 0 ? undefined : world.nodes.get(path[entry - 1] as string);
       sources.add(external?.kind ?? 'entrance');
+      if (external === undefined) continue;
+      const oppositePlot = external.minX < lowZone.aabb.max.x && external.maxX > lowZone.aabb.min.x &&
+        external.minZ < lowZone.aabb.max.z && external.maxZ > lowZone.aabb.min.z;
+      locations.add(oppositePlot ? 'oppositePlot' : 'connectionBand');
+      const stage = stageOf(external);
+      const lockStage = (world.locks[lockIndex] as { stage: number }).stage;
+      stages.add(stage < lockStage ? 'below' : stage === lockStage ? 'equal' : 'above');
     }
     if (!counted) return;
     searchReport.coveredDropIsolation += 1;
-    for (const source of sources) {
-      searchReport.coveredDropSources[source] = (searchReport.coveredDropSources[source] ?? 0) + 1;
+    for (const sourceKind of sources) {
+      searchReport.coveredDropSources[sourceKind] = (searchReport.coveredDropSources[sourceKind] ?? 0) + 1;
+    }
+    for (const location of locations) {
+      searchReport.coveredDropLocations[location] = (searchReport.coveredDropLocations[location] ?? 0) + 1;
+    }
+    for (const stage of stages) {
+      searchReport.coveredDropStages[stage] = (searchReport.coveredDropStages[stage] ?? 0) + 1;
     }
   };
 

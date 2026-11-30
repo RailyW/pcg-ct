@@ -16,7 +16,7 @@ for (const seed of SEEDS) {
   let coarse;
   const started = performance.now();
   const result = generateDiorama(seed, {}, {
-    onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, ms: record.ms, degradation: record.degradation ?? null }); },
+    onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, ms: record.ms, embedMs: record.embedMs, degradation: record.degradation ?? null }); },
     onCoarseReport(report) { coarse = report; },
     onEmbedSearch(report) { embedReports.push(report); },
     onStageTiming(record) { timings[record.id] = (timings[record.id] ?? 0) + record.ms; },
@@ -30,6 +30,8 @@ for (const seed of SEEDS) {
     conservativeConflictSets: 0,
     coveredDropIsolation: 0,
     coveredDropSources: {},
+    coveredDropLocations: {},
+    coveredDropStages: {},
     r3ConflictSets: 0,
     r3ConflictSetSize: 0,
     r3PathFallbacks: 0,
@@ -43,6 +45,12 @@ for (const seed of SEEDS) {
     for (const [kind, count] of Object.entries(report.coveredDropSources)) {
       embedSearch.coveredDropSources[kind] = (embedSearch.coveredDropSources[kind] ?? 0) + count;
     }
+    for (const [location, count] of Object.entries(report.coveredDropLocations)) {
+      embedSearch.coveredDropLocations[location] = (embedSearch.coveredDropLocations[location] ?? 0) + count;
+    }
+    for (const [stage, count] of Object.entries(report.coveredDropStages)) {
+      embedSearch.coveredDropStages[stage] = (embedSearch.coveredDropStages[stage] ?? 0) + count;
+    }
     embedSearch.r3ConflictSets += report.r3ConflictSets;
     embedSearch.r3ConflictSetSize += report.r3ConflictSetSize;
     embedSearch.r3PathFallbacks += report.r3PathFallbacks;
@@ -52,6 +60,7 @@ for (const seed of SEEDS) {
     ms,
     visits: result.layout.mission.nodes.length === 0 ? 0 : attempts[attempts.length - 1]?.visits ?? 0,
     attempts,
+    searchReports: embedReports,
     timings: Object.fromEntries(Object.entries(timings).map(([id, ms]) => [id, Math.round(ms)])),
     embedSearch: {
       ...embedSearch,
@@ -63,6 +72,11 @@ for (const seed of SEEDS) {
     assignment: layout.zones.map((zone) => [zone.id, zone.tier, zone.aabb.min.x, zone.aabb.min.z]).sort(),
     enclosure: layout.zones.map((zone) => [zone.id, zone.enclosure]).sort(),
     covered: [...new Set(layout.connectors.filter((connector) => connector.covered).map((connector) => connector.edgeId))].sort(),
+    locks: layout.locks.length,
+    shortcuts: layout.mission.edges.filter((edge) => edge.kind === 'shortcut').length,
+    requestedLocks: layout.params.lockCount,
+    requestedShortcuts: layout.params.shortcutCount,
+    issues: layout.validation.issues,
     coarse,
     degradations: layout.validation.degradations,
     hash: createHash('sha256').update(JSON.stringify(layout)).digest('hex'),

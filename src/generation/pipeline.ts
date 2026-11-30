@@ -171,6 +171,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
         status: 'embed',
         visits: ctx.embedVisits,
         ms: embedMs,
+        embedMs,
         ...(degradation === undefined ? {} : { degradation: degradation.feature }),
       });
       return { status: 'embed', plan };
@@ -192,6 +193,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       status: selection.status,
       visits: ctx.embedVisits,
       ms: performance.now() - embedStarted,
+      embedMs,
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
     const effective = selection.status === 'shortcut-count' ? 'ok' : selection.status;
