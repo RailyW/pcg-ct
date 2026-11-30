@@ -6,10 +6,17 @@ import {
   LAYOUT_VERSION,
   VoxelGrid,
   createDioramaParams,
+  createRng,
   encodeVoxels,
 } from '../src/core';
-import type { Connector, DioramaLayout, GridPoint, Zone } from '../src/core';
-import { generateDiorama } from '../src/generation';
+import type { Connector, DioramaLayout, GridPoint, MissionEdge, Zone } from '../src/core';
+import {
+  createConnectionTemplates,
+  createPort,
+  generateDiorama,
+  instantiatePlacedConnection,
+  placeTemplate,
+} from '../src/generation';
 import { verticalEndpoints } from '../src/meshing';
 import { buildPreviewScene } from '../src/app/preview-scene';
 import { CollisionWorld } from '../src/app/collision-world';
@@ -281,6 +288,66 @@ function createStepLayout(
   };
 }
 
+function createStairProfileLayout(delta: number, covered: boolean): DioramaLayout {
+  const base = createStepLayout(`walker-stair-profile-${delta}-${covered}`);
+  const makeZone = (id: string, minX: number, floorY: number): Zone => ({
+    id,
+    tier: Math.round((floorY - 1) / 2),
+    role: 'normal',
+    stage: 0,
+    support: 'overhang',
+    enclosure: 'none',
+    floorY,
+    aabb: {
+      min: { x: minX, y: floorY - 1, z: 0 },
+      max: { x: minX + 6, y: floorY, z: 6 },
+    },
+  });
+  const from = makeZone('zone_low', 0, 5);
+  const to = makeZone('zone_high', 9, 5 + delta);
+  const edge: MissionEdge = { id: `edge_stair_${delta}`, from: from.id, to: to.id, kind: 'open' };
+  const template = createConnectionTemplates(base.agent, base.units)
+    .find((candidate) => candidate.id === 'straightStair');
+  if (template === undefined) throw new Error('Missing straightStair template.');
+  const placed = placeTemplate(template, {
+    edge,
+    from,
+    to,
+    fromPort: createPort(from, 'east', 0, 2),
+    toPort: createPort(to, 'west', 0, 2),
+    relation: 'adjacent',
+    deltaLayers: delta,
+    direction: 'east',
+    connectorWidth: 2,
+    covered,
+    agent: base.agent,
+    units: base.units,
+    dims: base.dims,
+    rng: createRng(`walker-stair-${delta}`),
+  });
+  const grid = new VoxelGrid(base.dims);
+  for (const zone of [from, to]) {
+    for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+      for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+        grid.set({ x, y: zone.floorY - 1, z }, 'platform');
+      }
+    }
+  }
+  const connectors = instantiatePlacedConnection(placed, grid);
+  return {
+    ...base,
+    seed: `walker-stair-profile-${delta}-${covered}`,
+    voxels: encodeVoxels(grid),
+    zones: [from, to],
+    connectors,
+    markers: [{ id: 'marker_entrance', kind: 'entrance', position: { x: 1, y: from.floorY, z: 1 } }],
+    mission: {
+      nodes: [from, to].map((zone) => ({ id: zone.id, role: zone.role, progress: zone.stage, tier: zone.tier })),
+      edges: [edge],
+    },
+  };
+}
+
 function climbBothWays(
   layout: DioramaLayout,
   connector: Connector,
@@ -432,6 +499,25 @@ describe('capsule roaming on exported collision data', () => {
     }
     console.log(`WALKER_CONNECTORS ${JSON.stringify({ seed: layout.seed, tested })}`);
     expect(tested).toBeGreaterThanOrEqual(2);
+  }, 30000);
+
+  it.each([1, 2, 3])('walks the declared stair profile both ways for delta %i', (delta) => {
+    for (const covered of [false, true]) {
+      const layout = createStairProfileLayout(delta, covered);
+      const stairs = layout.connectors.filter((connector) => connector.profile !== undefined);
+      expect(stairs).toHaveLength(1);
+      for (const stair of stairs) {
+        const laneLength = stair.cells.length / 2;
+        for (let lane = 0; lane < 2; lane += 1) {
+          const cells = stair.cells.slice(lane * laneLength, (lane + 1) * laneLength);
+          const controller = new CapsuleController(layout, buildWorld(layout, true));
+          const label = `${layout.seed} lane ${lane}`;
+          followPath(controller, layout, cells, `${label} forward`);
+          followPath(controller, layout, [...cells].reverse(), `${label} reverse`);
+          controller.dispose();
+        }
+      }
+    }
   }, 30000);
 
   it('walks every connector on five fixed seeds and covers every template', () => {

@@ -181,7 +181,7 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
         }
       }
 
-      for (const cell of path) {
+      for (const [index, cell] of path.entries()) {
         const surface = byKey.get(cellKey(cell));
         if (surface === undefined) continue;
         for (const direction of Object.keys(PATH_EDGES) as PathDirection[]) {
@@ -191,11 +191,15 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
           if (adjacent === undefined) continue;
           const ownHeight = surface.support.y + 1;
           const adjacentHeight = adjacent.support.y + 1;
-          const edgeHeight = landings.has(cellKey(cell))
+          const adjacentIndex = path[index + 1] !== undefined && cellKey(path[index + 1] as GridPoint) === adjacentKey
+            ? index + 1
+            : index - 1;
+          const declaredHeight = connector.profile?.edgeHeights[Math.max(index, adjacentIndex)];
+          const edgeHeight = declaredHeight ?? (landings.has(cellKey(cell))
             ? ownHeight
             : landings.has(adjacentKey)
               ? adjacentHeight
-              : (ownHeight + adjacentHeight) / 2;
+              : (ownHeight + adjacentHeight) / 2);
           const [first, second] = PATH_EDGES[direction];
           surface.heights[first] = edgeHeight;
           surface.heights[second] = edgeHeight;

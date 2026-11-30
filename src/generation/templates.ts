@@ -207,6 +207,7 @@ function connector(
   traversal: Connector['traversal'] = 'both',
   primary = false,
   endpoints?: Connector['endpoints'],
+  profile?: Connector['profile'],
 ): Connector {
   const edge = plan.edge;
   return {
@@ -220,6 +221,7 @@ function connector(
     traversal,
     covered: plan.covered === true,
     ...(endpoints === undefined ? {} : { endpoints }),
+    ...(profile === undefined ? {} : { profile: { edgeHeights: [...profile.edgeHeights] } }),
     ...(primary && edge.kind === 'locked' && edge.keyId !== undefined ? { lockId: `lock_${edge.keyId}` } : {}),
     ...(primary && edge.kind === 'shortcut' && edge.opensFrom !== undefined
       ? { shortcut: { opensFrom: edge.opensFrom } }
@@ -279,24 +281,33 @@ function stairGeometry(plan: TemplatePlacement): Geometry {
   const low = Math.min(plan.from.floorY, plan.to.floorY);
   const ascending = plan.to.floorY > plan.from.floorY;
   const delta = plan.deltaLayers;
-  const lanes = horizontalCells(plan).map((lane) => lane.map((cell, index) => {
-    const rise = Math.floor((index * delta) / GUTTER);
-    return { ...cell, y: low - 1 + (ascending ? rise : delta - rise) };
-  }));
-  if (!ascending) {
-    for (const lane of lanes) {
-      for (let index = 0; index < lane.length; index += 1) {
-        const cell = lane[index] as GridPoint;
-        cell.y = low - 1 + Math.floor(((GUTTER - 1 - index) * delta) / GUTTER);
-      }
-    }
-  }
+  const edgeHeights = Array.from({ length: GUTTER + 1 }, (_, index) =>
+    low + (ascending ? delta * index / GUTTER : delta * (GUTTER - index) / GUTTER));
+  const standingHeights = Array.from({ length: GUTTER }, (_, index) => {
+    const lowIndex = ascending ? index : GUTTER - 1 - index;
+    return low + Math.floor(delta * (lowIndex + 0.5) / GUTTER + 0.5);
+  });
+  const lanes = horizontalCells(plan).map((lane) => lane.map((cell, index) => ({
+    ...cell,
+    y: (standingHeights[index] as number) - 1,
+  })));
   const flat = lanes.flat();
   const visual = plan.rng.fork('template-visual').fork(plan.edge.id).next() < 0.5 ? 'ramp' : 'stair';
   return {
-    connectors: [connector(plan, plan.edge.id, visual, flat, 'both', true)],
+    connectors: [connector(plan, plan.edge.id, visual, flat, 'both', true, undefined, { edgeHeights })],
     writes: supportWrite(flat, visual),
     walkCells: flat.map((cell) => ({ ...cell, y: cell.y + 1 })),
+    enclosureCells: flat.map((cell, index) => {
+      const edge = index % GUTTER;
+      return {
+        ...cell,
+        y: Math.max(
+          cell.y + 1,
+          Math.ceil(edgeHeights[edge] as number),
+          Math.ceil(edgeHeights[edge + 1] as number),
+        ),
+      };
+    }),
     doorCells: doorCells(plan, lanes.map((lane) => {
       const end = lane.at(-1) as GridPoint;
       return { ...end, y: end.y + 1 };
@@ -494,9 +505,6 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
 function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   if (plan.covered !== true) return geometry;
   const headroom = headroomLayers(plan.agent, plan.units);
-  // Smoothed stair/ramp corners can rise one layer above the standing cell.
-  const roofClearance = headroom + (geometry.connectors.some((connector) =>
-    connector.kind === 'ramp' || connector.kind === 'stair') ? 1 : 0);
   const enclosureCells = [...geometry.walkCells, ...(geometry.enclosureCells ?? [])];
   const walkColumns = new Set(enclosureCells.map((cell) => `${cell.x},${cell.z}`));
   const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
@@ -553,12 +561,12 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
         }
       }
       if (open) continue;
-      for (let y = low; y <= high + roofClearance - 1; y += 1) {
+      for (let y = low; y <= high + headroom - 1; y += 1) {
         push({ x: (sorted[0] as GridPoint).x + direction.x, y, z: (sorted[0] as GridPoint).z + direction.z });
       }
     }
     const roof = column.find((cell) => cell.y === high) ?? (sorted[sorted.length - 1] as GridPoint);
-    push({ x: roof.x, y: high + roofClearance, z: roof.z });
+    push({ x: roof.x, y: high + headroom, z: roof.z });
   }
   // The port cells are the mouths of the closed body. Wall the side of a mouth
   // that lies outside both zones (a corner doorway), so the opening is exactly

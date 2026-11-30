@@ -410,7 +410,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'doorCells', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'profile', 'doorCells', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
     const edgeId = readString(connector.edgeId, `${path}.edgeId`);
@@ -435,6 +435,14 @@ export function validateLayout(input: unknown): DioramaLayout {
       assertCellInside(upper, dims, `${path}.endpoints.upper`);
       endpoints = { lower, upper };
     }
+    let profile: Connector['profile'];
+    if (connector.profile !== undefined) {
+      const profileSource = readRecord(connector.profile, `${path}.profile`, ['edgeHeights']);
+      const edgeHeights = readArray(profileSource.edgeHeights, `${path}.profile.edgeHeights`)
+        .map((height, index) => readNumber(height, `${path}.profile.edgeHeights[${index}]`));
+      if (edgeHeights.length < 2) fail(`${path}.profile.edgeHeights`, 'must contain both profile endpoints');
+      profile = { edgeHeights };
+    }
     const doorCells = connector.doorCells === undefined
       ? undefined
       : readCells(connector.doorCells, dims, `${path}.doorCells`);
@@ -450,6 +458,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     return {
       id, edgeId, kind, from, to, cells, dir, traversal, covered,
       ...(endpoints === undefined ? {} : { endpoints }),
+      ...(profile === undefined ? {} : { profile }),
       ...(doorCells === undefined ? {} : { doorCells }),
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),

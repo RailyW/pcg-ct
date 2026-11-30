@@ -111,6 +111,8 @@ export interface Connector {
   covered: boolean;
   /** Template-provided standable endpoints for ladder/shaft traversal. */
   endpoints?: { lower: GridPoint; upper: GridPoint };
+  /** Exact per-edge standing heights for a template-declared sloped profile. */
+  profile?: { edgeHeights: number[] };
   /** Exact door-column output on the primary locked/shortcut connector. */
   doorCells?: GridPoint[];
   lockId?: string;
