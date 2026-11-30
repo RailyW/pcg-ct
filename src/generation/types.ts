@@ -100,6 +100,8 @@ export interface StageTimingRecord {
 
 /** Observation hooks used by development tooling; they never alter generation. */
 export interface GenerationHooks {
+  /** Observation-only clock supplied by development tooling; defaults to zero. */
+  now?(): number;
   onAttempt?(record: EmbedAttemptRecord): void;
   /** Final CSG verdict, after enclosure minimization, for cross-checks. */
   onCoarseReport?(report: CoarseReport): void;

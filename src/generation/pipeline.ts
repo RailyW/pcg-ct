@@ -161,9 +161,9 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     const plan = snapshot(ctx);
     const planDegradations = [...(ctx.planDegradations ?? [])];
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
-    const embedStarted = performance.now();
+    const embedStarted = ctx.hooks?.now?.() ?? 0;
     const embedded = embedMission(ctx, rng);
-    const embedMs = performance.now() - embedStarted;
+    const embedMs = (ctx.hooks?.now?.() ?? 0) - embedStarted;
     ctx.hooks?.onStageTiming?.({ id: 'embed', ms: embedMs });
     if (!embedded) {
       ctx.hooks?.onAttempt?.({
@@ -192,7 +192,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       index,
       status: selection.status,
       visits: ctx.embedVisits,
-      ms: performance.now() - embedStarted,
+      ms: (ctx.hooks?.now?.() ?? 0) - embedStarted,
       embedMs,
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
@@ -276,9 +276,9 @@ export function generateDiorama(
   trace.push({ id: 'embed', state: coarse.embed });
   trace.push({ id: 'shortcuts', state: coarse.shortcuts });
   for (const pass of [solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
-    const started = performance.now();
+    const started = ctx.hooks?.now?.() ?? 0;
     pass.run(ctx);
-    ctx.hooks?.onStageTiming?.({ id: pass.id, ms: performance.now() - started });
+    ctx.hooks?.onStageTiming?.({ id: pass.id, ms: (ctx.hooks?.now?.() ?? 0) - started });
     trace.push({ id: pass.id, state: snapshot(ctx) });
   }
   if (ctx.hooks?.onCoarseReport !== undefined || ctx.hooks?.onCoarseWorld !== undefined) {

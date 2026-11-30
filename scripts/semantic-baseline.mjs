@@ -16,6 +16,7 @@ for (const seed of SEEDS) {
   let coarse;
   const started = performance.now();
   const result = generateDiorama(seed, {}, {
+    now: () => performance.now(),
     onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, ms: record.ms, embedMs: record.embedMs, degradation: record.degradation ?? null }); },
     onCoarseReport(report) { coarse = report; },
     onEmbedSearch(report) { embedReports.push(report); },
