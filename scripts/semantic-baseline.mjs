@@ -11,11 +11,13 @@ const { generateDiorama } = await server.ssrLoadModule('/src/generation/index.ts
 const rows = [];
 for (const seed of SEEDS) {
   const attempts = [];
+  const timings = {};
   let coarse;
   const started = performance.now();
   const result = generateDiorama(seed, {}, {
     onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, degradation: record.degradation ?? null }); },
     onCoarseReport(report) { coarse = report; },
+    onStageTiming(record) { timings[record.id] = (timings[record.id] ?? 0) + record.ms; },
   });
   const ms = Math.round(performance.now() - started);
   const layout = result.layout;
@@ -24,6 +26,7 @@ for (const seed of SEEDS) {
     ms,
     visits: result.layout.mission.nodes.length === 0 ? 0 : attempts[attempts.length - 1]?.visits ?? 0,
     attempts,
+    timings: Object.fromEntries(Object.entries(timings).map(([id, ms]) => [id, Math.round(ms)])),
     assignment: layout.zones.map((zone) => [zone.id, zone.tier, zone.aabb.min.x, zone.aabb.min.z]).sort(),
     enclosure: layout.zones.map((zone) => [zone.id, zone.enclosure]).sort(),
     covered: [...new Set(layout.connectors.filter((connector) => connector.covered).map((connector) => connector.edgeId))].sort(),

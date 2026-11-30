@@ -161,7 +161,10 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     const plan = snapshot(ctx);
     const planDegradations = [...(ctx.planDegradations ?? [])];
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
-    if (!embedMission(ctx, rng)) {
+    const embedStarted = performance.now();
+    const embedded = embedMission(ctx, rng);
+    ctx.hooks?.onStageTiming?.({ id: 'embed', ms: performance.now() - embedStarted });
+    if (!embedded) {
       ctx.hooks?.onAttempt?.({
         index,
         status: 'embed',
@@ -268,7 +271,9 @@ export function generateDiorama(
   trace.push({ id: 'embed', state: coarse.embed });
   trace.push({ id: 'shortcuts', state: coarse.shortcuts });
   for (const pass of [solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
+    const started = performance.now();
     pass.run(ctx);
+    ctx.hooks?.onStageTiming?.({ id: pass.id, ms: performance.now() - started });
     trace.push({ id: pass.id, state: snapshot(ctx) });
   }
   if (ctx.hooks?.onCoarseReport !== undefined) {

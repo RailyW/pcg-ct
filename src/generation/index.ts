@@ -48,5 +48,6 @@ export type {
   GenerationHooks,
   GenerationPass,
   PassId,
+  StageTimingRecord,
   ZonePlacement,
 } from './types';

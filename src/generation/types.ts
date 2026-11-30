@@ -73,6 +73,11 @@ export interface EmbedSearchReport {
   rejections: EmbedRejectionCounts;
 }
 
+export interface StageTimingRecord {
+  id: PassId;
+  ms: number;
+}
+
 /** Observation hooks used by development tooling; they never alter generation. */
 export interface GenerationHooks {
   onAttempt?(record: EmbedAttemptRecord): void;
@@ -80,6 +85,7 @@ export interface GenerationHooks {
   onCoarseReport?(report: CoarseReport): void;
   /** Backtrack and rejection counters for one embed search. */
   onEmbedSearch?(report: EmbedSearchReport): void;
+  onStageTiming?(record: StageTimingRecord): void;
 }
 
 export interface GenContext {

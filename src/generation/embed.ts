@@ -376,6 +376,11 @@ interface SlotCandidate {
   order: string;
 }
 
+interface StructuralDomain {
+  slots: EmbedSlot[];
+  complete: boolean;
+}
+
 interface SlotCandidates {
   candidates: SlotCandidate[];
   /** Feasible slots in enumeration order, before score/tie sorting. */
@@ -498,16 +503,21 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     withGroundSupports(state.zones);
   };
 
-  const structuralDomainFor = (node: MissionNode): EmbedSlot[] => {
+  const structuralDomainFor = (
+    node: MissionNode,
+    inherited?: readonly EmbedSlot[],
+    stopAfter?: number,
+  ): StructuralDomain => {
     const domain: EmbedSlot[] = [];
+    let complete = true;
     const assignedSlots: EmbedSlot[] = [];
     for (const edge of incident.get(node.id) as MissionEdge[]) {
       const other = state.assignment.get(edge.from === node.id ? edge.to : edge.from);
       if (other !== undefined) assignedSlots.push(other);
     }
-    const nodeSlots = assignedSlots.length === 0
+    const nodeSlots = inherited ?? (assignedSlots.length === 0
       ? slots
-      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other)));
+      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other))));
     for (const slot of nodeSlots) {
       const tiers = state.columnTiers.get(slot.column);
       let conflict = false;
@@ -565,16 +575,16 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       }
       if (!conflict) domain.push(slot);
       unassignZone(node);
+      if (stopAfter !== undefined && domain.length > stopAfter) {
+        complete = false;
+        break;
+      }
     }
-    return domain;
+    return { slots: domain, complete };
   };
 
-  const recordCompleteEmpty = (node: MissionNode, result: SlotCandidates): void => {
+  const recordCompleteEmpty = (result: SlotCandidates): void => {
     if (!trackRejections) return;
-    if (structuralDomainFor(node).length === 0) {
-      searchReport.frontierDomainEmpty += 1;
-      return;
-    }
     searchReport.completeCandidatesEmpty += 1;
     const rejections = result.rejections;
     if (rejections === undefined) return;
@@ -789,11 +799,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     return false;
   };
 
-  // Global dynamic MRV (2-E): the entrance is assigned first, then every step
-  // picks the frontier node with the fewest feasible slots, breaking ties by
-  // BFS depth and node id. A node with no feasible slot prunes the branch.
-  // R3-3 monotonicity lets a child recheck only its parent's feasible slots;
-  // template combinations, scores and ties still belong to the current visit.
+  // B-3 global dynamic MRV (2-E): frontier domains contain structurally valid
+  // slots only. Full template combinations and R3-2 run for the selected node.
+  // Ties still use BFS depth then node id; scores and tie RNG keys are unchanged.
   const visit = (inherited?: ReadonlyMap<string, readonly EmbedSlot[]>): boolean => {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
@@ -807,36 +815,38 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     const unassigned = ctx.mission.nodes.filter((node) => !state.assignment.has(node.id));
     const nextInherited = new Map<string, readonly EmbedSlot[]>();
     let chosen: MissionNode | undefined;
+    let chosenDomain: StructuralDomain | undefined;
     let chosenCandidates: SlotCandidate[] = [];
     if (state.assignment.size === 0) {
       chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
       if (chosen === undefined) return false;
       const result = candidatesFor(chosen, visits, inherited?.get(chosen.id));
-      nextInherited.set(chosen.id, result.feasibleSlots);
       chosenCandidates = result.candidates;
-      if (chosenCandidates.length === 0) recordCompleteEmpty(chosen, result);
+      if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     } else {
       let bestDepth = Number.POSITIVE_INFINITY;
       for (const node of unassigned) {
         if (!hasAssignedNeighbour(node)) continue;
-        const stopAfter = chosen === undefined ? undefined : chosenCandidates.length;
-        const result = candidatesFor(node, visits, inherited?.get(node.id), stopAfter);
-        if (result.complete) nextInherited.set(node.id, result.feasibleSlots);
-        const candidates = result.candidates;
-        if (candidates.length === 0) {
-          recordCompleteEmpty(node, result);
+        const stopAfter = chosenDomain === undefined ? undefined : chosenDomain.slots.length;
+        const domain = structuralDomainFor(node, inherited?.get(node.id), stopAfter);
+        if (domain.complete) nextInherited.set(node.id, domain.slots);
+        if (domain.slots.length === 0) {
+          if (trackRejections) searchReport.frontierDomainEmpty += 1;
           return false;
         }
         const depth = depths.get(node.id) ?? ctx.mission.nodes.length;
-        if (chosen === undefined || candidates.length < chosenCandidates.length ||
-          (candidates.length === chosenCandidates.length &&
-            (depth < bestDepth || (depth === bestDepth && node.id.localeCompare(chosen.id) < 0)))) {
+        if (chosenDomain === undefined || domain.slots.length < chosenDomain.slots.length ||
+          (domain.slots.length === chosenDomain.slots.length &&
+            (depth < bestDepth || (depth === bestDepth && node.id.localeCompare((chosen as MissionNode).id) < 0)))) {
           chosen = node;
-          chosenCandidates = candidates;
+          chosenDomain = domain;
           bestDepth = depth;
         }
       }
-      if (chosen === undefined) return false;
+      if (chosen === undefined || chosenDomain === undefined) return false;
+      const result = candidatesFor(chosen, visits, chosenDomain.slots);
+      chosenCandidates = result.candidates;
+      if (chosenCandidates.length === 0) recordCompleteEmpty(result);
     }
     if (chosenCandidates.length === 0) return false;
     for (const candidate of chosenCandidates) {
