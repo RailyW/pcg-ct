@@ -310,13 +310,13 @@ function sideLadderGeometry(plan: TemplatePlacement): Geometry {
       z: start.z + (highOutside.z - start.z) * index / (GUTTER - 1),
     }));
   });
-  const lowStanding = lowZone.floorY + 1;
-  const highStanding = highZone.floorY + 1;
-  const lowPlatforms = lanes.map((lane) => ({ ...(lane[0] as GridPoint), y: lowZone.floorY }));
-  const highPlatforms = lanes.map((lane) => ({ ...(lane[2] as GridPoint), y: highZone.floorY }));
-  const ladderSupports = lanes.map((lane) => ({ ...(lane[1] as GridPoint), y: lowZone.floorY }));
+  const lowStanding = lowZone.floorY;
+  const highStanding = highZone.floorY;
+  const lowPlatforms = lanes.map((lane) => ({ ...(lane[0] as GridPoint), y: lowZone.floorY - 1 }));
+  const highPlatforms = lanes.map((lane) => ({ ...(lane[2] as GridPoint), y: highZone.floorY - 1 }));
+  const ladderSupports = lanes.map((lane) => ({ ...(lane[1] as GridPoint), y: lowZone.floorY - 1 }));
   const laddersByLane = lanes.map((lane) => Array.from(
-    { length: highZone.floorY - lowStanding + 1 },
+    { length: highZone.floorY - 1 - lowStanding + 1 },
     (_, offset) => ({ ...(lane[1] as GridPoint), y: lowStanding + offset }),
   ));
   const ladders = laddersByLane.flat();
@@ -351,7 +351,7 @@ function sideLadderGeometry(plan: TemplatePlacement): Geometry {
     ],
     enclosureCells,
     enclosureTop: highStanding,
-    doorCells: doorCells(plan, 1),
+    doorCells: doorCells(plan),
   };
 }
 
@@ -593,7 +593,7 @@ function makeTemplate(
         if (doors.has(pointKey(write.cell))) continue;
         const existing = grid.get(write.cell);
         const replacesBase = write.cell.y === 0 && existing === 'base' &&
-          (write.kind === 'bridge' || write.kind === 'ramp' || write.kind === 'stair');
+          (write.kind === 'bridge' || write.kind === 'ramp' || write.kind === 'stair' || write.kind === 'wall');
         if (existing !== 'empty' && !replacesBase) {
           throw new Error(`Template ${plan.edge.id} conflicts at ${pointKey(write.cell)} with ${existing}.`);
         }

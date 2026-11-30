@@ -15,6 +15,7 @@ import { buildTraversalGraph, shortestPath } from '../src/validation';
 import type { ValidationScene } from '../src/validation';
 import { headroomLayers } from '../src/validation/physics';
 import { buildDioramaMesh } from '../src/meshing';
+import { canSlopeBetween } from '../src/meshing/walk-surface';
 import type { MeshData } from '../src/meshing';
 import { buildNavigationQuads } from '../src/meshing/navigation';
 
@@ -262,26 +263,26 @@ describe('connection templates', () => {
             expect(pathSteps(placed, false, lane)).toBe(placed.placed.walkSteps);
             const endpoints = ladder.endpoints;
             if (endpoints === undefined) throw new Error('Missing side ladder endpoints.');
-            expect(endpoints.lower.y).toBe(low + 1);
-            expect(endpoints.upper.y).toBe(high + 1);
+            expect(endpoints.lower.y).toBe(low);
+            expect(endpoints.upper.y).toBe(high);
             const middle = {
               x: (endpoints.lower.x + endpoints.upper.x) / 2,
               z: (endpoints.lower.z + endpoints.upper.z) / 2,
             };
-            expect(Math.min(...ladder.cells.map((cell) => cell.y))).toBe(low + 1);
-            expect(Math.max(...ladder.cells.map((cell) => cell.y))).toBe(high);
+            expect(Math.min(...ladder.cells.map((cell) => cell.y))).toBe(low);
+            expect(Math.max(...ladder.cells.map((cell) => cell.y))).toBe(high - 1);
             for (const cell of ladder.cells) {
               expect(cell.x).toBe(middle.x);
               expect(cell.z).toBe(middle.z);
             }
-            expect(placed.grid.get({ ...middle, y: low })).toBe('wall');
+            expect(placed.grid.get({ ...middle, y: low - 1 })).toBe('wall');
             for (const endpoint of [endpoints.lower, endpoints.upper]) {
               expect(placed.grid.get({ ...endpoint, y: endpoint.y - 1 })).toBe('bridge');
               expect(placed.grid.get(endpoint)).toBe('empty');
             }
             if (covered) {
-              for (const column of [endpoints.lower, { ...middle, y: high + 1 }, endpoints.upper]) {
-                expect(placed.grid.get({ x: column.x, y: high + 1 + headroomLayers(AGENT), z: column.z })).toBe('wall');
+              for (const column of [endpoints.lower, { ...middle, y: high }, endpoints.upper]) {
+                expect(placed.grid.get({ x: column.x, y: high + headroomLayers(AGENT), z: column.z })).toBe('wall');
               }
             }
           }
@@ -304,6 +305,40 @@ describe('connection templates', () => {
         const placed = fixture();
         expect(Number.isFinite(pathSteps(placed))).toBe(true);
         expect(Number.isFinite(pathSteps(placed, true))).toBe(testCase.edge.kind !== 'oneWay');
+      });
+
+      it(`${label} keeps its port-adjacent standing layers on the Zone contract`, () => {
+        const placed = fixture();
+        for (const port of [placed.placed.placement.fromPort, placed.placed.placement.toPort]) {
+          const zone = port.zoneId === testCase.from.id ? testCase.from : testCase.to;
+          for (const outside of port.outside) {
+            const heights = placed.placed.bodyWalkSurfaces.filter((surface) =>
+              outside.x >= surface.aabb.min.x && outside.x < surface.aabb.max.x &&
+              outside.z >= surface.aabb.min.z && outside.z < surface.aabb.max.z,
+            ).map((surface) => surface.y);
+            if (testCase.id === 'straightStair') {
+              expect(heights.some((height) => Math.abs(height - zone.floorY) <= 1)).toBe(true);
+            } else {
+              expect(heights, `${label} ${port.zoneId} outside ${JSON.stringify(outside)}`).toContain(zone.floorY);
+            }
+          }
+          if (testCase.id !== 'straightStair') continue;
+          const bundle = buildDioramaMesh(fixtureLayout(placed));
+          for (const [lane, inside] of port.inside.entries()) {
+            const zoneSurface = bundle.walkSurfaces.find((surface) =>
+              surface.support.x === inside.x && surface.support.y === inside.y - 1 && surface.support.z === inside.z,
+            );
+            const outside = port.outside[lane] as GridPoint;
+            const connectorSurface = bundle.walkSurfaces.find((surface) =>
+              surface.connectorId !== undefined && surface.support.x === outside.x && surface.support.z === outside.z &&
+              Math.abs(surface.support.y + 1 - zone.floorY) <= 1 &&
+              zoneSurface?.seamConnectorIds.includes(surface.connectorId) === true,
+            );
+            expect(zoneSurface).toBeDefined();
+            expect(connectorSurface).toBeDefined();
+            expect(canSlopeBetween(connectorSurface!, zoneSurface!)).toBe(true);
+          }
+        }
       });
 
       if (covered && (testCase.id === 'dropLedge' || testCase.id === 'stackDrop')) {
