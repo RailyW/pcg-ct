@@ -1,7 +1,7 @@
 [
   {
     "seed": "exp-0",
-    "ms": 421,
+    "ms": 581,
     "visits": 33,
     "attempts": [
       {
@@ -12,12 +12,12 @@
       }
     ],
     "timings": {
-      "embed": 103,
+      "embed": 130,
       "solidify": 1,
-      "realize": 31,
+      "realize": 37,
       "enclose": 1,
       "markers": 1,
-      "validate": 143
+      "validate": 202
     },
     "assignment": [
       [
@@ -197,7 +197,7 @@
   },
   {
     "seed": "exp-1",
-    "ms": 832,
+    "ms": 1076,
     "visits": 1780,
     "attempts": [
       {
@@ -208,12 +208,12 @@
       }
     ],
     "timings": {
-      "embed": 677,
+      "embed": 850,
       "solidify": 0,
-      "realize": 21,
+      "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 108
+      "validate": 168
     },
     "assignment": [
       [
@@ -373,7 +373,7 @@
   },
   {
     "seed": "exp-2",
-    "ms": 240,
+    "ms": 242,
     "visits": 132,
     "attempts": [
       {
@@ -384,12 +384,12 @@
       }
     ],
     "timings": {
-      "embed": 114,
+      "embed": 118,
       "solidify": 0,
       "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 79
+      "validate": 71
     },
     "assignment": [
       [
@@ -559,7 +559,7 @@
   },
   {
     "seed": "exp-3",
-    "ms": 211,
+    "ms": 200,
     "visits": 40,
     "attempts": [
       {
@@ -570,12 +570,12 @@
       }
     ],
     "timings": {
-      "embed": 62,
+      "embed": 68,
       "solidify": 0,
-      "realize": 24,
+      "realize": 27,
       "enclose": 0,
       "markers": 0,
-      "validate": 83
+      "validate": 68
     },
     "assignment": [
       [
@@ -762,7 +762,7 @@
   },
   {
     "seed": "exp-4",
-    "ms": 183,
+    "ms": 171,
     "visits": 32,
     "attempts": [
       {
@@ -775,10 +775,10 @@
     "timings": {
       "embed": 34,
       "solidify": 0,
-      "realize": 28,
+      "realize": 23,
       "enclose": 0,
       "markers": 0,
-      "validate": 93
+      "validate": 90
     },
     "assignment": [
       [
@@ -939,13 +939,13 @@
   },
   {
     "seed": "exp-5",
-    "ms": 8262,
+    "ms": 2215,
     "visits": 14,
     "attempts": [
       {
         "index": 1,
         "status": "embed",
-        "visits": 20000,
+        "visits": 5000,
         "degradation": null
       },
       {
@@ -956,12 +956,12 @@
       }
     ],
     "timings": {
-      "embed": 8137,
-      "solidify": 2,
-      "realize": 21,
+      "embed": 2093,
+      "solidify": 0,
+      "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 87
+      "validate": 81
     },
     "assignment": [
       [
@@ -1108,13 +1108,13 @@
   },
   {
     "seed": "exp-6",
-    "ms": 2648,
+    "ms": 1825,
     "visits": 77,
     "attempts": [
       {
         "index": 1,
-        "status": "pattern-shortcut",
-        "visits": 6342,
+        "status": "embed",
+        "visits": 5000,
         "degradation": null
       },
       {
@@ -1125,12 +1125,12 @@
       }
     ],
     "timings": {
-      "embed": 2492,
+      "embed": 1705,
       "solidify": 0,
-      "realize": 31,
+      "realize": 18,
       "enclose": 0,
       "markers": 0,
-      "validate": 96
+      "validate": 77
     },
     "assignment": [
       [
@@ -1298,7 +1298,7 @@
   },
   {
     "seed": "exp-7",
-    "ms": 110,
+    "ms": 89,
     "visits": 7,
     "attempts": [
       {
@@ -1309,12 +1309,12 @@
       }
     ],
     "timings": {
-      "embed": 11,
+      "embed": 18,
       "solidify": 0,
       "realize": 3,
       "enclose": 0,
       "markers": 0,
-      "validate": 79
+      "validate": 56
     },
     "assignment": [
       [
@@ -1419,7 +1419,7 @@
   },
   {
     "seed": "exp-8",
-    "ms": 1651,
+    "ms": 1406,
     "visits": 3859,
     "attempts": [
       {
@@ -1430,12 +1430,12 @@
       }
     ],
     "timings": {
-      "embed": 1461,
+      "embed": 1263,
       "solidify": 0,
-      "realize": 21,
+      "realize": 25,
       "enclose": 0,
       "markers": 0,
-      "validate": 141
+      "validate": 90
     },
     "assignment": [
       [
@@ -1606,7 +1606,7 @@
   },
   {
     "seed": "exp-9",
-    "ms": 122,
+    "ms": 98,
     "visits": 8,
     "attempts": [
       {
@@ -1617,12 +1617,12 @@
       }
     ],
     "timings": {
-      "embed": 11,
+      "embed": 9,
       "solidify": 0,
-      "realize": 7,
+      "realize": 6,
       "enclose": 0,
       "markers": 0,
-      "validate": 84
+      "validate": 66
     },
     "assignment": [
       [
@@ -1730,7 +1730,7 @@
   },
   {
     "seed": "v2-smoke",
-    "ms": 325,
+    "ms": 245,
     "visits": 193,
     "attempts": [
       {
@@ -1741,12 +1741,12 @@
       }
     ],
     "timings": {
-      "embed": 150,
-      "solidify": 1,
-      "realize": 22,
+      "embed": 130,
+      "solidify": 0,
+      "realize": 24,
       "enclose": 0,
       "markers": 0,
-      "validate": 131
+      "validate": 70
     },
     "assignment": [
       [
