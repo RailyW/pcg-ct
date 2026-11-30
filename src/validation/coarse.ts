@@ -317,7 +317,9 @@ export class CoarseWorld {
   private queryId = 0;
   private readonly chunksX: number;
   private readonly reached: Set<string>[];
+  private readonly parents: Array<Map<string, string | undefined>>;
   private readonly violations: boolean[];
+  private readonly violationTargets: Array<string | undefined>;
   private readonly maxJumpReach: number;
   private readonly autoConnect: boolean;
   private nodeJournal: string[] = [];
@@ -340,7 +342,9 @@ export class CoarseWorld {
     this.agent = agent;
     this.units = units;
     this.reached = locks.map(() => new Set<string>());
+    this.parents = locks.map(() => new Map<string, string | undefined>());
     this.violations = locks.map(() => false);
+    this.violationTargets = locks.map(() => undefined);
     this.maxJumpReach = reach(agent.maxDropLayers, agent, units);
     this.autoConnect = autoConnect;
   }
@@ -371,10 +375,12 @@ export class CoarseWorld {
     while (this.violationJournal.length > checkpoint.violations) {
       const index = this.violationJournal.pop() as number;
       this.violations[index] = false;
+      this.violationTargets[index] = undefined;
     }
     while (this.reachedJournal.length > checkpoint.reached) {
       const entry = this.reachedJournal.pop() as [number, string];
       this.reached[entry[0]]?.delete(entry[1]);
+      this.parents[entry[0]]?.delete(entry[1]);
     }
     while (this.nodeJournal.length > checkpoint.nodes) {
       const id = this.nodeJournal.pop() as string;
@@ -621,13 +627,15 @@ export class CoarseWorld {
     return open;
   }
 
-  private markReached(lockIndex: number, id: string): void {
+  private markReached(lockIndex: number, id: string, parent?: string): void {
     const set = this.reached[lockIndex] as Set<string>;
     if (set.has(id)) return;
     set.add(id);
+    (this.parents[lockIndex] as Map<string, string | undefined>).set(id, parent);
     this.reachedJournal.push([lockIndex, id]);
     if (this.isBehind(lockIndex, this.nodes.get(id) as CoarseNode) && !this.violations[lockIndex]) {
       this.violations[lockIndex] = true;
+      this.violationTargets[lockIndex] = id;
       this.violationJournal.push(lockIndex);
     }
   }
@@ -649,22 +657,22 @@ export class CoarseWorld {
     if (this.violations[lockIndex] === true) return;
     const queue: string[] = [];
     const reached = this.reached[lockIndex] as Set<string>;
-    const enqueue = (id: string): void => {
+    const enqueue = (id: string, parent: string): void => {
       const node = this.nodes.get(id);
       if (node === undefined || !this.nodeActive(node, lockIndex)) return;
       if (reached.has(id)) return;
-      this.markReached(lockIndex, id);
+      this.markReached(lockIndex, id, parent);
       queue.push(id);
     };
     for (const [from, edge] of created) {
       if (!reached.has(from)) continue;
-      enqueue(edge.to);
+      enqueue(edge.to, from);
     }
     for (let cursor = 0; cursor < queue.length; cursor += 1) {
       if (this.isViolated(lockIndex)) return;
       const current = queue[cursor] as string;
       for (const edge of this.adjacency.get(current)?.values() ?? []) {
-        enqueue(edge.to);
+        enqueue(edge.to, current);
       }
     }
   }
@@ -675,6 +683,22 @@ export class CoarseWorld {
 
   public allLocksIsolated(): boolean {
     return this.violations.every((value) => !value);
+  }
+
+  /** One entrance-to-behind path recorded by the incremental flood. */
+  public violationPath(lockIndex: number): string[] {
+    const target = this.violationTargets[lockIndex];
+    if (target === undefined) return [];
+    const parents = this.parents[lockIndex] as Map<string, string | undefined>;
+    const path = [target];
+    const seen = new Set(path);
+    while (this.nodes.get(path[0] as string)?.entrance !== true) {
+      const parent = parents.get(path[0] as string);
+      if (parent === undefined || seen.has(parent)) return [];
+      path.unshift(parent);
+      seen.add(parent);
+    }
+    return path;
   }
 
   public pathTo(lockIndex: number, target: string): string[] {

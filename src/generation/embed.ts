@@ -434,11 +434,51 @@ interface SlotCandidates {
   feasibleSlots: EmbedSlot[];
   /** False when MRV stopped after proving this list cannot be the minimum. */
   complete: boolean;
+  conflict: Set<string>;
+  conservative: boolean;
   rejections?: EmbedRejectionCounts;
 }
 
 function emptyRejectionCounts(): EmbedRejectionCounts {
   return { isolation: 0, occupied: 0, noTemplate: 0 };
+}
+
+/** Exact CBJ conflict from one monotone R3-2 violation path. */
+export function coarseViolationConflict(
+  world: CoarseWorld,
+  edges: ReadonlyMap<string, MissionEdge>,
+  depths: ReadonlyMap<string, number>,
+  currentNode: string,
+): Set<string> | undefined {
+  for (let lockIndex = 0; lockIndex < world.locks.length; lockIndex += 1) {
+    if (!world.isViolated(lockIndex)) continue;
+    const path = world.violationPath(lockIndex);
+    if (path.length === 0) return undefined;
+    const conflict = new Set<string>();
+    for (const id of path) {
+      const node = world.nodes.get(id);
+      if (node === undefined) return undefined;
+      if (node.kind === 'base' || node.entrance === true) continue;
+      let owner: string | undefined;
+      if (node.edgeId !== undefined) {
+        const edge = edges.get(node.edgeId);
+        if (edge === undefined) return undefined;
+        const fromDepth = edge.from === currentNode ? Number.POSITIVE_INFINITY : depths.get(edge.from);
+        const toDepth = edge.to === currentNode ? Number.POSITIVE_INFINITY : depths.get(edge.to);
+        if (fromDepth === undefined || toDepth === undefined) return undefined;
+        owner = fromDepth >= toDepth ? edge.from : edge.to;
+      } else if (node.zoneId === currentNode) {
+        owner = currentNode;
+      } else if (node.zoneId !== undefined && depths.has(node.zoneId)) {
+        owner = node.zoneId;
+      } else {
+        return undefined;
+      }
+      if (owner !== currentNode) conflict.add(owner);
+    }
+    return conflict;
+  }
+  return undefined;
 }
 
 function assignmentPathKey(assignment: EmbedAssignment): string {
@@ -523,6 +563,9 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     conservativeConflictSets: 0,
     coveredDropIsolation: 0,
     coveredDropSources: {},
+    r3ConflictSets: 0,
+    r3ConflictSetSize: 0,
+    r3PathFallbacks: 0,
   };
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
 
@@ -690,11 +733,11 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     return { slots: domain, complete, conflict, conservative };
   };
 
-  const recordCompleteEmpty = (result: SlotCandidates): void => {
+  const recordCompleteEmpty = (result: SlotCandidates, inheritedConservative = false): void => {
     if (!trackRejections) return;
     searchReport.completeCandidatesEmpty += 1;
     searchReport.conflictSets += 1;
-    searchReport.conservativeConflictSets += 1;
+    if (result.conservative || inheritedConservative) searchReport.conservativeConflictSets += 1;
     const rejections = result.rejections;
     if (rejections === undefined) return;
     searchReport.rejections.isolation += rejections.isolation;
@@ -709,14 +752,12 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const sources = new Set<string>();
     for (let lockIndex = 0; lockIndex < coarseLocks(ctx).length; lockIndex += 1) {
       if (!world.isViolated(lockIndex)) continue;
-      for (const behind of world.behindReached(lockIndex)) {
-        const path = world.pathTo(lockIndex, behind.id);
-        const entry = path.findIndex((id) => world.nodes.get(id)?.edgeId === edgeId);
-        if (entry < 0) continue;
-        counted = true;
-        const external = entry === 0 ? undefined : world.nodes.get(path[entry - 1] as string);
-        sources.add(external?.kind ?? 'entrance');
-      }
+      const path = world.violationPath(lockIndex);
+      const entry = path.findIndex((id) => world.nodes.get(id)?.edgeId === edgeId);
+      if (entry < 0) continue;
+      counted = true;
+      const external = entry === 0 ? undefined : world.nodes.get(path[entry - 1] as string);
+      sources.add(external?.kind ?? 'entrance');
     }
     if (!counted) return;
     searchReport.coveredDropIsolation += 1;
@@ -735,6 +776,26 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const feasibleSlots: EmbedSlot[] = [];
     const rejections = trackRejections ? emptyRejectionCounts() : undefined;
     let complete = true;
+    const allAssigned = new Set(state.assignment.keys());
+    const conflict = new Set<string>();
+    let conservative = false;
+    const includeAllAssigned = (target: Set<string>): void => {
+      for (const id of allAssigned) target.add(id);
+    };
+    const includeIsolationConflict = (target: Set<string>): boolean => {
+      const exact = coarseViolationConflict(world, edgeById, state.depths, node.id);
+      if (trackRejections) {
+        searchReport.r3ConflictSets += 1;
+        searchReport.r3ConflictSetSize += (exact ?? allAssigned).size;
+        if (exact === undefined) searchReport.r3PathFallbacks += 1;
+      }
+      if (exact !== undefined) {
+        for (const id of exact) target.add(id);
+        return false;
+      }
+      includeAllAssigned(target);
+      return true;
+    };
     // A node with assigned neighbours only needs slots that can carry every
     // edge to them; without one, every slot is still possible (2-E).
     const assignedSlots: EmbedSlot[] = [];
@@ -746,6 +807,21 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       ? slots
       : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other))));
     for (const slot of nodeSlots) {
+      const slotConflict = new Set<string>();
+      let slotConservative = false;
+      const mergeSlotConflict = (): void => {
+        if (slotConflict.size === 0) {
+          includeAllAssigned(slotConflict);
+          slotConservative = true;
+        }
+        for (const id of slotConflict) conflict.add(id);
+        conservative ||= slotConservative;
+      };
+      const rejectConservatively = (): void => {
+        includeAllAssigned(slotConflict);
+        slotConservative = true;
+        mergeSlotConflict();
+      };
       const tiers = state.columnTiers.get(slot.column);
       let occupied = false;
       if (tiers !== undefined) {
@@ -758,6 +834,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       }
       if (occupied) {
         if (rejections !== undefined) rejections.occupied += 1;
+        rejectConservatively();
         continue;
       }
       for (const edge of incident.get(node.id) as MissionEdge[]) {
@@ -779,6 +856,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       }
       if (occupied) {
         if (rejections !== undefined) rejections.noTemplate += 1;
+        rejectConservatively();
         continue;
       }
       const zone = assignZone(node, slot);
@@ -788,8 +866,10 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       addCoarseZone(world, ctx, zone, choiceFor(zone));
       if (!world.allLocksIsolated()) {
         if (rejections !== undefined) rejections.isolation += 1;
+        slotConservative = includeIsolationConflict(slotConflict) || slotConservative;
         world.rollback(zoneCheckpoint);
         unassignZone(node);
+        mergeSlotConflict();
         continue;
       }
       let edges = incident.get(node.id) as MissionEdge[];
@@ -843,6 +923,10 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
           }).sort((left, right) => left.tie - right.tie || left.signature.localeCompare(right.signature));
           return ranked.map((entry) => entry.plan);
         })();
+        if (ordered.length === 0) {
+          includeAllAssigned(slotConflict);
+          slotConservative = true;
+        }
         for (const plan of ordered) {
           const planCheckpoint = world.begin();
           added.push(plan);
@@ -852,9 +936,12 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
           localPorts.add(portKey(plan.placement.toPort));
           addCoarseConnection(world, plan, plan.covered, enclosedZoneIds, coarseConnections);
           const isolated = world.allLocksIsolated();
-          if (!isolated && rejections !== undefined) {
-            rejections.isolation += 1;
-            recordCoveredDropRejection(world, plan);
+          if (!isolated) {
+            if (rejections !== undefined) {
+              rejections.isolation += 1;
+              recordCoveredDropRejection(world, plan);
+            }
+            slotConservative = includeIsolationConflict(slotConflict) || slotConservative;
           }
           if (isolated && combine(index + 1)) return true;
           localPorts.delete(portKey(plan.placement.fromPort));
@@ -866,7 +953,8 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
         }
         return false;
       };
-      if (combine(0) && selectedAdded !== undefined) {
+      const accepted = combine(0) && selectedAdded !== undefined;
+      if (accepted) {
         const chosen = selectedAdded as PlacedConnection[];
         const connectionMap = new Map(state.connections);
         for (const connection of chosen) connectionMap.set(connection.placement.edge.id, connection);
@@ -889,13 +977,14 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       world.rollback(connectionsCheckpoint);
       world.rollback(zoneCheckpoint);
       unassignZone(node);
+      if (!accepted) mergeSlotConflict();
       if (stopAfter !== undefined && candidates.length > stopAfter) {
         complete = false;
         break;
       }
     }
     candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
-    return { candidates, feasibleSlots, complete, ...(rejections === undefined ? {} : { rejections }) };
+    return { candidates, feasibleSlots, complete, conflict, conservative, ...(rejections === undefined ? {} : { rejections }) };
   };
 
   const apply = (node: MissionNode, candidate: SlotCandidate): CoarseCheckpoint => {
@@ -955,13 +1044,14 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const nextInherited = new Map<string, StructuralDomain>();
     let chosen: MissionNode | undefined;
     let chosenDomain: StructuralDomain | undefined;
+    let chosenResult: SlotCandidates | undefined;
     let chosenCandidates: SlotCandidate[] = [];
     if (state.assignment.size === 0) {
       chosen = unassigned.find((node) => node.role === 'entrance') ?? unassigned[0];
       if (chosen === undefined) return { solved: false, conflict: new Set() };
-      const result = candidatesFor(chosen, inherited?.get(chosen.id)?.slots);
-      chosenCandidates = result.candidates;
-      if (chosenCandidates.length === 0) recordCompleteEmpty(result);
+      chosenResult = candidatesFor(chosen, inherited?.get(chosen.id)?.slots);
+      chosenCandidates = chosenResult.candidates;
+      if (chosenCandidates.length === 0) recordCompleteEmpty(chosenResult);
     } else {
       let bestDepth = Number.POSITIVE_INFINITY;
       for (const node of unassigned) {
@@ -987,11 +1077,15 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
         }
       }
       if (chosen === undefined || chosenDomain === undefined) return { solved: false, conflict: assignedConflict() };
-      const result = candidatesFor(chosen, chosenDomain.slots);
-      chosenCandidates = result.candidates;
-      if (chosenCandidates.length === 0) recordCompleteEmpty(result);
+      chosenResult = candidatesFor(chosen, chosenDomain.slots);
+      chosenCandidates = chosenResult.candidates;
+      if (chosenCandidates.length === 0) recordCompleteEmpty(chosenResult, chosenDomain.conservative);
     }
-    if (chosenCandidates.length === 0) return { solved: false, conflict: assignedConflict() };
+    if (chosenCandidates.length === 0) {
+      const conflict = new Set(chosenDomain?.conflict ?? []);
+      for (const id of chosenResult?.conflict ?? []) conflict.add(id);
+      return { solved: false, conflict: conflict.size === 0 ? assignedConflict() : conflict };
+    }
     const conflict = new Set(chosenDomain?.conflict ?? []);
     for (const candidate of chosenCandidates) {
       const checkpoint = apply(chosen, candidate);

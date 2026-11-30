@@ -47,6 +47,7 @@ export interface EmbedAttemptRecord {
   index: number;
   status: 'ok' | 'embed' | 'shortcut-count' | 'pattern-shortcut';
   visits: number;
+  ms: number;
   degradation?: string;
 }
 
@@ -82,6 +83,9 @@ export interface EmbedSearchReport {
   conservativeConflictSets: number;
   coveredDropIsolation: number;
   coveredDropSources: Record<string, number>;
+  r3ConflictSets: number;
+  r3ConflictSetSize: number;
+  r3PathFallbacks: number;
 }
 
 export interface StageTimingRecord {

@@ -163,12 +163,14 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
     const embedStarted = performance.now();
     const embedded = embedMission(ctx, rng);
-    ctx.hooks?.onStageTiming?.({ id: 'embed', ms: performance.now() - embedStarted });
+    const embedMs = performance.now() - embedStarted;
+    ctx.hooks?.onStageTiming?.({ id: 'embed', ms: embedMs });
     if (!embedded) {
       ctx.hooks?.onAttempt?.({
         index,
         status: 'embed',
         visits: ctx.embedVisits,
+        ms: embedMs,
         ...(degradation === undefined ? {} : { degradation: degradation.feature }),
       });
       return { status: 'embed', plan };
@@ -189,6 +191,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       index,
       status: selection.status,
       visits: ctx.embedVisits,
+      ms: performance.now() - embedStarted,
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
     const effective = selection.status === 'shortcut-count' ? 'ok' : selection.status;

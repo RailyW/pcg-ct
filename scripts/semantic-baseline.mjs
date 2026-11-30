@@ -16,19 +16,36 @@ for (const seed of SEEDS) {
   let coarse;
   const started = performance.now();
   const result = generateDiorama(seed, {}, {
-    onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, degradation: record.degradation ?? null }); },
+    onAttempt(record) { attempts.push({ index: record.index, status: record.status, visits: record.visits, ms: record.ms, degradation: record.degradation ?? null }); },
     onCoarseReport(report) { coarse = report; },
     onEmbedSearch(report) { embedReports.push(report); },
     onStageTiming(record) { timings[record.id] = (timings[record.id] ?? 0) + record.ms; },
   });
   const ms = Math.round(performance.now() - started);
   const layout = result.layout;
-  const embedSearch = { backjumps: 0, backjumpLevels: 0, conflictSets: 0, conservativeConflictSets: 0 };
+  const embedSearch = {
+    backjumps: 0,
+    backjumpLevels: 0,
+    conflictSets: 0,
+    conservativeConflictSets: 0,
+    coveredDropIsolation: 0,
+    coveredDropSources: {},
+    r3ConflictSets: 0,
+    r3ConflictSetSize: 0,
+    r3PathFallbacks: 0,
+  };
   for (const report of embedReports) {
     embedSearch.backjumps += report.backjumps;
     embedSearch.backjumpLevels += report.backjumpLevels;
     embedSearch.conflictSets += report.conflictSets;
     embedSearch.conservativeConflictSets += report.conservativeConflictSets;
+    embedSearch.coveredDropIsolation += report.coveredDropIsolation;
+    for (const [kind, count] of Object.entries(report.coveredDropSources)) {
+      embedSearch.coveredDropSources[kind] = (embedSearch.coveredDropSources[kind] ?? 0) + count;
+    }
+    embedSearch.r3ConflictSets += report.r3ConflictSets;
+    embedSearch.r3ConflictSetSize += report.r3ConflictSetSize;
+    embedSearch.r3PathFallbacks += report.r3PathFallbacks;
   }
   rows.push({
     seed,
@@ -40,6 +57,8 @@ for (const seed of SEEDS) {
       ...embedSearch,
       averageBackjumpLevels: embedSearch.backjumps === 0 ? 0 : embedSearch.backjumpLevels / embedSearch.backjumps,
       conservativeConflictRatio: embedSearch.conflictSets === 0 ? 0 : embedSearch.conservativeConflictSets / embedSearch.conflictSets,
+      averageR3ConflictSetSize: embedSearch.r3ConflictSets === 0 ? 0 : embedSearch.r3ConflictSetSize / embedSearch.r3ConflictSets,
+      r3PathFallbackRatio: embedSearch.r3ConflictSets === 0 ? 0 : embedSearch.r3PathFallbacks / embedSearch.r3ConflictSets,
     },
     assignment: layout.zones.map((zone) => [zone.id, zone.tier, zone.aabb.min.x, zone.aabb.min.z]).sort(),
     enclosure: layout.zones.map((zone) => [zone.id, zone.enclosure]).sort(),
