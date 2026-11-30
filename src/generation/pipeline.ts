@@ -43,11 +43,27 @@ export interface PassTrace {
   state: string;
 }
 
+export interface PlanAttemptTrace {
+  index: number;
+  status: ShortcutSelectionStatus | 'embed';
+  plan: string;
+  controls: MissionPlanParams;
+  degradation?: Degradation;
+  planDegradations: Degradation[];
+}
+
+export interface GenerationTrace {
+  /** Final successful plan; identical to the `plan` entry in `passes`. */
+  plan: string;
+  passes: PassTrace[];
+  attempts: PlanAttemptTrace[];
+}
+
 export interface GenerationResult {
   layout: DioramaLayout;
   report: ValidationReport;
   diagnostics: Diagnostic[];
-  trace: PassTrace[];
+  trace: GenerationTrace;
 }
 
 export function createGenerationContext(
@@ -148,7 +164,7 @@ interface PlanAttempt {
   shortcuts?: string;
 }
 
-function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
+function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): CoarsePlanResult {
   const initial: MissionPlanParams = {
     cycleCount: ctx.params.cycleCount,
     lockCount: ctx.params.lockCount,
@@ -160,6 +176,16 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
     applyPlan(ctx, rng, controls);
     const plan = snapshot(ctx);
     const planDegradations = [...(ctx.planDegradations ?? [])];
+    const attemptTrace = {
+      index: attempts.length,
+      plan,
+      controls: {
+        ...controls,
+        ...(controls.patternLimits === undefined ? {} : { patternLimits: { ...controls.patternLimits } }),
+      },
+      ...(degradation === undefined ? {} : { degradation: { ...degradation } }),
+      planDegradations: planDegradations.map((shortfall) => ({ ...shortfall })),
+    };
     if (degradation !== undefined) ctx.validation.degradations.push(degradation);
     const embedStarted = ctx.hooks?.now?.() ?? 0;
     const embedded = embedMission(ctx, rng);
@@ -174,6 +200,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
         embedMs,
         ...(degradation === undefined ? {} : { degradation: degradation.feature }),
       });
+      attempts.push({ ...attemptTrace, status: 'embed' });
       return { status: 'embed', plan };
     }
     const embed = snapshot(ctx);
@@ -197,6 +224,7 @@ function planEmbedAndShortcuts(ctx: GenContext): CoarsePlanResult {
       ...(degradation === undefined ? {} : { degradation: degradation.feature }),
     });
     const effective = selection.status === 'shortcut-count' ? 'ok' : selection.status;
+    attempts.push({ ...attemptTrace, status: effective });
     if (effective === 'ok') {
       // Plan shortfalls are recorded where the plan is produced. A retry that
       // already degraded the same feature owns the record for this attempt.
@@ -268,18 +296,19 @@ export function generateDiorama(
   hooks?: GenerationHooks,
 ): GenerationResult {
   const ctx = createGenerationContext(seed, overrides, hooks);
-  const trace: PassTrace[] = [];
+  const passes: PassTrace[] = [];
+  const attempts: PlanAttemptTrace[] = [];
   footprintPass.run(ctx);
-  trace.push({ id: 'footprint', state: snapshot(ctx) });
-  const coarse = planEmbedAndShortcuts(ctx);
-  trace.push({ id: 'plan', state: coarse.plan });
-  trace.push({ id: 'embed', state: coarse.embed });
-  trace.push({ id: 'shortcuts', state: coarse.shortcuts });
+  passes.push({ id: 'footprint', state: snapshot(ctx) });
+  const coarse = planEmbedAndShortcuts(ctx, attempts);
+  passes.push({ id: 'plan', state: coarse.plan });
+  passes.push({ id: 'embed', state: coarse.embed });
+  passes.push({ id: 'shortcuts', state: coarse.shortcuts });
   for (const pass of [solidifyPass, realizePass, enclosePass, markersPass, validatePass]) {
     const started = ctx.hooks?.now?.() ?? 0;
     pass.run(ctx);
     ctx.hooks?.onStageTiming?.({ id: pass.id, ms: (ctx.hooks?.now?.() ?? 0) - started });
-    trace.push({ id: pass.id, state: snapshot(ctx) });
+    passes.push({ id: pass.id, state: snapshot(ctx) });
   }
   if (ctx.hooks?.onCoarseReport !== undefined || ctx.hooks?.onCoarseWorld !== undefined) {
     const world = buildCoarseWorld(ctx, {
@@ -300,5 +329,10 @@ export function generateDiorama(
     });
   }
   const report = ctx.validationReport ?? validateScene(validationScene(ctx));
-  return { layout: contextToLayout(ctx, seed), report, diagnostics: ctx.diagnostics, trace };
+  return {
+    layout: contextToLayout(ctx, seed),
+    report,
+    diagnostics: ctx.diagnostics,
+    trace: { plan: coarse.plan, passes, attempts },
+  };
 }

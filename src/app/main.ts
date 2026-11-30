@@ -106,7 +106,7 @@ function applyLayout(layout: DioramaLayout): void {
   Object.assign(params, layout.params);
   state.seed = layout.seed;
   gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
-  applyResult({ layout, report, diagnostics: report.diagnostics, trace: [] });
+  applyResult({ layout, report, diagnostics: report.diagnostics, trace: { plan: '', passes: [], attempts: [] } });
 }
 
 function importLayout(json: string): void {

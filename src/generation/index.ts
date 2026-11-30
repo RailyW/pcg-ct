@@ -22,6 +22,8 @@ export {
   createGenerationContext,
   generateDiorama,
   type GenerationResult,
+  type GenerationTrace,
+  type PlanAttemptTrace,
   type PassTrace,
 } from './pipeline';
 export { realizePass } from './realize';
