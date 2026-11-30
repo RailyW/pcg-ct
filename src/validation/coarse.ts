@@ -55,6 +55,11 @@ export interface CoarseEdge {
   reachOnly: boolean;
 }
 
+export interface CoarseFragment {
+  nodes: readonly CoarseNode[];
+  edges: ReadonlyArray<{ from: string; edge: CoarseEdge }>;
+}
+
 export interface CoarseLock {
   id: string;
   /** Stage of the zone this lock protects. */
@@ -68,6 +73,8 @@ export interface CoarseCheckpoint {
 }
 
 interface MutableEdge extends CoarseEdge {}
+
+const COARSE_CHUNK_SIZE = 3;
 
 function gatesOpen(gate: CoarseGate | undefined, stage: number): boolean {
   if (gate === undefined) return true;
@@ -83,8 +90,10 @@ export class CoarseWorld {
   private readonly dimsX: number;
   private readonly dimsZ: number;
   private readonly adjacency = new Map<string, Map<string, MutableEdge>>();
-  /** Spatial index over 8x8 cell chunks; nodes span every chunk of their bbox. */
-  private readonly chunkIndex = new Map<number, Set<string>>();
+  /** Spatial index over 3x3 cell chunks; nodes span every chunk of their bbox. */
+  private readonly chunkIndex: Array<Set<CoarseNode> | undefined>;
+  private readonly queryMarks = new WeakMap<CoarseNode, number>();
+  private queryId = 0;
   private readonly chunksX: number;
   private readonly reached: Set<string>[];
   private readonly violations: boolean[];
@@ -101,7 +110,8 @@ export class CoarseWorld {
   ) {
     this.dimsX = dims.x;
     this.dimsZ = dims.z;
-    this.chunksX = Math.ceil(dims.x / 8);
+    this.chunksX = Math.ceil(dims.x / COARSE_CHUNK_SIZE);
+    this.chunkIndex = new Array(this.chunksX * Math.ceil(dims.z / COARSE_CHUNK_SIZE));
     this.locks = locks;
     this.agent = agent;
     this.units = units;
@@ -148,27 +158,32 @@ export class CoarseWorld {
       this.adjacency.delete(id);
     }
     this.forEachChunk(node.minX, node.minZ, node.maxX, node.maxZ, (key) => {
-      const bucket = this.chunkIndex.get(key);
+      const bucket = this.chunkIndex[key];
       if (bucket === undefined) return;
-      bucket.delete(id);
-      if (bucket.size === 0) this.chunkIndex.delete(key);
+      bucket.delete(node);
+      if (bucket.size === 0) this.chunkIndex[key] = undefined;
     });
     this.nodes.delete(id);
   }
 
-  public addNode(draft: CoarseNodeDraft): CoarseNode {
+  private insertNode(draft: CoarseNodeDraft, prepared = false): CoarseNode {
     if (this.nodes.has(draft.id)) throw new Error(`Duplicate coarse node ${draft.id}.`);
     if (draft.gate !== undefined && draft.kind !== 'port' && draft.kind !== 'door') {
       throw new Error(`Coarse node ${draft.id} cannot carry a gate on kind ${draft.kind}.`);
     }
-    const node: CoarseNode = { ...draft, enclosed: draft.enclosed === true };
+    const node = prepared ? draft as CoarseNode : { ...draft, enclosed: draft.enclosed === true };
     this.nodes.set(node.id, node);
     this.nodeJournal.push(node.id);
     this.forEachChunk(node.minX, node.minZ, node.maxX, node.maxZ, (key) => {
-      const bucket = this.chunkIndex.get(key);
-      if (bucket === undefined) this.chunkIndex.set(key, new Set([node.id]));
-      else bucket.add(node.id);
+      const bucket = this.chunkIndex[key];
+      if (bucket === undefined) this.chunkIndex[key] = new Set([node]);
+      else bucket.add(node);
     });
+    return node;
+  }
+
+  public addNode(draft: CoarseNodeDraft): CoarseNode {
+    const node = this.insertNode(draft);
     const created = this.connect(node);
     if (node.entrance === true) {
       this.seedEntrance();
@@ -177,6 +192,41 @@ export class CoarseWorld {
       this.extendReach(index, created);
     }
     return node;
+  }
+
+  /** A lock-free world with identical geometry, used to build a pure template fragment. */
+  public createFragmentBuilder(): CoarseWorld {
+    return new CoarseWorld({ x: this.dimsX, z: this.dimsZ }, [], this.agent, this.units);
+  }
+
+  public fragment(): CoarseFragment {
+    const edges: Array<{ from: string; edge: CoarseEdge }> = [];
+    for (const [from, bucket] of this.adjacency) {
+      for (const edge of bucket.values()) edges.push({ from, edge });
+    }
+    return {
+      nodes: [...this.nodes.values()],
+      edges,
+    };
+  }
+
+  /** Append an immutable cached template, then compute edges to the existing world. */
+  public appendFragment(fragment: CoarseFragment): void {
+    const internal = new Set(fragment.nodes.map((node) => node.id));
+    for (const id of internal) {
+      if (this.nodes.has(id)) throw new Error(`Duplicate coarse node ${id}.`);
+    }
+    const inserted = fragment.nodes.map((node) => this.insertNode(node, true));
+    const created: Array<[string, MutableEdge]> = [];
+    for (const { from, edge } of fragment.edges) {
+      const added = this.ensureEdge(from, edge.to, edge.weight, edge.kind, edge.reachOnly, edge);
+      if (added !== undefined) created.push([from, added]);
+    }
+    for (const node of inserted) created.push(...this.connect(node, internal));
+    if (inserted.some((node) => node.entrance === true)) this.seedEntrance();
+    for (let index = 0; index < this.locks.length; index += 1) {
+      this.extendReach(index, created);
+    }
   }
 
   /** Add an explicit edge (template walk chain, zone anchor/port, plaza). */
@@ -220,48 +270,47 @@ export class CoarseWorld {
   }
 
   private forEachChunk(minX: number, minZ: number, maxX: number, maxZ: number, visit: (key: number) => void): void {
-    const firstX = Math.max(0, Math.floor(minX / 8));
-    const lastX = Math.min(this.chunksX - 1, Math.floor((maxX - 1) / 8));
-    const firstZ = Math.max(0, Math.floor(minZ / 8));
-    const lastZ = Math.floor((maxZ - 1) / 8);
+    const firstX = Math.max(0, Math.floor(minX / COARSE_CHUNK_SIZE));
+    const lastX = Math.min(this.chunksX - 1, Math.floor((maxX - 1) / COARSE_CHUNK_SIZE));
+    const firstZ = Math.max(0, Math.floor(minZ / COARSE_CHUNK_SIZE));
+    const lastZ = Math.floor((maxZ - 1) / COARSE_CHUNK_SIZE);
     for (let z = firstZ; z <= lastZ; z += 1) {
       for (let x = firstX; x <= lastX; x += 1) visit(x + this.chunksX * z);
     }
   }
 
-  private connect(node: CoarseNode): Array<[string, MutableEdge]> {
+  private connect(node: CoarseNode, excluded?: ReadonlySet<string>): Array<[string, MutableEdge]> {
     const created: Array<[string, MutableEdge]> = [];
-    const candidates = new Set<string>();
     const expand = Math.max(1, this.maxJumpReach);
-    this.forEachChunk(
-      Math.max(0, node.minX - expand),
-      Math.max(0, node.minZ - expand),
-      Math.min(this.dimsX, node.maxX + expand),
-      Math.min(this.dimsZ, node.maxZ + expand),
-      (key) => {
-        for (const id of this.chunkIndex.get(key) ?? []) {
-          if (id !== node.id) candidates.add(id);
-        }
-      },
-    );
-    for (const id of candidates) {
-      const other = this.nodes.get(id);
-      if (other === undefined) continue;
-      if (node.kind === 'base' && other.kind === 'base') continue;
+    this.queryId += 1;
+    const queryId = this.queryId;
+    const connectCandidate = (other: CoarseNode): void => {
+      if (other === node || excluded?.has(other.id) === true || this.queryMarks.get(other) === queryId) return;
+      this.queryMarks.set(other, queryId);
+      if (node.kind === 'base' && other.kind === 'base') return;
       const touching = coarseHorizontalGap(node, other) === 0;
       if (touching && node.y === other.y && this.walkAdjacencyAllowed(node, other)) {
         created.push(...this.addEdge(node.id, other.id, 1, 'walk', false));
         created.push(...this.addEdge(other.id, node.id, 1, 'walk', false));
       }
       const distance = coarseJumpDistance(node, other);
-      if (distance < 2 || distance > this.maxJumpReach) continue;
+      if (distance < 2 || distance > this.maxJumpReach) return;
       if (this.jumpAllowed(node, other, distance)) {
         created.push(...this.addEdge(node.id, other.id, distance, 'jump', false));
       }
       if (this.jumpAllowed(other, node, distance)) {
         created.push(...this.addEdge(other.id, node.id, distance, 'jump', false));
       }
-    }
+    };
+    this.forEachChunk(
+      Math.max(0, node.minX - expand),
+      Math.max(0, node.minZ - expand),
+      Math.min(this.dimsX, node.maxX + expand),
+      Math.min(this.dimsZ, node.maxZ + expand),
+      (key) => {
+        for (const other of this.chunkIndex[key] ?? []) connectCandidate(other);
+      },
+    );
     return created;
   }
 
@@ -287,10 +336,11 @@ export class CoarseWorld {
     weight: number,
     kind: 'walk' | 'jump',
     reachOnly: boolean,
+    prepared?: MutableEdge,
   ): MutableEdge | undefined {
     const bucket = this.adjacency.get(from);
     if (bucket?.has(to) === true) return undefined;
-    const edge: MutableEdge = { to, weight, kind, reachOnly };
+    const edge = prepared ?? { to, weight, kind, reachOnly };
     if (bucket === undefined) this.adjacency.set(from, new Map([[to, edge]]));
     else bucket.set(to, edge);
     return edge;

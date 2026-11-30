@@ -2,7 +2,7 @@ import { DEFAULT_UNITS } from '../core';
 import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { zoneAnchor } from '../core';
 import { CoarseWorld } from '../validation/coarse';
-import type { CoarseGate, CoarseLock } from '../validation/coarse';
+import type { CoarseFragment, CoarseGate, CoarseLock } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
 import { BASE_FLOOR, pointKey } from './templates';
 import type { PlacedConnection } from './templates';
@@ -181,11 +181,14 @@ function distanceFrom(from: GridPoint, surface: { aabb: { min: GridPoint; max: G
   return Math.abs(from.x - nearestX) + Math.abs(from.z - nearestZ) + Math.abs(from.y - surface.y);
 }
 
+export type CoarseConnectionCache = WeakMap<PlacedConnection, Map<number, CoarseFragment>>;
+
 export function addCoarseConnection(
   world: CoarseWorld,
   placed: PlacedConnection,
   covered: boolean,
   enclosedZones: ReadonlySet<string>,
+  cache?: CoarseConnectionCache,
 ): void {
   const edge = placed.placement.edge;
   const fromStage = placed.placement.from.stage;
@@ -199,120 +202,146 @@ export function addCoarseConnection(
   if (edge.kind === 'shortcut') gates.push({ kind: 'shortcut', stage: toStage, edgeId });
   if (gates.length > 1) throw new Error(`Template ${edgeId} cannot carry more than one gate.`);
   const gate = gates[0];
-
-  const ordered = placed.bodyWalkSurfaces
-    .map((surface, index) => ({
-      surface,
-      index,
-      distance: distanceFrom(placed.placement.fromPort.inside[0] as GridPoint, surface),
-    }))
-    .sort((left, right) => left.distance - right.distance || left.index - right.index)
-    .map((entry) => entry.surface);
-  // R4-1: a covered drop keeps its landing cell open; that cell is the mouth a
-  // player falls out of, not part of the sealed body.
-  const dropEndIndex = covered && (placed.template.id === 'dropLedge' || placed.template.id === 'stackDrop')
-    ? ordered.length - 1
-    : -1;
-
-  const bodyIds: string[] = [];
-  for (const [index, surface] of ordered.entries()) {
-    const id = `tpl:${edgeId}:body:${index}`;
-    bodyIds.push(id);
-    world.addNode({
-      id,
-      kind: 'walk',
-      ownerId: edgeId,
-      edgeId,
-      y: surface.y,
-      minX: surface.aabb.min.x,
-      minZ: surface.aabb.min.z,
-      maxX: surface.aabb.max.x,
-      maxZ: surface.aabb.max.z,
-      fromStage,
-      toStage,
-      enclosed: covered && index !== dropEndIndex,
-    });
+  const fromEnclosed = covered && enclosedZones.has(placed.placement.from.id);
+  const toEnclosed = covered && enclosedZones.has(placed.placement.to.id);
+  const cacheKey = (covered ? 4 : 0) | (fromEnclosed ? 2 : 0) | (toEnclosed ? 1 : 0);
+  let byKey = cache?.get(placed);
+  if (byKey === undefined && cache !== undefined) {
+    byKey = new Map();
+    cache.set(placed, byKey);
   }
+  let fragment = byKey?.get(cacheKey);
+  if (fragment === undefined) {
+    const builder = world.createFragmentBuilder();
+    const ordered = placed.bodyWalkSurfaces
+      .map((surface, index) => ({
+        surface,
+        index,
+        distance: distanceFrom(placed.placement.fromPort.inside[0] as GridPoint, surface),
+      }))
+      .sort((left, right) => left.distance - right.distance || left.index - right.index)
+      .map((entry) => entry.surface);
+    // R4-1: a covered drop keeps its landing cell open; that cell is the mouth a
+    // player falls out of, not part of the sealed body.
+    const dropEndIndex = covered && (placed.template.id === 'dropLedge' || placed.template.id === 'stackDrop')
+      ? ordered.length - 1
+      : -1;
 
-  for (const [index, surface] of placed.solidSurfaces.entries()) {
-    world.addNode({
-      id: `tpl:${edgeId}:solid:${index}`,
-      kind: 'solid',
-      ownerId: edgeId,
-      edgeId,
-      y: surface.y,
-      minX: surface.aabb.min.x,
-      minZ: surface.aabb.min.z,
-      maxX: surface.aabb.max.x,
-      maxZ: surface.aabb.max.z,
-    });
-  }
-  for (const [index, surface] of placed.doorSurfaces.entries()) {
-    world.addNode({
-      id: `tpl:${edgeId}:door:${index}`,
-      kind: 'door',
-      ownerId: edgeId,
-      edgeId,
-      y: surface.y,
-      minX: surface.aabb.min.x,
-      minZ: surface.aabb.min.z,
-      maxX: surface.aabb.max.x,
-      maxZ: surface.aabb.max.z,
-      ...(gate === undefined ? {} : { gate }),
-    });
-  }
+    const bodyIds: string[] = [];
+    for (const [index, surface] of ordered.entries()) {
+      const id = `tpl:${edgeId}:body:${index}`;
+      bodyIds.push(id);
+      builder.addNode({
+        id,
+        kind: 'walk',
+        ownerId: edgeId,
+        edgeId,
+        y: surface.y,
+        minX: surface.aabb.min.x,
+        minZ: surface.aabb.min.z,
+        maxX: surface.aabb.max.x,
+        maxZ: surface.aabb.max.z,
+        fromStage,
+        toStage,
+        enclosed: covered && index !== dropEndIndex,
+      });
+    }
 
-  const walkSteps = placed.walkSteps;
+    for (const [index, surface] of placed.solidSurfaces.entries()) {
+      builder.addNode({
+        id: `tpl:${edgeId}:solid:${index}`,
+        kind: 'solid',
+        ownerId: edgeId,
+        edgeId,
+        y: surface.y,
+        minX: surface.aabb.min.x,
+        minZ: surface.aabb.min.z,
+        maxX: surface.aabb.max.x,
+        maxZ: surface.aabb.max.z,
+      });
+    }
+    for (const [index, surface] of placed.doorSurfaces.entries()) {
+      builder.addNode({
+        id: `tpl:${edgeId}:door:${index}`,
+        kind: 'door',
+        ownerId: edgeId,
+        edgeId,
+        y: surface.y,
+        minX: surface.aabb.min.x,
+        minZ: surface.aabb.min.z,
+        maxX: surface.aabb.max.x,
+        maxZ: surface.aabb.max.z,
+        ...(gate === undefined ? {} : { gate }),
+      });
+    }
+
+    const walkSteps = placed.walkSteps;
+    for (const [lane, cell] of placed.placement.fromPort.inside.entries()) {
+      const id = `tpl:${edgeId}:from:${lane}`;
+      builder.addNode({
+        id,
+        kind: 'port',
+        ownerId: edgeId,
+        zoneId: placed.placement.from.id,
+        edgeId,
+        y: cell.y,
+        minX: cell.x,
+        minZ: cell.z,
+        maxX: cell.x + 1,
+        maxZ: cell.z + 1,
+        fromStage,
+        toStage,
+        zoneStage: fromStage,
+        // R4-1: only a covered template's port is part of the closed body. An
+        // open template's port is a hole in the wall, so exterior jump edges may
+        // land there; the gate decides whether the port is active at all.
+        enclosed: fromEnclosed,
+      });
+      if (bodyIds.length > 0) builder.link(id, bodyIds[0] as string, 1, 'walk', false, !oneWay);
+    }
+    for (const [lane, cell] of placed.placement.toPort.inside.entries()) {
+      const id = `tpl:${edgeId}:to:${lane}`;
+      builder.addNode({
+        id,
+        kind: 'port',
+        ownerId: edgeId,
+        zoneId: placed.placement.to.id,
+        edgeId,
+        y: cell.y,
+        minX: cell.x,
+        minZ: cell.z,
+        maxX: cell.x + 1,
+        maxZ: cell.z + 1,
+        fromStage,
+        toStage,
+        zoneStage: toStage,
+        enclosed: toEnclosed,
+        ...(gate === undefined ? {} : { gate }),
+      });
+      if (bodyIds.length > 0) {
+        builder.link(bodyIds[bodyIds.length - 1] as string, id, walkSteps - 1, 'walk', false, !oneWay);
+      }
+    }
+    for (let index = 0; index + 1 < bodyIds.length; index += 1) {
+      builder.link(bodyIds[index] as string, bodyIds[index + 1] as string, 0, 'walk', false, !oneWay);
+    }
+    fragment = builder.fragment();
+    byKey?.set(cacheKey, fragment);
+  }
+  world.appendFragment(fragment);
   for (const [lane, cell] of placed.placement.fromPort.inside.entries()) {
-    const id = `tpl:${edgeId}:from:${lane}`;
-    world.addNode({
-      id,
-      kind: 'port',
-      ownerId: edgeId,
-      zoneId: placed.placement.from.id,
-      edgeId,
-      y: cell.y,
-      minX: cell.x,
-      minZ: cell.z,
-      maxX: cell.x + 1,
-      maxZ: cell.z + 1,
-      fromStage,
-      toStage,
-      zoneStage: fromStage,
-      // R4-1: only a covered template's port is part of the closed body. An
-      // open template's port is a hole in the wall, so exterior jump edges may
-      // land there; the gate decides whether the port is active at all.
-      enclosed: covered && enclosedZones.has(placed.placement.from.id),
-    });
-    world.link(zoneCoarseId(placed.placement.from.id), id, manhattan(zoneAnchor(placed.placement.from), cell));
-    if (bodyIds.length > 0) world.link(id, bodyIds[0] as string, 1, 'walk', false, !oneWay);
+    world.link(
+      zoneCoarseId(placed.placement.from.id),
+      `tpl:${edgeId}:from:${lane}`,
+      manhattan(zoneAnchor(placed.placement.from), cell),
+    );
   }
   for (const [lane, cell] of placed.placement.toPort.inside.entries()) {
-    const id = `tpl:${edgeId}:to:${lane}`;
-    world.addNode({
-      id,
-      kind: 'port',
-      ownerId: edgeId,
-      zoneId: placed.placement.to.id,
-      edgeId,
-      y: cell.y,
-      minX: cell.x,
-      minZ: cell.z,
-      maxX: cell.x + 1,
-      maxZ: cell.z + 1,
-      fromStage,
-      toStage,
-      zoneStage: toStage,
-      enclosed: covered && enclosedZones.has(placed.placement.to.id),
-      ...(gate === undefined ? {} : { gate }),
-    });
-    world.link(zoneCoarseId(placed.placement.to.id), id, manhattan(zoneAnchor(placed.placement.to), cell));
-    if (bodyIds.length > 0) {
-      world.link(bodyIds[bodyIds.length - 1] as string, id, walkSteps - 1, 'walk', false, !oneWay);
-    }
-  }
-  for (let index = 0; index + 1 < bodyIds.length; index += 1) {
-    world.link(bodyIds[index] as string, bodyIds[index + 1] as string, 0, 'walk', false, !oneWay);
+    world.link(
+      zoneCoarseId(placed.placement.to.id),
+      `tpl:${edgeId}:to:${lane}`,
+      manhattan(zoneAnchor(placed.placement.to), cell),
+    );
   }
 }
 
