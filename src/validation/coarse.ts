@@ -1,5 +1,5 @@
 import { DEFAULT_UNITS } from '../core';
-import type { AgentSpec, LayoutUnits } from '../core';
+import type { AgentSpec, LayoutUnits, Zone, ZoneEnclosure } from '../core';
 import { isBehindSurface } from './isolation';
 import { headroomLayers, reach } from './physics';
 
@@ -47,6 +47,21 @@ export interface CoarseNodeDraft {
 
 export interface CoarseNode extends CoarseNodeDraft {
   enclosed: boolean;
+}
+
+/** The floor left after removing a Zone's physical perimeter walls. */
+export function zoneStandingFace(
+  zone: Zone,
+  enclosure: ZoneEnclosure,
+): Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ'> {
+  const inset = enclosure === 'none' ? 0 : 1;
+  return {
+    y: zone.floorY,
+    minX: zone.aabb.min.x + inset,
+    minZ: zone.aabb.min.z + inset,
+    maxX: zone.aabb.max.x - inset,
+    maxZ: zone.aabb.max.z - inset,
+  };
 }
 
 export interface CoarseEdge {

@@ -1,7 +1,7 @@
 import { DEFAULT_UNITS, DOOR_LAYERS } from '../core';
 import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { zoneAnchor } from '../core';
-import { CoarseWorld } from '../validation/coarse';
+import { CoarseWorld, zoneStandingFace } from '../validation/coarse';
 import type {
   CoarseFragment,
   CoarseGate,
@@ -210,11 +210,7 @@ export function addCoarseZone(
     kind: 'zone',
     ownerId: zone.id,
     zoneId: zone.id,
-    y: zone.floorY,
-    minX: zone.aabb.min.x + 1,
-    minZ: zone.aabb.min.z + 1,
-    maxX: zone.aabb.max.x - 1,
-    maxZ: zone.aabb.max.z - 1,
+    ...zoneStandingFace(zone, choice.kind),
     zoneStage: zone.stage,
     enclosed: choice.kind === 'hall',
     entrance: zone.role === 'entrance',
@@ -503,14 +499,16 @@ function configureWalkingDistances(
     attachments: groundAttachments,
   }];
   const elevated = new Map<string, CoarseWalkingPlane>();
+  const elevatedCells = new Map<string, CoarseWalkingCell[]>();
   const elevatedConnectors = new Map<string, CoarsePlaneConnector[]>();
   const mutableAttachments = new Map<string, CoarsePlaneAttachment[]>();
   for (const zone of ctx.zones) {
     const anchor = zoneAnchor(zone);
+    const standing = zoneStandingFace(zone, decisions.enclosure.get(zone.id)?.kind ?? zone.enclosure);
     if (zone.floorY === BASE_FLOOR) {
       groundAttachments.push({ id: zoneCoarseId(zone.id), x: anchor.x, z: anchor.z });
-      for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
-        for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+      for (let z = standing.minZ; z < standing.maxZ; z += 1) {
+        for (let x = standing.minX; x < standing.maxX; x += 1) {
           const code = x + ctx.dims.x * z;
           let cell = groundByCode.get(code);
           if (cell === undefined) {
@@ -524,13 +522,14 @@ function configureWalkingDistances(
       continue;
     }
     const cells: CoarseWalkingCell[] = [];
-    for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
-      for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) cells.push({ x, z, zoneId: zone.id });
+    for (let z = standing.minZ; z < standing.maxZ; z += 1) {
+      for (let x = standing.minX; x < standing.maxX; x += 1) cells.push({ x, z, zoneId: zone.id });
     }
     const attachments: CoarsePlaneAttachment[] = [{ id: zoneCoarseId(zone.id), x: anchor.x, z: anchor.z }];
     const connectors: CoarsePlaneConnector[] = [];
     const id = `zone:${zone.id}:plane`;
     elevated.set(zone.id, { id, y: zone.floorY, cells, connectors, attachments });
+    elevatedCells.set(zone.id, cells);
     elevatedConnectors.set(zone.id, connectors);
     mutableAttachments.set(zone.id, attachments);
   }
@@ -547,6 +546,10 @@ function configureWalkingDistances(
         } else {
           const plane = elevated.get(port.zoneId);
           if (plane !== undefined && plane.y === cell.y) {
+            const cells = elevatedCells.get(port.zoneId) as CoarseWalkingCell[];
+            if (!cells.some((candidate) => candidate.x === cell.x && candidate.z === cell.z)) {
+              cells.push({ x: cell.x, z: cell.z, zoneId: port.zoneId });
+            }
             (mutableAttachments.get(port.zoneId) as CoarsePlaneAttachment[]).push(attachment);
           }
         }

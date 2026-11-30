@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_AGENT_SPEC } from '../src/core';
+import type { Zone } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import type { CoarseReport } from '../src/generation/types';
-import { buildTraversalGraph, findLockBreaches, validationSceneFromLayout } from '../src/validation';
+import { buildTraversalGraph, findLockBreaches, validationSceneFromLayout, zoneStandingFace } from '../src/validation';
+import { CoarseWorld } from '../src/validation/coarse';
 
-const SEEDS = ['exp-0', 'exp-2', 'exp-3', 'exp-4'] as const;
+const SEEDS = ['exp-0', 'exp-2', 'exp-3', 'exp-4', 'exp-5'] as const;
 
 describe('R4-3 voxel and CSG lock verdicts agree', () => {
   it.each(SEEDS)('%s reports no bypass the CSG misses', (seed) => {
@@ -31,4 +34,33 @@ describe('R4-3 voxel and CSG lock verdicts agree', () => {
     // The generator itself must never hand out a layout whose CSG is broken.
     expect(coarse.isolated).toBe(true);
   }, 60_000);
+});
+
+describe('G-1 open Zone standing faces', () => {
+  it('keeps the perimeter that can jump through an open high port into a stage-1 Zone', () => {
+    const open: Zone = {
+      id: 'open', tier: 2, role: 'entrance', stage: 0, support: 'overhang', enclosure: 'none', floorY: 5,
+      aabb: { min: { x: 1, y: 4, z: 1 }, max: { x: 7, y: 5, z: 7 } },
+    };
+    const hall: Zone = {
+      id: 'hall', tier: 2, role: 'lock', stage: 1, support: 'overhang', enclosure: 'hall', floorY: 5,
+      aabb: { min: { x: 8, y: 4, z: 1 }, max: { x: 14, y: 5, z: 7 } },
+    };
+    const world = new CoarseWorld({ x: 30, z: 30 }, [{ id: 'lock', stage: 1 }], DEFAULT_AGENT_SPEC);
+    world.addNode({
+      id: 'zone:open', kind: 'zone', ownerId: open.id, zoneId: open.id, zoneStage: 0, entrance: true,
+      ...zoneStandingFace(open, 'none'),
+    });
+    world.addNode({
+      id: 'zone:hall', kind: 'zone', ownerId: hall.id, zoneId: hall.id, zoneStage: 1, enclosed: true,
+      ...zoneStandingFace(hall, 'hall'),
+    });
+    world.addNode({
+      id: 'high-port', kind: 'port', ownerId: 'oneWay', zoneId: hall.id, edgeId: 'oneWay',
+      y: 5, minX: 8, minZ: 3, maxX: 9, maxZ: 4, zoneStage: 1, fromStage: 1, toStage: 0,
+    });
+    world.link('high-port', 'zone:hall', 1);
+    expect(world.edgesFrom('zone:open').some((edge) => edge.to === 'high-port' && edge.kind === 'jump')).toBe(true);
+    expect(world.allLocksIsolated()).toBe(false);
+  });
 });

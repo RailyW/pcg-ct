@@ -34,4 +34,5 @@ export { reach, headroomLayers, stackGapLayers } from './physics';
 export { solveProgression, solveMissionStages } from './progression';
 export { flood, shortestPath, walkingDistance, walkingPathBetweenZones, zoneAnchorCell } from './search';
 export { findLockBreaches } from './invariants';
+export { zoneStandingFace } from './coarse';
 export type { LockBreach, ProgressionSolve, TraversalGraph, ValidationReport, ValidationScene } from './types';

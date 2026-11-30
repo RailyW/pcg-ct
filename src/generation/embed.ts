@@ -3,7 +3,7 @@ import { searchCovered } from './coverage';
 import { availableTierCount } from './plan';
 import { addCoarseConnection, addCoarseZone, coarseLocks } from './coarse';
 import type { CoarseConnectionCache, EnclosureChoiceFor } from './coarse';
-import { canCoarselyReach, CoarseWorld } from '../validation/coarse';
+import { canCoarselyReach, CoarseWorld, zoneStandingFace } from '../validation/coarse';
 import type { CoarseCheckpoint, CoarseNode } from '../validation/coarse';
 import {
   BASE_FLOOR,
@@ -732,13 +732,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     return rejected ? conflict : undefined;
   };
   const zoneClearanceConflict = (zone: Zone, currentNode: string): ClearanceConflict | undefined => {
-    const faces: ClearanceFace[] = [{
-      y: zone.floorY,
-      minX: zone.aabb.min.x + 1,
-      minZ: zone.aabb.min.z + 1,
-      maxX: zone.aabb.max.x - 1,
-      maxZ: zone.aabb.max.z - 1,
-    }];
+    const faces: ClearanceFace[] = [zoneStandingFace(zone, choiceFor(zone).kind)];
     if (choiceFor(zone).kind === 'hall') {
       faces.push({
         y: zone.floorY + headroomLayers(ctx.agent) + 1,
