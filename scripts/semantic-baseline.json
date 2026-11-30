@@ -1,113 +1,113 @@
 [
   {
     "seed": "exp-0",
-    "ms": 581,
-    "visits": 33,
+    "ms": 556,
+    "visits": 105,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 33,
+        "visits": 105,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 130,
+      "embed": 179,
       "solidify": 1,
       "realize": 37,
       "enclose": 1,
       "markers": 1,
-      "validate": 202
+      "validate": 192
     },
     "assignment": [
       [
         "zone_000",
-        2,
+        1,
         22,
-        13
+        4
       ],
       [
         "zone_001",
-        0,
+        3,
         4,
-        22
+        13
       ],
       [
         "zone_002",
-        3,
-        22,
-        22
+        2,
+        13,
+        4
       ],
       [
         "zone_003",
         0,
         13,
-        22
+        13
       ],
       [
         "zone_004",
         0,
         22,
-        4
+        13
       ],
       [
         "zone_005",
         0,
-        4,
-        4
+        13,
+        22
       ],
       [
         "zone_006",
         0,
         4,
-        13
+        22
       ],
       [
         "zone_007",
         3,
         4,
-        4
+        22
       ],
       [
         "zone_008",
         3,
-        4,
-        13
+        22,
+        22
       ],
       [
         "zone_009",
         3,
-        4,
+        13,
         22
       ],
       [
         "zone_010",
         3,
         13,
-        4
+        13
       ],
       [
         "zone_011",
         3,
         22,
-        4
+        13
       ],
       [
         "zone_012",
         0,
-        13,
-        4
+        22,
+        22
       ],
       [
         "zone_013",
         3,
-        13,
-        22
+        4,
+        4
       ],
       [
         "zone_014",
-        2,
-        13,
+        0,
+        4,
         13
       ]
     ],
@@ -193,46 +193,46 @@
       ]
     },
     "degradations": [],
-    "hash": "8a387147b854d6e721dcec2e308915914a9bf752185ba47cda78348fb56ca49a"
+    "hash": "3107e3e2f4057e4dc07e4ae589894382383a08c0840b32178d23858dd357094d"
   },
   {
     "seed": "exp-1",
-    "ms": 1076,
-    "visits": 1780,
+    "ms": 273,
+    "visits": 88,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 1780,
+        "visits": 88,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 850,
+      "embed": 104,
       "solidify": 0,
-      "realize": 22,
+      "realize": 24,
       "enclose": 0,
       "markers": 0,
-      "validate": 168
+      "validate": 113
     },
     "assignment": [
       [
         "zone_000",
-        1,
-        13,
-        4
-      ],
-      [
-        "zone_001",
-        3,
+        0,
         22,
         13
       ],
       [
+        "zone_001",
+        3,
+        13,
+        22
+      ],
+      [
         "zone_002",
         0,
-        4,
-        13
+        13,
+        4
       ],
       [
         "zone_003",
@@ -242,50 +242,50 @@
       ],
       [
         "zone_004",
-        3,
+        2,
         22,
-        4
+        22
       ],
       [
         "zone_005",
         3,
-        4,
-        13
+        13,
+        4
       ],
       [
         "zone_006",
-        2,
-        4,
-        22
+        3,
+        13,
+        13
       ],
       [
         "zone_007",
         3,
-        13,
-        22
+        4,
+        13
       ],
       [
         "zone_008",
         3,
-        13,
-        13
+        22,
+        4
       ],
       [
         "zone_009",
         3,
-        4,
-        4
+        22,
+        13
       ],
       [
         "zone_010",
         0,
-        4,
+        22,
         4
       ],
       [
         "zone_011",
-        3,
-        22,
+        0,
+        4,
         22
       ],
       [
@@ -369,40 +369,40 @@
       ]
     },
     "degradations": [],
-    "hash": "38f0e10791442f8483f69cf70b824755eba2a5cdf130938b75ce82da584fce43"
+    "hash": "cf29929486a02ecaea2d27c4dc85deca1e0f903c64b4a8183c8f6a2ecd3f489f"
   },
   {
     "seed": "exp-2",
-    "ms": 242,
-    "visits": 132,
+    "ms": 203,
+    "visits": 43,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 132,
+        "visits": 43,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 118,
+      "embed": 57,
       "solidify": 0,
-      "realize": 22,
+      "realize": 28,
       "enclose": 0,
       "markers": 0,
-      "validate": 71
+      "validate": 92
     },
     "assignment": [
       [
         "zone_000",
         2,
-        4,
-        4
+        13,
+        13
       ],
       [
         "zone_001",
         3,
         4,
-        22
+        4
       ],
       [
         "zone_002",
@@ -420,11 +420,11 @@
         "zone_004",
         0,
         13,
-        4
+        22
       ],
       [
         "zone_005",
-        1,
+        0,
         22,
         13
       ],
@@ -432,49 +432,49 @@
         "zone_006",
         0,
         13,
-        22
+        4
       ],
       [
         "zone_007",
         3,
         22,
-        22
+        4
       ],
       [
         "zone_008",
         3,
-        13,
+        22,
         13
       ],
       [
         "zone_009",
-        3,
-        13,
-        22
+        0,
+        22,
+        4
       ],
       [
         "zone_010",
         3,
         22,
-        4
+        22
       ],
       [
         "zone_011",
         3,
         13,
-        4
+        22
       ],
       [
         "zone_012",
         0,
-        13,
-        13
+        22,
+        22
       ],
       [
         "zone_013",
         0,
         4,
-        22
+        4
       ]
     ],
     "enclosure": [
@@ -555,116 +555,98 @@
       ]
     },
     "degradations": [],
-    "hash": "803e5d21243db8889409a65fbbf011dd6c0a9a3a1af5d1d8fd54f8bf72740921"
+    "hash": "a5e7d5394f9de95b713d1cd197e1c6baac7f9a8f447702edd9819ae7b04725b9"
   },
   {
     "seed": "exp-3",
-    "ms": 200,
-    "visits": 40,
+    "ms": 696,
+    "visits": 780,
     "attempts": [
       {
         "index": 1,
-        "status": "shortcut-count",
-        "visits": 40,
+        "status": "pattern-shortcut",
+        "visits": 356,
         "degradation": null
+      },
+      {
+        "index": 2,
+        "status": "ok",
+        "visits": 780,
+        "degradation": "shortcutLoop"
       }
     ],
     "timings": {
-      "embed": 68,
+      "embed": 568,
       "solidify": 0,
-      "realize": 27,
+      "realize": 22,
       "enclose": 0,
       "markers": 0,
-      "validate": 68
+      "validate": 80
     },
     "assignment": [
       [
         "zone_000",
-        2,
+        0,
         13,
-        22
+        13
       ],
       [
         "zone_001",
-        3,
-        22,
-        4
-      ],
-      [
-        "zone_002",
         0,
         4,
         22
+      ],
+      [
+        "zone_002",
+        1,
+        4,
+        13
       ],
       [
         "zone_003",
         0,
-        4,
-        4
+        22,
+        22
       ],
       [
         "zone_004",
         0,
-        22,
-        4
+        13,
+        22
       ],
       [
         "zone_005",
-        2,
+        3,
         22,
         22
       ],
       [
         "zone_006",
-        0,
-        22,
-        13
+        3,
+        13,
+        22
       ],
       [
         "zone_007",
-        3,
-        13,
-        4
-      ],
-      [
-        "zone_008",
-        3,
-        4,
-        4
-      ],
-      [
-        "zone_009",
-        0,
-        13,
-        4
-      ],
-      [
-        "zone_010",
-        3,
-        4,
-        13
-      ],
-      [
-        "zone_011",
         3,
         4,
         22
       ],
       [
-        "zone_012",
-        0,
-        4,
+        "zone_008",
+        3,
+        22,
         13
       ],
       [
-        "zone_013",
-        0,
+        "zone_009",
+        3,
         13,
         13
       ],
       [
-        "zone_014",
-        3,
+        "zone_010",
+        0,
         22,
         13
       ]
@@ -692,7 +674,7 @@
       ],
       [
         "zone_005",
-        "none"
+        "hall"
       ],
       [
         "zone_006",
@@ -700,11 +682,11 @@
       ],
       [
         "zone_007",
-        "hall"
+        "none"
       ],
       [
         "zone_008",
-        "none"
+        "hall"
       ],
       [
         "zone_009",
@@ -712,39 +694,23 @@
       ],
       [
         "zone_010",
-        "hall"
-      ],
-      [
-        "zone_011",
-        "none"
-      ],
-      [
-        "zone_012",
-        "none"
-      ],
-      [
-        "zone_013",
-        "none"
-      ],
-      [
-        "zone_014",
         "none"
       ]
     ],
     "covered": [
-      "edge_009_oneWay",
-      "edge_014_oneWay"
+      "edge_007_oneWay",
+      "edge_012_oneWay"
     ],
     "coarse": {
       "isolated": true,
       "locks": [
         {
-          "edgeId": "edge_008_locked",
+          "edgeId": "edge_006_locked",
           "stage": 1,
           "violated": false
         },
         {
-          "edgeId": "edge_013_locked",
+          "edgeId": "edge_011_locked",
           "stage": 1,
           "violated": false
         }
@@ -752,112 +718,112 @@
     },
     "degradations": [
       {
-        "feature": "shortcut",
-        "requested": 2,
-        "realized": 1,
-        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
+        "feature": "shortcutLoop",
+        "requested": 1,
+        "realized": 0,
+        "reason": "Embedding or shortcut selection failed under the fixed generation rules."
       }
     ],
-    "hash": "8b19a06b90339d544cbba1f5f367e42864e5598cb19d35cf89825c8e55c5a85e"
+    "hash": "702f0c13f885456aba71f7c0ab038088adbfd25bb878237edd9c55eb4662acb7"
   },
   {
     "seed": "exp-4",
-    "ms": 171,
-    "visits": 32,
+    "ms": 578,
+    "visits": 1270,
     "attempts": [
       {
         "index": 1,
-        "status": "ok",
-        "visits": 32,
+        "status": "shortcut-count",
+        "visits": 1270,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 34,
+      "embed": 447,
       "solidify": 0,
-      "realize": 23,
+      "realize": 20,
       "enclose": 0,
       "markers": 0,
-      "validate": 90
+      "validate": 77
     },
     "assignment": [
       [
         "zone_000",
-        3,
+        0,
         4,
-        22
+        13
       ],
       [
         "zone_001",
         0,
         4,
-        13
+        22
       ],
       [
         "zone_002",
-        0,
+        3,
         4,
-        22
+        13
       ],
       [
         "zone_003",
         0,
         13,
-        22
+        13
       ],
       [
         "zone_004",
-        1,
+        0,
         22,
-        13
+        22
       ],
       [
         "zone_005",
         0,
         13,
-        13
+        22
       ],
       [
         "zone_006",
         3,
-        13,
-        13
+        22,
+        22
       ],
       [
         "zone_007",
         3,
-        22,
-        4
+        13,
+        22
       ],
       [
         "zone_008",
-        1,
-        13,
-        4
+        3,
+        4,
+        22
       ],
       [
         "zone_009",
         3,
         22,
-        22
+        13
       ],
       [
         "zone_010",
         3,
         13,
-        22
+        13
       ],
       [
         "zone_011",
         0,
         22,
-        22
+        13
       ],
       [
         "zone_012",
-        3,
+        2,
         4,
-        13
+        4
       ]
     ],
     "enclosure": [
@@ -915,9 +881,7 @@
       ]
     ],
     "covered": [
-      "edge_008_oneWay",
-      "edge_013_oneWay",
-      "edge_shortcut_zone_006_zone_012"
+      "edge_008_oneWay"
     ],
     "coarse": {
       "isolated": true,
@@ -934,40 +898,47 @@
         }
       ]
     },
-    "degradations": [],
-    "hash": "4d654dfefb22942947584cf62bfe7b6f9b12c12300d771ad5013302645a68a9d"
+    "degradations": [
+      {
+        "feature": "shortcut",
+        "requested": 2,
+        "realized": 1,
+        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
+      }
+    ],
+    "hash": "796ddaf95d9f4193c0850db89e2953cae3b8114317fad75db130156c850d0af5"
   },
   {
     "seed": "exp-5",
-    "ms": 2215,
-    "visits": 14,
+    "ms": 210,
+    "visits": 15,
     "attempts": [
       {
         "index": 1,
-        "status": "embed",
-        "visits": 5000,
+        "status": "pattern-shortcut",
+        "visits": 100,
         "degradation": null
       },
       {
         "index": 2,
-        "status": "ok",
-        "visits": 14,
+        "status": "shortcut-count",
+        "visits": 15,
         "degradation": "shortcutLoop"
       }
     ],
     "timings": {
-      "embed": 2093,
+      "embed": 100,
       "solidify": 0,
-      "realize": 22,
+      "realize": 18,
       "enclose": 0,
       "markers": 0,
-      "validate": 81
+      "validate": 70
     },
     "assignment": [
       [
         "zone_000",
         0,
-        4,
+        22,
         4
       ],
       [
@@ -979,7 +950,7 @@
       [
         "zone_002",
         1,
-        4,
+        22,
         13
       ],
       [
@@ -991,25 +962,25 @@
       [
         "zone_004",
         0,
-        22,
+        4,
         13
       ],
       [
         "zone_005",
         3,
-        22,
+        4,
         13
       ],
       [
         "zone_006",
-        2,
+        3,
         13,
         22
       ],
       [
         "zone_007",
         1,
-        22,
+        4,
         22
       ],
       [
@@ -1021,7 +992,7 @@
       [
         "zone_009",
         3,
-        4,
+        22,
         4
       ],
       [
@@ -1078,7 +1049,6 @@
       ]
     ],
     "covered": [
-      "edge_007_oneWay",
       "edge_012_oneWay"
     ],
     "coarse": {
@@ -1102,248 +1072,64 @@
         "requested": 1,
         "realized": 0,
         "reason": "Embedding or shortcut selection failed under the fixed generation rules."
+      },
+      {
+        "feature": "shortcut",
+        "requested": 2,
+        "realized": 1,
+        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
       }
     ],
-    "hash": "98a41d450c2a7dd2be4651bfcac10863512644e20dcb292e1eb2cc6b868efcfd"
+    "hash": "8f1c01742cce027d94bc060dc74cc0d9975f584ec6dff2d7d5fa45e538e56d41"
   },
   {
     "seed": "exp-6",
-    "ms": 1825,
-    "visits": 77,
+    "ms": 299,
+    "visits": 273,
     "attempts": [
       {
         "index": 1,
-        "status": "embed",
-        "visits": 5000,
-        "degradation": null
-      },
-      {
-        "index": 2,
         "status": "ok",
-        "visits": 77,
-        "degradation": "shortcutLoop"
-      }
-    ],
-    "timings": {
-      "embed": 1705,
-      "solidify": 0,
-      "realize": 18,
-      "enclose": 0,
-      "markers": 0,
-      "validate": 77
-    },
-    "assignment": [
-      [
-        "zone_000",
-        2,
-        22,
-        4
-      ],
-      [
-        "zone_001",
-        0,
-        13,
-        22
-      ],
-      [
-        "zone_002",
-        3,
-        13,
-        4
-      ],
-      [
-        "zone_003",
-        0,
-        13,
-        13
-      ],
-      [
-        "zone_004",
-        0,
-        13,
-        4
-      ],
-      [
-        "zone_005",
-        0,
-        4,
-        13
-      ],
-      [
-        "zone_006",
-        0,
-        4,
-        22
-      ],
-      [
-        "zone_007",
-        3,
-        4,
-        13
-      ],
-      [
-        "zone_008",
-        3,
-        4,
-        22
-      ],
-      [
-        "zone_009",
-        3,
-        13,
-        22
-      ],
-      [
-        "zone_010",
-        3,
-        13,
-        13
-      ],
-      [
-        "zone_011",
-        3,
-        4,
-        4
-      ],
-      [
-        "zone_012",
-        0,
-        4,
-        4
-      ]
-    ],
-    "enclosure": [
-      [
-        "zone_000",
-        "none"
-      ],
-      [
-        "zone_001",
-        "none"
-      ],
-      [
-        "zone_002",
-        "none"
-      ],
-      [
-        "zone_003",
-        "none"
-      ],
-      [
-        "zone_004",
-        "none"
-      ],
-      [
-        "zone_005",
-        "none"
-      ],
-      [
-        "zone_006",
-        "none"
-      ],
-      [
-        "zone_007",
-        "hall"
-      ],
-      [
-        "zone_008",
-        "none"
-      ],
-      [
-        "zone_009",
-        "none"
-      ],
-      [
-        "zone_010",
-        "hall"
-      ],
-      [
-        "zone_011",
-        "none"
-      ],
-      [
-        "zone_012",
-        "none"
-      ]
-    ],
-    "covered": [
-      "edge_009_oneWay",
-      "edge_014_oneWay",
-      "edge_shortcut_zone_007_zone_011"
-    ],
-    "coarse": {
-      "isolated": true,
-      "locks": [
-        {
-          "edgeId": "edge_008_locked",
-          "stage": 1,
-          "violated": false
-        },
-        {
-          "edgeId": "edge_013_locked",
-          "stage": 1,
-          "violated": false
-        }
-      ]
-    },
-    "degradations": [
-      {
-        "feature": "shortcutLoop",
-        "requested": 1,
-        "realized": 0,
-        "reason": "Embedding or shortcut selection failed under the fixed generation rules."
-      }
-    ],
-    "hash": "9267fdec70ed6317f70748ce4d3e6deccfaf726012af84d98db4b59f7a6d7797"
-  },
-  {
-    "seed": "exp-7",
-    "ms": 89,
-    "visits": 7,
-    "attempts": [
-      {
-        "index": 1,
-        "status": "shortcut-count",
-        "visits": 7,
+        "visits": 273,
         "degradation": null
       }
     ],
     "timings": {
-      "embed": 18,
+      "embed": 152,
       "solidify": 0,
-      "realize": 3,
+      "realize": 27,
       "enclose": 0,
       "markers": 0,
-      "validate": 56
+      "validate": 86
     },
     "assignment": [
       [
         "zone_000",
         0,
-        13,
-        4
+        4,
+        13
       ],
       [
         "zone_001",
-        0,
-        22,
-        4
+        2,
+        13,
+        22
       ],
       [
         "zone_002",
         1,
-        22,
-        13
+        4,
+        22
       ],
       [
         "zone_003",
-        3,
-        22,
+        0,
+        13,
         4
       ],
       [
         "zone_004",
-        3,
+        0,
         13,
         13
       ],
@@ -1355,148 +1141,27 @@
       ],
       [
         "zone_006",
-        0,
-        13,
-        13
-      ]
-    ],
-    "enclosure": [
-      [
-        "zone_000",
-        "none"
-      ],
-      [
-        "zone_001",
-        "none"
-      ],
-      [
-        "zone_002",
-        "none"
-      ],
-      [
-        "zone_003",
-        "none"
-      ],
-      [
-        "zone_004",
-        "hall"
-      ],
-      [
-        "zone_005",
-        "none"
-      ],
-      [
-        "zone_006",
-        "none"
-      ]
-    ],
-    "covered": [],
-    "coarse": {
-      "isolated": true,
-      "locks": [
-        {
-          "edgeId": "edge_005_locked",
-          "stage": 1,
-          "violated": false
-        }
-      ]
-    },
-    "degradations": [
-      {
-        "feature": "shortcut",
-        "requested": 2,
-        "realized": 0,
-        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
-      },
-      {
-        "feature": "lock",
-        "requested": 2,
-        "realized": 1,
-        "reason": "mission-plan: the cycle graph could not host every requested lock."
-      }
-    ],
-    "hash": "0d5da6a89b5b2d657f1c6497ee62d7adcf6cce13e8606ea80905a67c78e1e8af"
-  },
-  {
-    "seed": "exp-8",
-    "ms": 1406,
-    "visits": 3859,
-    "attempts": [
-      {
-        "index": 1,
-        "status": "ok",
-        "visits": 3859,
-        "degradation": null
-      }
-    ],
-    "timings": {
-      "embed": 1263,
-      "solidify": 0,
-      "realize": 25,
-      "enclose": 0,
-      "markers": 0,
-      "validate": 90
-    },
-    "assignment": [
-      [
-        "zone_000",
-        0,
-        22,
-        13
-      ],
-      [
-        "zone_001",
-        0,
-        13,
-        22
-      ],
-      [
-        "zone_002",
         3,
         22,
-        13
-      ],
-      [
-        "zone_003",
-        2,
-        22,
-        22
-      ],
-      [
-        "zone_004",
-        0,
-        13,
-        13
-      ],
-      [
-        "zone_005",
-        0,
-        4,
-        13
-      ],
-      [
-        "zone_006",
-        0,
-        4,
-        22
+        4
       ],
       [
         "zone_007",
         3,
-        4,
+        22,
         13
       ],
       [
         "zone_008",
         3,
         4,
-        22
+        4
       ],
       [
         "zone_009",
         3,
-        13,
-        22
+        4,
+        13
       ],
       [
         "zone_010",
@@ -1506,325 +1171,14 @@
       ],
       [
         "zone_011",
-        2,
-        13,
+        0,
+        22,
         4
       ],
       [
         "zone_012",
         0,
-        4,
-        4
-      ],
-      [
-        "zone_013",
-        3,
-        4,
-        4
-      ]
-    ],
-    "enclosure": [
-      [
-        "zone_000",
-        "none"
-      ],
-      [
-        "zone_001",
-        "none"
-      ],
-      [
-        "zone_002",
-        "none"
-      ],
-      [
-        "zone_003",
-        "none"
-      ],
-      [
-        "zone_004",
-        "none"
-      ],
-      [
-        "zone_005",
-        "none"
-      ],
-      [
-        "zone_006",
-        "none"
-      ],
-      [
-        "zone_007",
-        "hall"
-      ],
-      [
-        "zone_008",
-        "none"
-      ],
-      [
-        "zone_009",
-        "none"
-      ],
-      [
-        "zone_010",
-        "hall"
-      ],
-      [
-        "zone_011",
-        "none"
-      ],
-      [
-        "zone_012",
-        "none"
-      ],
-      [
-        "zone_013",
-        "none"
-      ]
-    ],
-    "covered": [
-      "edge_009_oneWay",
-      "edge_014_oneWay",
-      "edge_shortcut_zone_010_zone_009"
-    ],
-    "coarse": {
-      "isolated": true,
-      "locks": [
-        {
-          "edgeId": "edge_008_locked",
-          "stage": 1,
-          "violated": false
-        },
-        {
-          "edgeId": "edge_013_locked",
-          "stage": 1,
-          "violated": false
-        }
-      ]
-    },
-    "degradations": [],
-    "hash": "6912400efa3fb6bb4d1380aba405b53c92278656cd03bb218bd90cee0ec50300"
-  },
-  {
-    "seed": "exp-9",
-    "ms": 98,
-    "visits": 8,
-    "attempts": [
-      {
-        "index": 1,
-        "status": "shortcut-count",
-        "visits": 8,
-        "degradation": null
-      }
-    ],
-    "timings": {
-      "embed": 9,
-      "solidify": 0,
-      "realize": 6,
-      "enclose": 0,
-      "markers": 0,
-      "validate": 66
-    },
-    "assignment": [
-      [
-        "zone_000",
-        0,
-        4,
-        4
-      ],
-      [
-        "zone_001",
-        3,
-        13,
-        13
-      ],
-      [
-        "zone_002",
-        0,
-        13,
-        13
-      ],
-      [
-        "zone_003",
-        3,
-        4,
-        13
-      ],
-      [
-        "zone_004",
-        2,
-        13,
-        4
-      ],
-      [
-        "zone_005",
-        3,
-        4,
-        4
-      ],
-      [
-        "zone_006",
-        0,
-        4,
-        13
-      ]
-    ],
-    "enclosure": [
-      [
-        "zone_000",
-        "none"
-      ],
-      [
-        "zone_001",
-        "none"
-      ],
-      [
-        "zone_002",
-        "none"
-      ],
-      [
-        "zone_003",
-        "none"
-      ],
-      [
-        "zone_004",
-        "hall"
-      ],
-      [
-        "zone_005",
-        "none"
-      ],
-      [
-        "zone_006",
-        "none"
-      ]
-    ],
-    "covered": [
-      "edge_006_oneWay",
-      "edge_shortcut_zone_004_zone_005"
-    ],
-    "coarse": {
-      "isolated": true,
-      "locks": [
-        {
-          "edgeId": "edge_005_locked",
-          "stage": 1,
-          "violated": false
-        }
-      ]
-    },
-    "degradations": [
-      {
-        "feature": "shortcut",
-        "requested": 2,
-        "realized": 1,
-        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
-      },
-      {
-        "feature": "lock",
-        "requested": 2,
-        "realized": 1,
-        "reason": "mission-plan: the cycle graph could not host every requested lock."
-      }
-    ],
-    "hash": "2e48a64cd1959c929fd4a67db14d173b2e8d5bdc69dbd2db1f4b7f229849aa43"
-  },
-  {
-    "seed": "v2-smoke",
-    "ms": 245,
-    "visits": 193,
-    "attempts": [
-      {
-        "index": 1,
-        "status": "ok",
-        "visits": 193,
-        "degradation": null
-      }
-    ],
-    "timings": {
-      "embed": 130,
-      "solidify": 0,
-      "realize": 24,
-      "enclose": 0,
-      "markers": 0,
-      "validate": 70
-    },
-    "assignment": [
-      [
-        "zone_000",
-        0,
         22,
-        13
-      ],
-      [
-        "zone_001",
-        3,
-        13,
-        22
-      ],
-      [
-        "zone_002",
-        0,
-        13,
-        4
-      ],
-      [
-        "zone_003",
-        0,
-        13,
-        13
-      ],
-      [
-        "zone_004",
-        2,
-        22,
-        22
-      ],
-      [
-        "zone_005",
-        3,
-        13,
-        4
-      ],
-      [
-        "zone_006",
-        2,
-        4,
-        4
-      ],
-      [
-        "zone_007",
-        3,
-        4,
-        13
-      ],
-      [
-        "zone_008",
-        3,
-        13,
-        13
-      ],
-      [
-        "zone_009",
-        3,
-        22,
-        13
-      ],
-      [
-        "zone_010",
-        2,
-        22,
-        4
-      ],
-      [
-        "zone_011",
-        0,
-        4,
-        22
-      ],
-      [
-        "zone_012",
-        0,
-        4,
         13
       ]
     ],
@@ -1884,8 +1238,7 @@
     ],
     "covered": [
       "edge_007_oneWay",
-      "edge_012_oneWay",
-      "edge_shortcut_zone_008_zone_009"
+      "edge_012_oneWay"
     ],
     "coarse": {
       "isolated": true,
@@ -1903,6 +1256,638 @@
       ]
     },
     "degradations": [],
-    "hash": "2b60cae203d217abc4e9a4e4e24c3d8af283437537ff0f032343d0ec528a58b1"
+    "hash": "5deee3fc5f144917530735e1734b2686e375f940fd4a14b52b6fb93bcbf57095"
+  },
+  {
+    "seed": "exp-7",
+    "ms": 97,
+    "visits": 13,
+    "attempts": [
+      {
+        "index": 1,
+        "status": "shortcut-count",
+        "visits": 13,
+        "degradation": null
+      }
+    ],
+    "timings": {
+      "embed": 11,
+      "solidify": 0,
+      "realize": 6,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 65
+    },
+    "assignment": [
+      [
+        "zone_000",
+        1,
+        22,
+        13
+      ],
+      [
+        "zone_001",
+        3,
+        13,
+        22
+      ],
+      [
+        "zone_002",
+        0,
+        13,
+        22
+      ],
+      [
+        "zone_003",
+        0,
+        13,
+        13
+      ],
+      [
+        "zone_004",
+        3,
+        13,
+        13
+      ],
+      [
+        "zone_005",
+        3,
+        22,
+        22
+      ],
+      [
+        "zone_006",
+        0,
+        22,
+        22
+      ]
+    ],
+    "enclosure": [
+      [
+        "zone_000",
+        "none"
+      ],
+      [
+        "zone_001",
+        "none"
+      ],
+      [
+        "zone_002",
+        "none"
+      ],
+      [
+        "zone_003",
+        "none"
+      ],
+      [
+        "zone_004",
+        "hall"
+      ],
+      [
+        "zone_005",
+        "none"
+      ],
+      [
+        "zone_006",
+        "none"
+      ]
+    ],
+    "covered": [
+      "edge_006_oneWay"
+    ],
+    "coarse": {
+      "isolated": true,
+      "locks": [
+        {
+          "edgeId": "edge_005_locked",
+          "stage": 1,
+          "violated": false
+        }
+      ]
+    },
+    "degradations": [
+      {
+        "feature": "shortcut",
+        "requested": 2,
+        "realized": 1,
+        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
+      },
+      {
+        "feature": "lock",
+        "requested": 2,
+        "realized": 1,
+        "reason": "mission-plan: the cycle graph could not host every requested lock."
+      }
+    ],
+    "hash": "b338360fab87fde88dfc48ce520d0f3b098f4ea7b4dc8ab0fbede320302fe0c3"
+  },
+  {
+    "seed": "exp-8",
+    "ms": 254,
+    "visits": 121,
+    "attempts": [
+      {
+        "index": 1,
+        "status": "ok",
+        "visits": 121,
+        "degradation": null
+      }
+    ],
+    "timings": {
+      "embed": 102,
+      "solidify": 0,
+      "realize": 24,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 102
+    },
+    "assignment": [
+      [
+        "zone_000",
+        2,
+        22,
+        22
+      ],
+      [
+        "zone_001",
+        3,
+        13,
+        4
+      ],
+      [
+        "zone_002",
+        3,
+        22,
+        13
+      ],
+      [
+        "zone_003",
+        0,
+        22,
+        4
+      ],
+      [
+        "zone_004",
+        0,
+        22,
+        13
+      ],
+      [
+        "zone_005",
+        0,
+        4,
+        13
+      ],
+      [
+        "zone_006",
+        0,
+        13,
+        13
+      ],
+      [
+        "zone_007",
+        3,
+        4,
+        13
+      ],
+      [
+        "zone_008",
+        2,
+        4,
+        22
+      ],
+      [
+        "zone_009",
+        1,
+        13,
+        22
+      ],
+      [
+        "zone_010",
+        3,
+        13,
+        13
+      ],
+      [
+        "zone_011",
+        3,
+        22,
+        4
+      ],
+      [
+        "zone_012",
+        0,
+        13,
+        4
+      ],
+      [
+        "zone_013",
+        1,
+        4,
+        4
+      ]
+    ],
+    "enclosure": [
+      [
+        "zone_000",
+        "none"
+      ],
+      [
+        "zone_001",
+        "none"
+      ],
+      [
+        "zone_002",
+        "none"
+      ],
+      [
+        "zone_003",
+        "none"
+      ],
+      [
+        "zone_004",
+        "none"
+      ],
+      [
+        "zone_005",
+        "none"
+      ],
+      [
+        "zone_006",
+        "none"
+      ],
+      [
+        "zone_007",
+        "hall"
+      ],
+      [
+        "zone_008",
+        "none"
+      ],
+      [
+        "zone_009",
+        "none"
+      ],
+      [
+        "zone_010",
+        "hall"
+      ],
+      [
+        "zone_011",
+        "none"
+      ],
+      [
+        "zone_012",
+        "none"
+      ],
+      [
+        "zone_013",
+        "none"
+      ]
+    ],
+    "covered": [
+      "edge_009_oneWay",
+      "edge_014_oneWay",
+      "edge_shortcut_zone_010_zone_002"
+    ],
+    "coarse": {
+      "isolated": true,
+      "locks": [
+        {
+          "edgeId": "edge_008_locked",
+          "stage": 1,
+          "violated": false
+        },
+        {
+          "edgeId": "edge_013_locked",
+          "stage": 1,
+          "violated": false
+        }
+      ]
+    },
+    "degradations": [],
+    "hash": "6622ca94576c0bc0481c8bb777335c4f6406cb78b941bcc859b47da37e307671"
+  },
+  {
+    "seed": "exp-9",
+    "ms": 104,
+    "visits": 14,
+    "attempts": [
+      {
+        "index": 1,
+        "status": "shortcut-count",
+        "visits": 14,
+        "degradation": null
+      }
+    ],
+    "timings": {
+      "embed": 21,
+      "solidify": 0,
+      "realize": 6,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 65
+    },
+    "assignment": [
+      [
+        "zone_000",
+        0,
+        22,
+        13
+      ],
+      [
+        "zone_001",
+        3,
+        13,
+        4
+      ],
+      [
+        "zone_002",
+        0,
+        13,
+        4
+      ],
+      [
+        "zone_003",
+        1,
+        22,
+        4
+      ],
+      [
+        "zone_004",
+        3,
+        13,
+        13
+      ],
+      [
+        "zone_005",
+        3,
+        22,
+        13
+      ],
+      [
+        "zone_006",
+        0,
+        13,
+        13
+      ]
+    ],
+    "enclosure": [
+      [
+        "zone_000",
+        "none"
+      ],
+      [
+        "zone_001",
+        "none"
+      ],
+      [
+        "zone_002",
+        "none"
+      ],
+      [
+        "zone_003",
+        "none"
+      ],
+      [
+        "zone_004",
+        "hall"
+      ],
+      [
+        "zone_005",
+        "none"
+      ],
+      [
+        "zone_006",
+        "none"
+      ]
+    ],
+    "covered": [
+      "edge_006_oneWay"
+    ],
+    "coarse": {
+      "isolated": true,
+      "locks": [
+        {
+          "edgeId": "edge_005_locked",
+          "stage": 1,
+          "violated": false
+        }
+      ]
+    },
+    "degradations": [
+      {
+        "feature": "shortcut",
+        "requested": 2,
+        "realized": 0,
+        "reason": "Not enough independent shortcut edges could be selected under the fixed generation rules."
+      },
+      {
+        "feature": "lock",
+        "requested": 2,
+        "realized": 1,
+        "reason": "mission-plan: the cycle graph could not host every requested lock."
+      }
+    ],
+    "hash": "bbb8123da92d2352ddca2ad14b9c99fef5f9921a881bd3596a23fd91d5e8ceda"
+  },
+  {
+    "seed": "v2-smoke",
+    "ms": 311,
+    "visits": 36,
+    "attempts": [
+      {
+        "index": 1,
+        "status": "pattern-shortcut",
+        "visits": 16,
+        "degradation": null
+      },
+      {
+        "index": 2,
+        "status": "ok",
+        "visits": 36,
+        "degradation": "shortcutLoop"
+      }
+    ],
+    "timings": {
+      "embed": 53,
+      "solidify": 0,
+      "realize": 32,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 197
+    },
+    "assignment": [
+      [
+        "zone_000",
+        1,
+        22,
+        22
+      ],
+      [
+        "zone_001",
+        3,
+        4,
+        13
+      ],
+      [
+        "zone_002",
+        1,
+        22,
+        13
+      ],
+      [
+        "zone_003",
+        0,
+        13,
+        4
+      ],
+      [
+        "zone_004",
+        0,
+        4,
+        13
+      ],
+      [
+        "zone_005",
+        3,
+        13,
+        22
+      ],
+      [
+        "zone_006",
+        0,
+        13,
+        22
+      ],
+      [
+        "zone_007",
+        1,
+        4,
+        22
+      ],
+      [
+        "zone_008",
+        3,
+        4,
+        4
+      ],
+      [
+        "zone_009",
+        3,
+        13,
+        4
+      ],
+      [
+        "zone_010",
+        0,
+        4,
+        4
+      ],
+      [
+        "zone_011",
+        3,
+        22,
+        4
+      ],
+      [
+        "zone_012",
+        3,
+        13,
+        13
+      ],
+      [
+        "zone_013",
+        0,
+        13,
+        13
+      ]
+    ],
+    "enclosure": [
+      [
+        "zone_000",
+        "none"
+      ],
+      [
+        "zone_001",
+        "none"
+      ],
+      [
+        "zone_002",
+        "none"
+      ],
+      [
+        "zone_003",
+        "none"
+      ],
+      [
+        "zone_004",
+        "none"
+      ],
+      [
+        "zone_005",
+        "none"
+      ],
+      [
+        "zone_006",
+        "none"
+      ],
+      [
+        "zone_007",
+        "none"
+      ],
+      [
+        "zone_008",
+        "hall"
+      ],
+      [
+        "zone_009",
+        "none"
+      ],
+      [
+        "zone_010",
+        "none"
+      ],
+      [
+        "zone_011",
+        "hall"
+      ],
+      [
+        "zone_012",
+        "none"
+      ],
+      [
+        "zone_013",
+        "none"
+      ]
+    ],
+    "covered": [
+      "edge_010_oneWay",
+      "edge_015_oneWay"
+    ],
+    "coarse": {
+      "isolated": true,
+      "locks": [
+        {
+          "edgeId": "edge_009_locked",
+          "stage": 1,
+          "violated": false
+        },
+        {
+          "edgeId": "edge_014_locked",
+          "stage": 1,
+          "violated": false
+        }
+      ]
+    },
+    "degradations": [
+      {
+        "feature": "shortcutLoop",
+        "requested": 1,
+        "realized": 0,
+        "reason": "Embedding or shortcut selection failed under the fixed generation rules."
+      }
+    ],
+    "hash": "1d46dd34993587bc644efc78977f0325e16e4947104ec18056ad9f1391b18da2"
   }
 ]
