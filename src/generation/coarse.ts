@@ -286,6 +286,12 @@ export function addCoarseConnection(
   if (gates.length > 1) throw new Error(`Template ${edgeId} cannot carry more than one gate.`);
   const gate = gates[0];
   const fromIsDropSource = dropSources.some((source) => source.y === placed.placement.from.floorY);
+  const highPort = fromIsDropSource ? placed.placement.fromPort : placed.placement.toPort;
+  const dropAperture: { axis: 'x' | 'z'; sign: 1 | -1 } | undefined = drop === undefined ? undefined
+    : highPort.side === 'east' ? { axis: 'x', sign: 1 }
+      : highPort.side === 'west' ? { axis: 'x', sign: -1 }
+        : highPort.side === 'south' ? { axis: 'z', sign: 1 }
+          : { axis: 'z', sign: -1 };
   const fromEnclosed = covered && (fromIsDropSource || enclosedZones.has(placed.placement.from.id));
   const toEnclosed = covered && (drop === undefined
     ? enclosedZones.has(placed.placement.to.id)
@@ -327,6 +333,9 @@ export function addCoarseConnection(
           fromStage,
           toStage,
           enclosed: covered && !surfaceMatches(surface, dropSources) && !surfaceMatches(surface, dropTargets),
+          ...(covered && dropAperture !== undefined && surfaceMatches(surface, dropSources)
+            ? { aperture: dropAperture }
+            : {}),
         });
       }
       bodyIds.push(laneIds);

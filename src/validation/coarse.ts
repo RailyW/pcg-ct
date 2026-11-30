@@ -36,6 +36,8 @@ export interface CoarseNodeDraft {
   maxZ: number;
   /** Closed-body interior: exterior jump edges may not land here. */
   enclosed?: boolean;
+  /** The only horizontal side through which a covered drop source may be entered. */
+  aperture?: { axis: 'x' | 'z'; sign: 1 | -1 };
   zoneStage?: number;
   fromStage?: number;
   toStage?: number;
@@ -577,12 +579,21 @@ export class CoarseWorld {
   }
 
   private jumpAllowed(from: CoarseNode, to: CoarseNode, distance: number): boolean {
-    if (to.enclosed) return false;
+    if (to.enclosed || !this.apertureAllows(from, to) || !this.apertureAllows(to, from)) return false;
     const rise = to.y - from.y;
     const drop = from.y - to.y;
     if (rise > this.agent.jumpLayers) return false;
     if (drop > this.agent.maxDropLayers) return false;
     return distance <= reach(Math.max(0, drop), this.agent, this.units);
+  }
+
+  private apertureAllows(node: CoarseNode, other: CoarseNode): boolean {
+    const aperture = node.aperture;
+    if (aperture === undefined) return true;
+    if (aperture.axis === 'x') {
+      return aperture.sign === 1 ? other.maxX >= node.maxX + 1 : other.minX <= node.minX - 1;
+    }
+    return aperture.sign === 1 ? other.maxZ >= node.maxZ + 1 : other.minZ <= node.minZ - 1;
   }
 
   private ensureEdge(
@@ -769,6 +780,10 @@ export class CoarseWorld {
       }
     }
     return Number.POSITIVE_INFINITY;
+  }
+
+  public edgesFrom(from: string): readonly CoarseEdge[] {
+    return [...(this.adjacency.get(from)?.values() ?? [])];
   }
 
   public nodeId(id: string): string | undefined {

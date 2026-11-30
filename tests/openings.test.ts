@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, VoxelGrid, createRng } from '../src/core';
-import type { MissionEdge, Zone } from '../src/core';
+import type { GridPoint, MissionEdge, Zone } from '../src/core';
 import {
   buildCoarseWorld,
   createConnectionTemplates,
@@ -11,7 +11,7 @@ import {
   type PlacedConnection,
   type TemplatePlacement,
 } from '../src/generation';
-import { buildTraversalGraph, flood } from '../src/validation';
+import { buildTraversalGraph, cellKey, flood } from '../src/validation';
 import type { ValidationScene } from '../src/validation';
 
 const AGENT = DEFAULT_AGENT_SPEC;
@@ -63,7 +63,7 @@ interface Fixture {
   scene: ValidationScene;
 }
 
-function fixture(covered: boolean): Fixture {
+function fixture(covered: boolean, ledge = LEDGE): Fixture {
   const template = createConnectionTemplates(AGENT).find((candidate) => candidate.id === 'dropLedge');
   if (template === undefined) throw new Error('Missing dropLedge template.');
   const placed = placeTemplate(template, placement(covered));
@@ -98,7 +98,7 @@ function fixture(covered: boolean): Fixture {
       grid.set({ x, y: HALL.floorY + 4, z }, 'wall');
     }
   }
-  grid.set({ x: LEDGE.x, y: LEDGE.y - 1, z: LEDGE.z }, 'platform');
+  grid.set({ x: ledge.x, y: ledge.y - 1, z: ledge.z }, 'platform');
   const connectors = instantiatePlacedConnection(placed, grid);
   const scene: ValidationScene = {
     dims: DIMS,
@@ -106,14 +106,14 @@ function fixture(covered: boolean): Fixture {
     zones: [HALL, LOW],
     connectors,
     locks: [],
-    markers: [{ id: 'entrance', kind: 'entrance', position: { ...LEDGE } }],
+    markers: [{ id: 'entrance', kind: 'entrance', position: { ...ledge } }],
     agent: AGENT,
     mission: { nodes: [], edges: [EXIT] },
   };
   return { placed, scene };
 }
 
-function coarseIsolated(placed: PlacedConnection, covered: boolean): boolean {
+function coarseWorld(placed: PlacedConnection, covered: boolean, ledge = LEDGE) {
   const ctx = createGenerationContext('r4-opening');
   ctx.zones = [HALL, LOW];
   ctx.connections = new Map([[EXIT.id, placed]]);
@@ -134,13 +134,32 @@ function coarseIsolated(placed: PlacedConnection, covered: boolean): boolean {
     kind: 'solid',
     ownerId: 'ledge',
     entrance: true,
-    y: LEDGE.y,
-    minX: LEDGE.x,
-    minZ: LEDGE.z,
-    maxX: LEDGE.x + 1,
-    maxZ: LEDGE.z + 1,
+    y: ledge.y,
+    minX: ledge.x,
+    minZ: ledge.z,
+    maxX: ledge.x + 1,
+    maxZ: ledge.z + 1,
   });
-  return world.allLocksIsolated();
+  return world;
+}
+
+function coarseIsolated(placed: PlacedConnection, covered: boolean, ledge = LEDGE): boolean {
+  return coarseWorld(placed, covered, ledge).allLocksIsolated();
+}
+
+function coarseJumpsToSource(placed: PlacedConnection, covered: boolean, ledge: GridPoint): boolean {
+  const world = coarseWorld(placed, covered, ledge);
+  const sources = new Set([...world.nodes.values()]
+    .filter((node) => node.edgeId === EXIT.id && node.aperture !== undefined)
+    .map((node) => node.id));
+  return world.edgesFrom('ledge').some((edge) => sources.has(edge.to));
+}
+
+function voxelJumpsToSource(scene: ValidationScene, ledge: GridPoint): boolean {
+  const graph = buildTraversalGraph(scene, 'relaxed');
+  const sources = new Set(scene.connectors.filter((connector) => connector.kind === 'drop')
+    .flatMap((connector) => connector.cells.slice(0, connector.cells.length / 2).map(cellKey)));
+  return (graph.edges.get(cellKey(ledge)) ?? []).some((edge) => sources.has(edge.to));
 }
 
 function voxelReachesHall(scene: ValidationScene): boolean {
@@ -156,9 +175,35 @@ describe('R4-1 openings', () => {
     expect(coarseIsolated(open.placed, false)).toBe(false);
   });
 
-  it('seals the same port when the exit is covered, in the voxel and in the CSG', () => {
-    const covered = fixture(true);
+  it('seals a covered exit when no exterior face can coarsely reach its source', () => {
+    const ledge = { x: 20, y: 3, z: 20 };
+    const covered = fixture(true, ledge);
     expect(voxelReachesHall(covered.scene)).toBe(false);
-    expect(coarseIsolated(covered.placed, true)).toBe(true);
+    expect(coarseIsolated(covered.placed, true, ledge)).toBe(true);
+  });
+
+  it.each([
+    ['side', { x: 1, y: 5, z: 6 }],
+    ['back', { x: 7, y: 5, z: 4 }],
+  ])('rejects a same-height %s jump into a covered drop source', (_label, ledge) => {
+    const covered = fixture(true, ledge);
+    expect(voxelJumpsToSource(covered.scene, ledge)).toBe(false);
+    expect(coarseJumpsToSource(covered.placed, true, ledge)).toBe(false);
+  });
+
+  it('admits a same-height front jump into a covered drop source in both graphs', () => {
+    const ledge = { x: 4, y: 5, z: 9 };
+    const covered = fixture(true, ledge);
+    expect(voxelJumpsToSource(covered.scene, ledge)).toBe(true);
+    expect(coarseJumpsToSource(covered.placed, true, ledge)).toBe(true);
+    expect(voxelReachesHall(covered.scene)).toBe(true);
+    expect(coarseIsolated(covered.placed, true, ledge)).toBe(false);
+  });
+
+  it('removes the aperture when the drop is open', () => {
+    const ledge = { x: 1, y: 5, z: 6 };
+    const open = fixture(false, ledge);
+    expect(voxelReachesHall(open.scene)).toBe(true);
+    expect(coarseIsolated(open.placed, false, ledge)).toBe(false);
   });
 });

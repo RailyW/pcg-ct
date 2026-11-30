@@ -3,7 +3,7 @@ import { generateDiorama } from '../src/generation';
 import type { CoarseReport } from '../src/generation/types';
 import { buildTraversalGraph, findLockBreaches, validationSceneFromLayout } from '../src/validation';
 
-const SEEDS = ['exp-2', 'exp-3', 'exp-4'] as const;
+const SEEDS = ['exp-0', 'exp-2', 'exp-3', 'exp-4'] as const;
 
 describe('R4-3 voxel and CSG lock verdicts agree', () => {
   it.each(SEEDS)('%s reports no bypass the CSG misses', (seed) => {
@@ -15,6 +15,9 @@ describe('R4-3 voxel and CSG lock verdicts agree', () => {
     });
     if (coarse === undefined) throw new Error('Generation did not report a coarse verdict.');
     const scene = validationSceneFromLayout(result.layout);
+    if (seed === 'exp-0') {
+      expect(result.layout.connectors.some((connector) => connector.kind === 'drop' && connector.covered)).toBe(true);
+    }
     const relaxed = buildTraversalGraph(scene, 'relaxed');
     const breaches = findLockBreaches(scene, relaxed);
     for (const breach of breaches) {

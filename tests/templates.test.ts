@@ -269,6 +269,39 @@ describe('connection templates', () => {
         expect(Number.isFinite(pathSteps(placed, true))).toBe(testCase.edge.kind !== 'oneWay');
       });
 
+      if (covered && (testCase.id === 'dropLedge' || testCase.id === 'stackDrop')) {
+        it(`${label} seals the source sides, roof and ledge inside its footprint`, () => {
+          const placed = fixture();
+          const drop = placed.placed.connectors.find((connector) => connector.kind === 'drop');
+          if (drop === undefined) throw new Error('Missing drop connector.');
+          const sources = drop.cells.slice(0, drop.cells.length / 2);
+          const highPort = testCase.from.floorY > testCase.to.floorY
+            ? placed.placed.placement.fromPort
+            : placed.placed.placement.toPort;
+          const alongX = highPort.side === 'east' || highPort.side === 'west';
+          const lateral = sources.map((cell) => alongX ? cell.z : cell.x);
+          const outer = [Math.min(...lateral) - 1, Math.max(...lateral) + 1];
+          const sealed: { cell: GridPoint; kind: 'wall' | 'bridge' }[] = [];
+          for (const source of sources) {
+            sealed.push({ cell: { ...source, y: source.y - 1 }, kind: 'bridge' });
+            sealed.push({ cell: { ...source, y: source.y + headroomLayers(AGENT) }, kind: 'wall' });
+            for (const side of outer) {
+              for (let y = source.y; y < source.y + headroomLayers(AGENT); y += 1) {
+                sealed.push({
+                  cell: alongX ? { x: source.x, y, z: side } : { x: side, y, z: source.z },
+                  kind: 'wall',
+                });
+              }
+            }
+          }
+          for (const { cell, kind } of sealed) {
+            const key = `${cell.x},${cell.y},${cell.z}`;
+            expect(placed.grid.get(cell), `${label} missing ${kind} at ${key}`).toBe(kind);
+            expect(placed.placed.cellKeys.has(key), `${label} ${kind} outside footprint at ${key}`).toBe(true);
+          }
+        });
+      }
+
       it(`${label} covers every walking support with collision and navigation`, () => {
         const placed = fixture();
         const layout = fixtureLayout(placed);
