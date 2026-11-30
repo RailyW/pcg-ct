@@ -19,7 +19,7 @@ import {
 } from './templates';
 import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
 import { headroomLayers, stackGapLayers } from '../validation/physics';
-import type { GenContext, GenerationPass } from './types';
+import type { EmbedRejectionCounts, GenContext, GenerationPass } from './types';
 
 export const EMBED_NODE_BUDGET = 20000;
 export const EMBED_WEIGHTS = Object.freeze({
@@ -193,13 +193,23 @@ function placementsForEdge(
   cached?: PlacementCache,
   occupied?: ReadonlyMap<number, number>,
   extraPorts?: ReadonlySet<string>,
+  rejections?: EmbedRejectionCounts,
 ): PlacedConnection[] {
   const fromSlot = assignment.get(edge.from);
   const toSlot = assignment.get(edge.to);
-  if (fromSlot === undefined || toSlot === undefined) return [];
+  if (fromSlot === undefined || toSlot === undefined) {
+    if (rejections !== undefined) rejections.noTemplate += 1;
+    return [];
+  }
   const relation = sameColumn(fromSlot, toSlot) ? 'same-column' : adjacent(fromSlot, toSlot) ? 'adjacent' : undefined;
-  if (relation === undefined) return [];
-  if (edge.kind === 'oneWay' && fromSlot.tier <= toSlot.tier) return [];
+  if (relation === undefined) {
+    if (rejections !== undefined) rejections.noTemplate += 1;
+    return [];
+  }
+  if (edge.kind === 'oneWay' && fromSlot.tier <= toSlot.tier) {
+    if (rejections !== undefined) rejections.noTemplate += 1;
+    return [];
+  }
   const from = cached === undefined
     ? makeZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.from) as MissionNode, fromSlot)
     : cachedZone(ctx, ctx.mission.nodes.find((node) => node.id === edge.from) as MissionNode, fromSlot, cached.zoneCache);
@@ -251,15 +261,24 @@ function placementsForEdge(
     }
     cached?.raw.set(cacheKey, options);
   }
-  if (options.length === 0) return [];
+  if (options.length === 0) {
+    if (rejections !== undefined) rejections.noTemplate += 1;
+    return [];
+  }
   const result: PlacedConnection[] = [];
   const zones = cached?.zones ?? zoneList(ctx, assignment);
   const headroom = headroomLayers(ctx.agent);
   for (const candidate of options) {
     const { fromPort, toPort } = candidate.placement;
-    if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) continue;
+    if (usedPorts.has(portKey(fromPort)) || usedPorts.has(portKey(toPort))) {
+      if (rejections !== undefined) rejections.occupied += 1;
+      continue;
+    }
     if (extraPorts !== undefined &&
-      (extraPorts.has(portKey(fromPort)) || extraPorts.has(portKey(toPort)))) continue;
+      (extraPorts.has(portKey(fromPort)) || extraPorts.has(portKey(toPort)))) {
+      if (rejections !== undefined) rejections.occupied += 1;
+      continue;
+    }
     let valid = true;
     if (occupied !== undefined) {
       for (const code of candidate.cellCodeList) {
@@ -279,7 +298,10 @@ function placementsForEdge(
         if (!valid) break;
       }
     }
-    if (!valid) continue;
+    if (!valid) {
+      if (rejections !== undefined) rejections.occupied += 1;
+      continue;
+    }
     for (const zone of zones) {
       if (!overlapsBox(candidate.aabb, zone, headroom)) continue;
       for (let index = 0; index < candidate.cells.length; index += 1) {
@@ -291,7 +313,10 @@ function placementsForEdge(
       }
       if (!valid) break;
     }
-    if (!valid) continue;
+    if (!valid) {
+      if (rejections !== undefined) rejections.occupied += 1;
+      continue;
+    }
     result.push(candidate);
   }
   return result;
@@ -357,6 +382,11 @@ interface SlotCandidates {
   feasibleSlots: EmbedSlot[];
   /** False when MRV stopped after proving this list cannot be the minimum. */
   complete: boolean;
+  rejections?: EmbedRejectionCounts;
+}
+
+function emptyRejectionCounts(): EmbedRejectionCounts {
+  return { isolation: 0, occupied: 0, noTemplate: 0 };
 }
 
 function bfsDepths(graph: MissionGraph): Map<string, number> {
@@ -415,6 +445,13 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     (incident.get(edge.to) as MissionEdge[]).push(edge);
   }
   let visits = 0;
+  const trackRejections = ctx.hooks?.onEmbedSearch !== undefined;
+  const searchReport = {
+    visits: 0,
+    frontierDomainEmpty: 0,
+    completeCandidatesEmpty: 0,
+    rejections: emptyRejectionCounts(),
+  };
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
 
   const addTier = (slot: EmbedSlot): void => {
@@ -461,6 +498,91 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     withGroundSupports(state.zones);
   };
 
+  const structuralDomainFor = (node: MissionNode): EmbedSlot[] => {
+    const domain: EmbedSlot[] = [];
+    const assignedSlots: EmbedSlot[] = [];
+    for (const edge of incident.get(node.id) as MissionEdge[]) {
+      const other = state.assignment.get(edge.from === node.id ? edge.to : edge.from);
+      if (other !== undefined) assignedSlots.push(other);
+    }
+    const nodeSlots = assignedSlots.length === 0
+      ? slots
+      : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other)));
+    for (const slot of nodeSlots) {
+      const tiers = state.columnTiers.get(slot.column);
+      let conflict = false;
+      if (tiers !== undefined) {
+        for (let delta = -tierWindow; delta <= tierWindow; delta += 1) {
+          if (tiers.has(slot.tier + delta)) {
+            conflict = true;
+            break;
+          }
+        }
+      }
+      if (conflict) continue;
+      for (const edge of incident.get(node.id) as MissionEdge[]) {
+        const otherId = edge.from === node.id ? edge.to : edge.from;
+        const other = state.assignment.get(otherId);
+        if (other === undefined) continue;
+        const relation = sameColumn(slot, other) ? 'same-column' : adjacent(slot, other) ? 'adjacent' : undefined;
+        const fromTier = edge.from === node.id ? slot.tier : other.tier;
+        const toTier = edge.to === node.id ? slot.tier : other.tier;
+        if (relation === undefined || (edge.kind === 'oneWay' && fromTier <= toTier) ||
+          !connectionTemplates.some((template) => template.applies({
+            relation,
+            deltaLayers: Math.abs(slot.tier - other.tier) * ctx.params.heightStepLayers,
+            edgeKind: edge.kind,
+          }))) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) continue;
+      const zone = assignZone(node, slot);
+      conflict = false;
+      for (const connection of state.connections.values()) {
+        for (const cell of connection.cells) {
+          if (insideZoneVolume(ctx, cell, zone) && !connection.portCells.has(pointKey(cell))) {
+            conflict = true;
+            break;
+          }
+        }
+        if (conflict) break;
+      }
+      if (!conflict) {
+        const cached: PlacementCache = { zones: state.zones, raw, templates: connectionTemplates, zoneCache };
+        for (const edge of incident.get(node.id) as MissionEdge[]) {
+          const otherId = edge.from === node.id ? edge.to : edge.from;
+          if (!state.assignment.has(otherId)) continue;
+          const plans = placementsForEdge(
+            ctx, edge, state.assignment, state.connections, state.usedPorts, rng, cached, state.occupied,
+          );
+          if (plans.length === 0) {
+            conflict = true;
+            break;
+          }
+        }
+      }
+      if (!conflict) domain.push(slot);
+      unassignZone(node);
+    }
+    return domain;
+  };
+
+  const recordCompleteEmpty = (node: MissionNode, result: SlotCandidates): void => {
+    if (!trackRejections) return;
+    if (structuralDomainFor(node).length === 0) {
+      searchReport.frontierDomainEmpty += 1;
+      return;
+    }
+    searchReport.completeCandidatesEmpty += 1;
+    const rejections = result.rejections;
+    if (rejections === undefined) return;
+    searchReport.rejections.isolation += rejections.isolation;
+    searchReport.rejections.occupied += rejections.occupied;
+    searchReport.rejections.noTemplate += rejections.noTemplate;
+  };
+
   const candidatesFor = (
     node: MissionNode,
     visit: number,
@@ -469,6 +591,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   ): SlotCandidates => {
     const candidates: SlotCandidate[] = [];
     const feasibleSlots: EmbedSlot[] = [];
+    const rejections = trackRejections ? emptyRejectionCounts() : undefined;
     let complete = true;
     // A node with assigned neighbours only needs slots that can carry every
     // edge to them; without one, every slot is still possible (2-E).
@@ -491,7 +614,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           }
         }
       }
-      if (occupied) continue;
+      if (occupied) {
+        if (rejections !== undefined) rejections.occupied += 1;
+        continue;
+      }
       for (const edge of incident.get(node.id) as MissionEdge[]) {
         const otherId = edge.from === node.id ? edge.to : edge.from;
         const other = state.assignment.get(otherId);
@@ -509,13 +635,17 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           break;
         }
       }
-      if (occupied) continue;
+      if (occupied) {
+        if (rejections !== undefined) rejections.noTemplate += 1;
+        continue;
+      }
       const zone = assignZone(node, slot);
       const assignedZones = state.zones;
       const enclosedZoneIds = state.enclosedZoneIds;
       const zoneCheckpoint = world.begin();
       addCoarseZone(world, ctx, zone, assignedZones, choiceFor);
       if (!world.allLocksIsolated()) {
+        if (rejections !== undefined) rejections.isolation += 1;
         world.rollback(zoneCheckpoint);
         unassignZone(node);
         continue;
@@ -559,7 +689,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         }
         const edge = edges[index] as MissionEdge;
         const plans = placementsForEdge(ctx, edge, state.assignment, state.connections,
-          state.usedPorts, rng, cached, state.occupied, localPorts);
+          state.usedPorts, rng, cached, state.occupied, localPorts, rejections);
         const ordered = (() => {
           const ranked = plans.map((plan) => {
             const signature = `${plan.template.id}:${plan.placement.fromPort.side}:${plan.placement.fromPort.slot}:${plan.placement.toPort.side}:${plan.placement.toPort.slot}`;
@@ -579,7 +709,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
           localPorts.add(portKey(plan.placement.fromPort));
           localPorts.add(portKey(plan.placement.toPort));
           addCoarseConnection(world, plan, plan.covered, enclosedZoneIds, coarseConnections);
-          if (world.allLocksIsolated() && combine(index + 1)) return true;
+          const isolated = world.allLocksIsolated();
+          if (!isolated && rejections !== undefined) rejections.isolation += 1;
+          if (isolated && combine(index + 1)) return true;
           localPorts.delete(portKey(plan.placement.fromPort));
           localPorts.delete(portKey(plan.placement.toPort));
           state.connections.delete(edge.id);
@@ -618,7 +750,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       }
     }
     candidates.sort((left, right) => right.score - left.score || left.tie - right.tie || left.order.localeCompare(right.order));
-    return { candidates, feasibleSlots, complete };
+    return { candidates, feasibleSlots, complete, ...(rejections === undefined ? {} : { rejections }) };
   };
 
   const apply = (node: MissionNode, candidate: SlotCandidate): CoarseCheckpoint => {
@@ -666,7 +798,9 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
     if (state.assignment.size === ctx.mission.nodes.length) {
       ctx.zones = zoneList(ctx, state.assignment, zoneCache);
       ctx.connections = new Map(state.connections);
-      return compatibleZoneGeometry(ctx, state.assignment);
+      const compatible = compatibleZoneGeometry(ctx, state.assignment);
+      if (!compatible && trackRejections) searchReport.rejections.occupied += 1;
+      return compatible;
     }
     if (visits >= EMBED_NODE_BUDGET) return false;
     visits += 1;
@@ -680,6 +814,7 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
       const result = candidatesFor(chosen, visits, inherited?.get(chosen.id));
       nextInherited.set(chosen.id, result.feasibleSlots);
       chosenCandidates = result.candidates;
+      if (chosenCandidates.length === 0) recordCompleteEmpty(chosen, result);
     } else {
       let bestDepth = Number.POSITIVE_INFINITY;
       for (const node of unassigned) {
@@ -688,7 +823,10 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
         const result = candidatesFor(node, visits, inherited?.get(node.id), stopAfter);
         if (result.complete) nextInherited.set(node.id, result.feasibleSlots);
         const candidates = result.candidates;
-        if (candidates.length === 0) return false;
+        if (candidates.length === 0) {
+          recordCompleteEmpty(node, result);
+          return false;
+        }
         const depth = depths.get(node.id) ?? ctx.mission.nodes.length;
         if (chosen === undefined || candidates.length < chosenCandidates.length ||
           (candidates.length === chosenCandidates.length &&
@@ -711,6 +849,8 @@ function searchEmbed(ctx: GenContext, rng: Rng): boolean {
   };
   const solved = visit();
   ctx.embedVisits = visits;
+  searchReport.visits = visits;
+  ctx.hooks?.onEmbedSearch?.(searchReport);
   return solved;
 }
 

@@ -1,0 +1,128 @@
+[
+  {
+    "seed": "exp-5",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "embed",
+        "visits": 20000
+      },
+      {
+        "index": 2,
+        "status": "ok",
+        "visits": 14
+      }
+    ],
+    "reports": [
+      {
+        "visits": 20000,
+        "frontierDomainEmpty": 10935,
+        "completeCandidatesEmpty": 28,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 303,
+          "noTemplate": 24
+        }
+      },
+      {
+        "visits": 14,
+        "frontierDomainEmpty": 3,
+        "completeCandidatesEmpty": 0,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 0,
+          "noTemplate": 0
+        }
+      }
+    ],
+    "total": {
+      "visits": 20014,
+      "frontierDomainEmpty": 10938,
+      "completeCandidatesEmpty": 28,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 303,
+        "noTemplate": 24
+      }
+    }
+  },
+  {
+    "seed": "exp-6",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "pattern-shortcut",
+        "visits": 6366
+      },
+      {
+        "index": 2,
+        "status": "ok",
+        "visits": 77
+      }
+    ],
+    "reports": [
+      {
+        "visits": 6366,
+        "frontierDomainEmpty": 3549,
+        "completeCandidatesEmpty": 9,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 111,
+          "noTemplate": 6
+        }
+      },
+      {
+        "visits": 77,
+        "frontierDomainEmpty": 34,
+        "completeCandidatesEmpty": 1,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 6,
+          "noTemplate": 0
+        }
+      }
+    ],
+    "total": {
+      "visits": 6443,
+      "frontierDomainEmpty": 3583,
+      "completeCandidatesEmpty": 10,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 117,
+        "noTemplate": 6
+      }
+    }
+  },
+  {
+    "seed": "exp-8",
+    "attempts": [
+      {
+        "index": 1,
+        "status": "ok",
+        "visits": 3859
+      }
+    ],
+    "reports": [
+      {
+        "visits": 3859,
+        "frontierDomainEmpty": 2044,
+        "completeCandidatesEmpty": 9,
+        "rejections": {
+          "isolation": 0,
+          "occupied": 42,
+          "noTemplate": 2
+        }
+      }
+    ],
+    "total": {
+      "visits": 3859,
+      "frontierDomainEmpty": 2044,
+      "completeCandidatesEmpty": 9,
+      "rejections": {
+        "isolation": 0,
+        "occupied": 42,
+        "noTemplate": 2
+      }
+    }
+  }
+]

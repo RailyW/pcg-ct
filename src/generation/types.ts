@@ -60,11 +60,26 @@ export interface CoarseReport {
   locks: CoarseLockReport[];
 }
 
+export interface EmbedRejectionCounts {
+  isolation: number;
+  occupied: number;
+  noTemplate: number;
+}
+
+export interface EmbedSearchReport {
+  visits: number;
+  frontierDomainEmpty: number;
+  completeCandidatesEmpty: number;
+  rejections: EmbedRejectionCounts;
+}
+
 /** Observation hooks used by development tooling; they never alter generation. */
 export interface GenerationHooks {
   onAttempt?(record: EmbedAttemptRecord): void;
   /** Final CSG verdict, after enclosure minimization, for cross-checks. */
   onCoarseReport?(report: CoarseReport): void;
+  /** Backtrack and rejection counters for one embed search. */
+  onEmbedSearch?(report: EmbedSearchReport): void;
 }
 
 export interface GenContext {

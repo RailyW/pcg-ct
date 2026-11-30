@@ -42,6 +42,8 @@ export { validatePass } from './validate';
 export type {
   ConnectionCandidate,
   EmbedAttemptRecord,
+  EmbedRejectionCounts,
+  EmbedSearchReport,
   GenContext,
   GenerationHooks,
   GenerationPass,
