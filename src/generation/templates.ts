@@ -404,7 +404,7 @@ function dropCorridorCells(plan: TemplatePlacement, geometry: Geometry): GridPoi
       }
       for (const column of columns) {
         const [x, z] = column.split(',').map(Number) as [number, number];
-        for (let y = target.y; y < source.y + headroom; y += 1) {
+        for (let y = target.y; y < source.y + headroom + 1; y += 1) {
           const cell = { x, y, z };
           result.set(pointKey(cell), cell);
         }
@@ -448,6 +448,21 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   const walkColumns = new Set(geometry.walkCells.map((cell) => `${cell.x},${cell.z}`));
   const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
   const dropCorridor = new Set(dropCorridorCells(plan, geometry).map(pointKey));
+  const drop = geometry.connectors.find((connector) => connector.kind === 'drop');
+  const dropSources = drop?.cells.slice(0, drop.cells.length / 2) ?? [];
+  const dropSide = dropSources[0] === undefined
+    ? undefined
+    : dropSources[0].y === plan.from.floorY ? plan.fromPort.side : plan.toPort.side;
+  const dropFront = dropSide === 'east' || dropSide === 'south'
+    ? Math.max(...dropSources.map((source) => dropSide === 'east' ? source.x : source.z))
+    : Math.min(...dropSources.map((source) => dropSide === 'west' ? source.x : source.z));
+  const beyondSourceFront = (cell: GridPoint): boolean => {
+    if (dropSide === undefined) return false;
+    if (dropSide === 'east') return cell.x > dropFront;
+    if (dropSide === 'west') return cell.x < dropFront;
+    if (dropSide === 'south') return cell.z > dropFront;
+    return cell.z < dropFront;
+  };
   const writes = [...geometry.writes];
   const written = new Set(writes.map((write) => pointKey(write.cell)));
   const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
@@ -462,6 +477,8 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   }
   const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }] as const;
   const push = (cell: GridPoint): void => {
+    // F-1: a covered drop has no wall or roof face beyond its source aperture.
+    if (beyondSourceFront(cell)) return;
     if (dropCorridor.has(pointKey(cell))) return;
     if (insideZone(cell)) return;
     const key = pointKey(cell);
