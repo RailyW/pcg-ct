@@ -153,6 +153,17 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
       owners.push(connector);
       connectorCells.set(key, owners);
     }
+    if ((connector.kind === 'ladder' || connector.kind === 'shaft') && connector.endpoints !== undefined) {
+      for (const endpoint of [connector.endpoints.lower, connector.endpoints.upper]) {
+        // Zone-internal endpoints are targets for the walker; the existing Zone
+        // adjacency already owns their G_min edges.
+        if (zoneAt(scene, endpoint) !== undefined) continue;
+        const key = cellKey(endpoint);
+        const owners = connectorCells.get(key) ?? [];
+        owners.push(connector);
+        connectorCells.set(key, owners);
+      }
+    }
   }
   const ensureNode = (point: GridPoint): WalkNode => {
     const key = cellKey(point);
@@ -217,6 +228,11 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
         }
         ensureNode(cell);
       }
+      if (connector.endpoints !== undefined) {
+        for (const endpoint of [connector.endpoints.lower, connector.endpoints.upper]) {
+          if (nodes.has(cellKey(endpoint))) ensureNode(endpoint);
+        }
+      }
     } else if (connector.kind === 'drop') {
       for (const cell of connector.cells) if (nodes.has(cellKey(cell))) ensureNode(cell);
     } else {
@@ -250,16 +266,41 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
     if (left.connectorIds.length > 0 || right.connectorIds.length > 0) return false;
     return left.zoneId === undefined || right.zoneId === undefined || left.zoneId === right.zoneId;
   };
+  const verticalEndpointStep = (left: WalkNode, right: WalkNode): boolean => {
+    const shared = left.connectorIds.find((id) => right.connectorIds.includes(id) && verticalConnectorIds.has(id));
+    const joined = canJoin(left, right);
+    const connectorId = shared ?? (joined !== undefined && verticalConnectorIds.has(joined) ? joined : undefined);
+    if (connectorId === undefined) return false;
+    const connector = scene.connectors.find((candidate) => candidate.id === connectorId);
+    if (connector?.endpoints === undefined) return false;
+    const endpoints = connector.endpoints;
+    const endpoint = (node: WalkNode): 'lower' | 'upper' | undefined => {
+      if (zoneAt(scene, node.point) !== undefined) return undefined;
+      if (cellKey(endpoints.lower) === node.key) return 'lower';
+      if (cellKey(endpoints.upper) === node.key) return 'upper';
+      return undefined;
+    };
+    const leftEndpoint = endpoint(left);
+    const rightEndpoint = endpoint(right);
+    if ((leftEndpoint === undefined) === (rightEndpoint === undefined)) return false;
+    const endpointNode = leftEndpoint === undefined ? right : left;
+    const endpointKind = (leftEndpoint ?? rightEndpoint) as 'lower' | 'upper';
+    const other = leftEndpoint === undefined ? left : right;
+    if (other.zoneId !== undefined) return other.point.y === endpointNode.point.y - 1;
+    const extreme = endpointKind === 'lower'
+      ? Math.min(...connector.cells.map((cell) => cell.y))
+      : Math.max(...connector.cells.map((cell) => cell.y));
+    return other.point.y === extreme && other.connectorIds.includes(connectorId);
+  };
   const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }];
   for (const node of nodes.values()) {
     const nodeHasVertical = node.connectorIds.some((id) => verticalConnectorIds.has(id));
     for (const direction of directions) {
       for (let dy = -Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight); dy <= Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight); dy += 1) {
-        if (nodeHasVertical && dy !== 0) continue;
         const other = nodes.get(cellKey({ x: node.point.x + direction.x, y: node.point.y + dy, z: node.point.z + direction.z }));
         if (other === undefined || !joinable(node, other)) continue;
         const otherHasVertical = other.connectorIds.some((id) => verticalConnectorIds.has(id));
-        if ((nodeHasVertical || otherHasVertical) && dy !== 0) continue;
+        if ((nodeHasVertical || otherHasVertical) && dy !== 0 && !verticalEndpointStep(node, other)) continue;
         if (node.key.localeCompare(other.key) > 0) continue;
         const vertical = [...node.connectorIds, ...other.connectorIds].some((id) => verticalConnectorIds.has(id));
         addEdge(graph, { from: node.key, to: other.key, kind: vertical ? 'climb' : 'walk', connectorId: canJoin(node, other) });

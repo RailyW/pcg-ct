@@ -95,9 +95,15 @@ export function enclosureVoxelWrites(
           ? DOOR_LAYERS
           : headroom,
     );
-    for (const base of [...connection.placement.toPort.outside, ...connection.placement.toPort.inside]) {
+    const columns = new Map<string, GridPoint>();
+    for (const cell of connection.doorCells) {
+      const key = `${cell.x},${cell.z}`;
+      const current = columns.get(key);
+      if (current === undefined || cell.y < current.y) columns.set(key, cell);
+    }
+    for (const base of columns.values()) {
       for (let offset = 0; offset < height; offset += 1) {
-        writes.push({ cell: { x: base.x, y: zone.floorY + offset, z: base.z }, kind: 'door' });
+        writes.push({ cell: { x: base.x, y: base.y + offset, z: base.z }, kind: 'door' });
       }
     }
   }
@@ -458,7 +464,7 @@ export function addCoarseConnection(
     }
     for (const [index, surface] of placed.columnSurfaces.entries()) {
       const columnId = `tpl:${edgeId}:column:${index}`;
-      const step = surface.kind === 'door'
+      const step = surface.kind === 'door' || placed.template.id === 'sideLadder'
         ? Math.ceil(placed.placement.agent.stepHeight / placed.placement.units.layerHeight)
         : 0;
       const columnFace = {

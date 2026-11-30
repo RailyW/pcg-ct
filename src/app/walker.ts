@@ -8,8 +8,8 @@ import {
 } from 'three';
 import { Capsule } from 'three/addons/math/Capsule.js';
 import { Octree } from 'three/addons/math/Octree.js';
-import { canOpenShortcut as canOpenShortcutCell, cellCenterToWorld, decodeVoxels, gridToWorld, isKeyPickupCell } from '../core';
-import type { Connector, DioramaLayout, GridPoint, VoxelGrid, VoxelKind, WorldPoint } from '../core';
+import { canOpenShortcut as canOpenShortcutCell, cellCenterToWorld, gridToWorld, isKeyPickupCell } from '../core';
+import type { DioramaLayout, GridPoint, WorldPoint } from '../core';
 import { meshDataToGeometry } from '../export';
 import { verticalEndpoints } from '../meshing';
 import type { MeshData } from '../meshing';
@@ -79,6 +79,7 @@ interface ClimbRoute {
   cells: ClimbCell[];
   lowerHeight: number;
   upperHeight: number;
+  topHeight: number;
   upperTarget: Vector3 | undefined;
   lowerFacing: Vector3;
   upperFacing: Vector3;
@@ -106,7 +107,6 @@ export class CapsuleController {
   private readonly velocity = new Vector3();
   private readonly lastSafePoint = new Vector3();
   private readonly climbRoutes: ClimbRoute[] = [];
-  private readonly voxels: VoxelGrid;
   private readonly gravity: number;
   private readonly speed: number;
   private readonly jumpSpeed: number;
@@ -130,7 +130,6 @@ export class CapsuleController {
     options: { gravity?: number; speed?: number; jumpHeight?: number } = {},
   ) {
     const agent = layout.agent;
-    this.voxels = decodeVoxels(layout.voxels, layout.dims);
     this.gravity = options.gravity ?? agent.gravity;
     this.speed = options.speed ?? agent.moveSpeed;
     this.jumpSpeed = Math.sqrt(2 * this.gravity * (options.jumpHeight ?? agent.jumpHeight));
@@ -285,45 +284,12 @@ export class CapsuleController {
         cells,
         lowerHeight: endpoints.lower.y * this.layout.units.layerHeight,
         upperHeight: endpoints.upper.y * this.layout.units.layerHeight,
-        upperTarget: this.landingTarget(endpoints.upper, connector),
+        topHeight: Math.max(...connector.cells.map((cell) => cell.y)) * this.layout.units.layerHeight,
+        upperTarget: markerFeetPosition(endpoints.upper, this.layout),
         lowerFacing: facing(endpoints.lower, lowerZone),
         upperFacing: facing(endpoints.upper, upperZone).negate(),
       });
     }
-  }
-
-  private landingTarget(endpoint: GridPoint, connector: Connector): Vector3 | undefined {
-    // The top connector cell is itself climbable, so the standable exit is an
-    // empty neighbour above solid support — either level with the top cell or,
-    // for stepped exits, one layer higher. Door and wall voxels are not standable.
-    for (const dy of [1, 0]) {
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-        const cell = { x: endpoint.x + dx, y: endpoint.y + dy, z: endpoint.z + dz };
-        if (
-          cell.x < 0 || cell.z < 0 || cell.y <= 0 ||
-          cell.x >= this.layout.dims.x || cell.z >= this.layout.dims.z ||
-          cell.y + 1 >= this.layout.dims.y
-        ) continue;
-        const kind = this.voxels.get(cell);
-        if (kind !== 'empty' && kind !== 'door') continue;
-        const belongsToEndpoint = this.layout.zones.some((zone) =>
-          (zone.id === connector.from || zone.id === connector.to) && cell.y === zone.floorY &&
-          cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
-          cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
-        const belongsToConnection = this.layout.connectors.some((candidate) =>
-          candidate.edgeId === connector.edgeId && candidate.cells.some((owned) => {
-            const standing = candidate.kind === 'ladder' || candidate.kind === 'shaft' || candidate.kind === 'drop'
-              ? owned
-              : { ...owned, y: owned.y + 1 };
-            return standing.x === cell.x && standing.y === cell.y && standing.z === cell.z;
-          }));
-        if (!belongsToEndpoint && !belongsToConnection) continue;
-        if (!isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y - 1, z: cell.z }))) continue;
-        if (isSupportVoxel(this.voxels.get({ x: cell.x, y: cell.y + 1, z: cell.z }))) continue;
-        return markerFeetPosition(cell, this.layout);
-      }
-    }
-    return undefined;
   }
 
   private place(feet: Vector3): void {
@@ -549,7 +515,7 @@ export class CapsuleController {
       this.exitClimb();
       return this.normalStep(delta, direction);
     }
-    if (this.feet.y > route.upperHeight && vertical > 0) {
+    if (this.feet.y >= route.topHeight - CLIMB_TUNING.verticalTolerance && vertical > 0) {
       this.climbDismounting = true;
       return this.climbingStep(delta, direction, false);
     }
@@ -587,11 +553,6 @@ export function markerFeetPosition(point: GridPoint, layout: DioramaLayout): Vec
   const center = cellCenterToWorld(point, layout.units);
   const boundary = gridToWorld({ x: 0, y: point.y, z: 0 }, layout.units);
   return new Vector3(center.x, boundary.y, center.z);
-}
-
-/** Voxels a capsule can stand on; ladder and shaft cells stay open to climb through. */
-function isSupportVoxel(kind: VoxelKind): boolean {
-  return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door';
 }
 
 /** Pointer-lock session; physics remains in CapsuleController for deterministic acceptance probes. */

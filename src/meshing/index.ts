@@ -427,10 +427,7 @@ function standingWorld(cell: GridPoint, units: LayoutUnits): WorldPoint {
 
 export function verticalEndpoints(connector: Connector): { lower: GridPoint; upper: GridPoint } | undefined {
   if (connector.kind !== 'ladder' && connector.kind !== 'shaft') return undefined;
-  const sorted = [...connector.cells].sort((left, right) => left.y - right.y);
-  const lower = sorted[0];
-  const upper = sorted.at(-1);
-  return lower === undefined || upper === undefined ? undefined : { lower, upper };
+  return connector.endpoints;
 }
 
 function connectorNode(layout: DioramaLayout, connector: Connector, index: number, mesh?: MeshData): MeshNode {

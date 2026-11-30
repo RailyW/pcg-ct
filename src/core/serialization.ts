@@ -410,7 +410,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
     const edgeId = readString(connector.edgeId, `${path}.edgeId`);
@@ -426,6 +426,15 @@ export function validateLayout(input: unknown): DioramaLayout {
     if (!zoneIds.has(from)) fail(`${path}.from`, `unknown zone ${from}`);
     if (!zoneIds.has(to)) fail(`${path}.to`, `unknown zone ${to}`);
     const cells = readCells(connector.cells, dims, `${path}.cells`);
+    let endpoints: Connector['endpoints'];
+    if (connector.endpoints !== undefined) {
+      const endpointSource = readRecord(connector.endpoints, `${path}.endpoints`, ['lower', 'upper']);
+      const lower = readPoint(endpointSource.lower, `${path}.endpoints.lower`);
+      const upper = readPoint(endpointSource.upper, `${path}.endpoints.upper`);
+      assertCellInside(lower, dims, `${path}.endpoints.lower`);
+      assertCellInside(upper, dims, `${path}.endpoints.upper`);
+      endpoints = { lower, upper };
+    }
     const lockId = connector.lockId === undefined ? undefined : readString(connector.lockId, `${path}.lockId`);
     let shortcut: Connector['shortcut'];
     if (connector.shortcut !== undefined) {
@@ -437,6 +446,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     if (lockId !== undefined && shortcut !== undefined) fail(path, 'a connector cannot be both a lock and a shortcut');
     return {
       id, edgeId, kind, from, to, cells, dir, traversal, covered,
+      ...(endpoints === undefined ? {} : { endpoints }),
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),
     };

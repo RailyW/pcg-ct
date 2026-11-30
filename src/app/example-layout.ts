@@ -187,6 +187,10 @@ export function createExampleLayout(
       dir: 'up',
       traversal: 'both',
       covered: false,
+      endpoints: {
+        lower: point(20, 8, 5),
+        upper: point(20, 12, 3),
+      },
     },
   ];
 

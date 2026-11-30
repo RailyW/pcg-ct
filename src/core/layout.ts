@@ -108,6 +108,8 @@ export interface Connector {
   traversal: ConnectorTraversal;
   /** The template's walking corridor is walled and roofed (R3-3). */
   covered: boolean;
+  /** Template-provided standable endpoints for ladder/shaft traversal. */
+  endpoints?: { lower: GridPoint; upper: GridPoint };
   lockId?: string;
   shortcut?: { opensFrom: string };
 }

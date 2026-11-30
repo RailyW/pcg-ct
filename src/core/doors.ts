@@ -16,10 +16,10 @@ function insideZoneFloor(cell: GridPoint, zone: Zone): boolean {
 }
 
 function connectorStandingCells(connector: Connector): GridPoint[] {
-  if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') {
-    return connector.cells;
-  }
-  return connector.cells.map((cell) => ({ ...cell, y: cell.y + 1 }));
+  const cells = connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop'
+    ? connector.cells
+    : connector.cells.map((cell) => ({ ...cell, y: cell.y + 1 }));
+  return connector.endpoints === undefined ? cells : [...cells, connector.endpoints.lower, connector.endpoints.upper];
 }
 
 function portCellsForZone(connector: Connector, zone: Zone, stepLayers = DEFAULT_STEP_LAYERS): GridPoint[] {
@@ -48,7 +48,7 @@ export function shortcutDoorBase(
   if (target !== undefined) {
     const outside = connectorStandingCells(connector).find((cell) => Math.abs(cell.y - target.floorY) <= stepLayers &&
       portCellsForZone(connector, target, stepLayers).some((port) => horizontalDistance(cell, port) === 1));
-    if (outside !== undefined) return { ...outside, y: target.floorY };
+    if (outside !== undefined) return outside;
   }
   const cells = connectorStandingCells(connector);
   if (cells.length === 0) return undefined;
@@ -73,7 +73,7 @@ export function shortcutDoorCells(
       ...sources.flatMap((part) => connectorStandingCells(part))
         .filter((cell) => Math.abs(cell.y - target.floorY) <= stepLayers &&
           ports.some((port) => horizontalDistance(cell, port) === 1))
-        .map((cell) => ({ ...cell, y: target.floorY })),
+        .map((cell) => ({ ...cell })),
       ...ports,
     ];
     return bases.flatMap((base) => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({

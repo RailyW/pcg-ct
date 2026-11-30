@@ -14,8 +14,13 @@ import { verticalEndpoints } from '../src/meshing';
 import { buildPreviewScene } from '../src/app/preview-scene';
 import { CollisionWorld } from '../src/app/collision-world';
 
+const worldCache = new WeakMap<DioramaLayout, Partial<Record<'open' | 'closed', CollisionWorld>>>();
+
 /** Closed door groups by default, optionally opened to test connector traversal. */
 function buildWorld(layout: DioramaLayout, openDoors = true): CollisionWorld {
+  const key = openDoors ? 'open' : 'closed';
+  const cached = worldCache.get(layout)?.[key];
+  if (cached !== undefined) return cached;
   const scene = buildPreviewScene(layout);
   const world = new CollisionWorld(layout, scene.bundle, scene.doors, scene.wallCells);
   if (openDoors) {
@@ -24,6 +29,9 @@ function buildWorld(layout: DioramaLayout, openDoors = true): CollisionWorld {
       if (connector.shortcut !== undefined) world.setShortcutOpen(connector.id, true);
     }
   }
+  const states = worldCache.get(layout) ?? {};
+  states[key] = world;
+  worldCache.set(layout, states);
   return world;
 }
 
@@ -106,6 +114,11 @@ function verticalZoneEndpoint(
   for (const zoneId of [connector.from, connector.to]) {
     const zone = layout.zones.find((candidate) => candidate.id === zoneId) as Zone;
     if (zone.floorY !== endpoint.y) continue;
+    const direct = { x: endpoint.x, y: endpoint.y - 1, z: endpoint.z };
+    if (
+      direct.x >= zone.aabb.min.x && direct.x < zone.aabb.max.x &&
+      direct.z >= zone.aabb.min.z && direct.z < zone.aabb.max.z
+    ) return { support: direct, zone };
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
       const support = { x: endpoint.x + dx, y: endpoint.y - 1, z: endpoint.z + dz };
       if (
@@ -138,7 +151,6 @@ function approachZoneEndpoint(
 ): { support: GridPoint; zone: Zone } {
   for (const zoneId of [connector.from, connector.to]) {
     const zone = layout.zones.find((candidate) => candidate.id === zoneId) as Zone;
-    if (zone.floorY !== endpoint.y) continue;
     for (const part of layout.connectors.filter((candidate) => candidate.edgeId === connector.edgeId)) {
       if (part.kind !== 'bridge' && part.kind !== 'ramp' && part.kind !== 'stair') continue;
       for (const support of part.cells) {
@@ -218,6 +230,10 @@ function createStepLayout(
       dir: 'up',
       traversal: 'both',
       covered: false,
+      endpoints: {
+        lower: { x: 4, y: 2, z: 4 },
+        upper: { x: 6, y: 2 + riseLayers, z: 4 },
+      },
     });
   }
   const missionNodes = zones.map((zone) => ({
@@ -270,14 +286,17 @@ function climbBothWays(
   connector: Connector,
   lowerOverride?: { support: GridPoint; zone: Zone },
   verifyReentry = true,
+  upperOverride?: { support: GridPoint; zone: Zone },
 ): void {
   const endpoints = verticalEndpoints(connector);
   if (endpoints === undefined) throw new Error(`${connector.id} has no vertical endpoints.`);
   const lower = lowerOverride ?? verticalZoneEndpoint(layout, connector, endpoints.lower);
-  const upper = verticalZoneEndpoint(layout, connector, endpoints.upper);
+  const upper = upperOverride ?? verticalZoneEndpoint(layout, connector, endpoints.upper);
+  const lowerCell = connector.cells.reduce((lowest, cell) => cell.y < lowest.y ? cell : lowest, connector.cells[0] as GridPoint);
+  const upperCell = connector.cells.reduce((highest, cell) => cell.y > highest.y ? cell : highest, connector.cells[0] as GridPoint);
   const controller = new CapsuleController(layout, buildWorld(layout, true));
   spawnOnSurface(controller, lower.support, layout);
-  const lowerTarget = markerFeetPosition(endpoints.lower, layout);
+  const lowerTarget = markerFeetPosition(lowerCell, layout);
   const forward = lowerTarget.clone().sub(controller.feet);
   forward.y = 0;
   forward.normalize();
@@ -285,7 +304,8 @@ function climbBothWays(
   for (let frame = 0; frame < 900; frame += 1) {
     if (
       !controller.climbing && controller.grounded &&
-      Math.abs(controller.feet.y - upper.zone.floorY * layout.units.layerHeight) < 0.08
+      Math.abs(controller.feet.y - endpoints.upper.y * layout.units.layerHeight) < 0.08 &&
+      horizontalDistance(controller.feet, markerFeetPosition(endpoints.upper, layout)) < 0.65
     ) {
       reachedUpper = true;
       break;
@@ -302,7 +322,7 @@ function climbBothWays(
       `feet=${JSON.stringify(controller.feet)} climbing=${controller.climbing} grounded=${controller.grounded}`,
   ).toBe(true);
 
-  const upperTarget = markerFeetPosition(endpoints.upper, layout);
+  const upperTarget = markerFeetPosition(upperCell, layout);
   // Step onto the ladder's top cell; S only means "down" from there.
   for (let frame = 0; frame < 180; frame += 1) {
     const toCell = upperTarget.clone().sub(controller.feet);
@@ -317,16 +337,22 @@ function climbBothWays(
   else backward.copy(forward).negate();
   let reachedLower = false;
   let descentCaptured = false;
+  const lowerExitTarget = markerFeetPosition(endpoints.lower, layout);
   for (let frame = 0; frame < 900; frame += 1) {
     if (
       !controller.climbing && controller.grounded &&
-      Math.abs(controller.feet.y - lower.zone.floorY * layout.units.layerHeight) < 0.08
+      Math.abs(controller.feet.y - endpoints.lower.y * layout.units.layerHeight) < 0.08 &&
+      horizontalDistance(controller.feet, markerFeetPosition(endpoints.lower, layout)) < 0.65
     ) {
       reachedLower = true;
       break;
     }
     if (controller.climbing) descentCaptured = true;
-    const direction = descentCaptured && !controller.climbing ? new Vector3() : backward;
+    const direction = descentCaptured && !controller.climbing
+      ? lowerExitTarget.clone().sub(controller.feet)
+      : backward;
+    direction.y = 0;
+    if (direction.lengthSq() > 1e-10) direction.normalize();
     controller.update(1 / 60, { direction, jump: false });
     expect(controller.respawns, `${layout.seed} ${connector.id} respawned while climbing down`).toBe(0);
   }
@@ -437,7 +463,10 @@ describe('capsule roaming on exported collision data', () => {
           const lower = kind === 'sideLadder' && endpoints !== undefined
             ? approachZoneEndpoint(layout, vertical, endpoints.lower)
             : undefined;
-          climbBothWays(layout, vertical, lower, false);
+          const upper = kind === 'sideLadder' && endpoints !== undefined
+            ? approachZoneEndpoint(layout, vertical, endpoints.upper)
+            : undefined;
+          climbBothWays(layout, vertical, lower, false, upper);
         }
         for (const horizontal of parts.filter((part) =>
           part.kind === 'bridge' || part.kind === 'ramp' || part.kind === 'stair')) {
@@ -610,7 +639,10 @@ describe('capsule roaming on exported collision data', () => {
       const lower = templateWalkKind(testCase.layout, [testCase.connector]) === 'sideLadder' && endpoints !== undefined
         ? approachZoneEndpoint(testCase.layout, testCase.connector, endpoints.lower)
         : undefined;
-      climbBothWays(testCase.layout, testCase.connector, lower);
+      const upper = templateWalkKind(testCase.layout, [testCase.connector]) === 'sideLadder' && endpoints !== undefined
+        ? approachZoneEndpoint(testCase.layout, testCase.connector, endpoints.upper)
+        : undefined;
+      climbBothWays(testCase.layout, testCase.connector, lower, true, upper);
     }
     console.log(`WALKER_CLIMB ${JSON.stringify({
       seeds: cases.map((testCase) => testCase.layout.seed),

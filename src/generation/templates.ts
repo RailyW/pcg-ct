@@ -119,6 +119,10 @@ interface Geometry {
   connectors: Connector[];
   writes: VoxelWrite[];
   walkCells: GridPoint[];
+  /** Vertical clearance/enclosure cells that are not horizontal walking faces. */
+  enclosureCells?: GridPoint[];
+  /** Uniform standing height used by a covered side ladder's walls and roof. */
+  enclosureTop?: number;
   doorCells: GridPoint[];
 }
 
@@ -200,6 +204,7 @@ function connector(
   cells: GridPoint[],
   traversal: Connector['traversal'] = 'both',
   primary = false,
+  endpoints?: Connector['endpoints'],
 ): Connector {
   const edge = plan.edge;
   return {
@@ -212,6 +217,7 @@ function connector(
     dir: plan.direction,
     traversal,
     covered: plan.covered === true,
+    ...(endpoints === undefined ? {} : { endpoints }),
     ...(primary && edge.kind === 'locked' && edge.keyId !== undefined ? { lockId: `lock_${edge.keyId}` } : {}),
     ...(primary && edge.kind === 'shortcut' && edge.opensFrom !== undefined
       ? { shortcut: { opensFrom: edge.opensFrom } }
@@ -241,13 +247,17 @@ function horizontalCells(plan: TemplatePlacement): GridPoint[][] {
   });
 }
 
-function doorCells(plan: TemplatePlacement): GridPoint[] {
+function doorCells(plan: TemplatePlacement, outsideStandingOffset = 0): GridPoint[] {
   if (plan.edge.kind !== 'locked' && plan.edge.kind !== 'shortcut') return [];
-  return [...plan.toPort.outside, ...plan.toPort.inside].flatMap((port) => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
+  const column = (port: GridPoint, standingOffset: number): GridPoint[] => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
     x: port.x,
-    y: plan.to.floorY + offset,
+    y: plan.to.floorY + standingOffset + offset,
     z: port.z,
-  })));
+  }));
+  return [
+    ...plan.toPort.outside.flatMap((port) => column(port, outsideStandingOffset)),
+    ...plan.toPort.inside.flatMap((port) => column(port, 0)),
+  ];
 }
 
 function bridgeGeometry(plan: TemplatePlacement): Geometry {
@@ -293,38 +303,62 @@ function sideLadderGeometry(plan: TemplatePlacement): Geometry {
   const highZone = lowIsFrom ? plan.to : plan.from;
   const lowPort = lowIsFrom ? plan.fromPort : plan.toPort;
   const highPort = lowIsFrom ? plan.toPort : plan.fromPort;
-  const lowDirection = directionVector(lowPort.side);
   const lanes = lowPort.outside.map((start, lane) => {
     const highOutside = highPort.outside[lane] as GridPoint;
     return Array.from({ length: GUTTER }, (_, index) => ({
       x: start.x + (highOutside.x - start.x) * index / (GUTTER - 1),
-      y: lowZone.floorY - 1,
       z: start.z + (highOutside.z - start.z) * index / (GUTTER - 1),
     }));
   });
-  void lowDirection;
-  const platforms = lanes.flat();
-  const ladders = highPort.outside.flatMap((cell) => Array.from(
-    { length: highZone.floorY - lowZone.floorY + 1 },
-    (_, offset) => ({ x: cell.x, y: lowZone.floorY + offset, z: cell.z }),
+  const lowStanding = lowZone.floorY + 1;
+  const highStanding = highZone.floorY + 1;
+  const lowPlatforms = lanes.map((lane) => ({ ...(lane[0] as GridPoint), y: lowZone.floorY }));
+  const highPlatforms = lanes.map((lane) => ({ ...(lane[2] as GridPoint), y: highZone.floorY }));
+  const ladderSupports = lanes.map((lane) => ({ ...(lane[1] as GridPoint), y: lowZone.floorY }));
+  const laddersByLane = lanes.map((lane) => Array.from(
+    { length: highZone.floorY - lowStanding + 1 },
+    (_, offset) => ({ ...(lane[1] as GridPoint), y: lowStanding + offset }),
+  ));
+  const ladders = laddersByLane.flat();
+  const enclosureCells = lanes.flatMap((lane) => Array.from(
+    { length: highStanding - lowStanding + 1 },
+    (_, offset) => ({ ...(lane[1] as GridPoint), y: lowStanding + offset }),
   ));
   return {
     connectors: [
-      connector(plan, plan.edge.id, 'ladder', ladders, 'both', true),
-      connector(plan, `${plan.edge.id}_part_02`, 'bridge', platforms),
+      ...lanes.map((lane, index) => connector(
+        plan,
+        index === 0 ? plan.edge.id : `${plan.edge.id}_ladder_${String(index + 1).padStart(2, '0')}`,
+        'ladder',
+        laddersByLane[index] as GridPoint[],
+        'both',
+        index === 0,
+        {
+          lower: { ...(lane[0] as GridPoint), y: lowStanding },
+          upper: { ...(lane[2] as GridPoint), y: highStanding },
+        },
+      )),
+      connector(plan, `${plan.edge.id}_part_02`, 'bridge', [...lowPlatforms, ...highPlatforms]),
     ],
-    writes: [...supportWrite(platforms, 'bridge'), ...supportWrite(ladders, 'ladder')],
+    writes: [
+      ...supportWrite([...lowPlatforms, ...highPlatforms], 'bridge'),
+      ...supportWrite(ladderSupports, 'wall'),
+      ...supportWrite(ladders, 'ladder'),
+    ],
     walkCells: [
-      ...platforms.map((cell) => ({ ...cell, y: cell.y + 1 })),
-      ...highPort.outside.map((cell) => ({ ...cell, y: highZone.floorY })),
+      ...lowPlatforms.map((cell) => ({ ...cell, y: lowStanding })),
+      ...highPlatforms.map((cell) => ({ ...cell, y: highStanding })),
     ],
-    doorCells: doorCells(plan),
+    enclosureCells,
+    enclosureTop: highStanding,
+    doorCells: doorCells(plan, 1),
   };
 }
 
 function stackLadderGeometry(plan: TemplatePlacement): Geometry {
   const low = Math.min(plan.from.floorY, plan.to.floorY);
   const high = Math.max(plan.from.floorY, plan.to.floorY);
+  const lowIsFrom = plan.from.floorY <= plan.to.floorY;
   const visual = plan.rng.fork('template-visual').fork(plan.edge.id).next() < 0.5 ? 'ladder' : 'shaft';
   const ladders = plan.fromPort.outside.flatMap((cell) => Array.from(
     { length: high - low + 1 },
@@ -346,7 +380,10 @@ function stackLadderGeometry(plan: TemplatePlacement): Geometry {
     }
   }
   return {
-    connectors: [connector(plan, plan.edge.id, visual, ladders, 'both', true)],
+    connectors: [connector(plan, plan.edge.id, visual, ladders, 'both', true, {
+      lower: { ...(lowIsFrom ? plan.fromPort : plan.toPort).inside[0] as GridPoint },
+      upper: { ...(lowIsFrom ? plan.toPort : plan.fromPort).inside[0] as GridPoint },
+    })],
     writes,
     walkCells: [
       ...plan.fromPort.outside.map((cell) => ({ ...cell, y: low })),
@@ -429,7 +466,7 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
     cells.set(pointKey(cell), cell);
   };
   for (const write of geometry.writes) add(write.cell);
-  for (const cell of geometry.walkCells) {
+  for (const cell of [...geometry.walkCells, ...(geometry.enclosureCells ?? [])]) {
     for (let offset = 0; offset < headroom; offset += 1) add({ ...cell, y: cell.y + offset });
   }
   for (const cell of dropCorridorCells(plan, geometry)) add(cell);
@@ -453,7 +490,8 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   // Smoothed stair/ramp corners can rise one layer above the standing cell.
   const roofClearance = headroom + (geometry.connectors.some((connector) =>
     connector.kind === 'ramp' || connector.kind === 'stair') ? 1 : 0);
-  const walkColumns = new Set(geometry.walkCells.map((cell) => `${cell.x},${cell.z}`));
+  const enclosureCells = [...geometry.walkCells, ...(geometry.enclosureCells ?? [])];
+  const walkColumns = new Set(enclosureCells.map((cell) => `${cell.x},${cell.z}`));
   const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
   const dropCorridor = new Set(dropCorridorCells(plan, geometry).map(pointKey));
   const drop = geometry.connectors.find((connector) => connector.kind === 'drop');
@@ -477,7 +515,7 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
     cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
     cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
   const byColumn = new Map<string, GridPoint[]>();
-  for (const cell of geometry.walkCells) {
+  for (const cell of enclosureCells) {
     const key = `${cell.x},${cell.z}`;
     const column = byColumn.get(key) ?? [];
     column.push(cell);
@@ -497,7 +535,7 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   for (const column of byColumn.values()) {
     const sorted = [...column].sort((left, right) => left.y - right.y);
     const low = (sorted[0] as GridPoint).y;
-    const high = (sorted[sorted.length - 1] as GridPoint).y;
+    const high = Math.max((sorted[sorted.length - 1] as GridPoint).y, geometry.enclosureTop ?? Number.NEGATIVE_INFINITY);
     for (const direction of directions) {
       let open = false;
       for (const cell of column) {
@@ -512,10 +550,8 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
         push({ x: (sorted[0] as GridPoint).x + direction.x, y, z: (sorted[0] as GridPoint).z + direction.z });
       }
     }
-    for (const cell of column) {
-      if (cell.y !== high) continue;
-      push({ x: cell.x, y: high + roofClearance, z: cell.z });
-    }
+    const roof = column.find((cell) => cell.y === high) ?? (sorted[sorted.length - 1] as GridPoint);
+    push({ x: roof.x, y: high + roofClearance, z: roof.z });
   }
   // The port cells are the mouths of the closed body. Wall the side of a mouth
   // that lies outside both zones (a corner doorway), so the opening is exactly
@@ -640,7 +676,7 @@ export function templateWalkSteps(id: ConnectionTemplate['id'], deltaLayers: num
     case 'straightStair':
       return GUTTER + 1;
     case 'sideLadder':
-      return GUTTER + 1 + deltaLayers;
+      return GUTTER + deltaLayers;
     case 'stackLadder':
       return deltaLayers + 2;
     case 'dropLedge':
@@ -702,13 +738,16 @@ export function placeTemplate(
   const solidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
   // A door is a filled column: its single standing face is the guaranteed top
   // at `floorY + max(DOOR_LAYERS, HEADROOM)` (2-A).
-  const guaranteedDoorTop = placement.to.floorY + Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
+  const doorHeight = Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
   let doorSurfaces: CoarseSurface[] = [];
   if (geometry.doorCells.length > 0) {
     const columns = new Map<string, GridPoint>();
     for (const cell of geometry.doorCells) {
       if (cell.y < placement.to.floorY) continue;
-      columns.set(`${cell.x},${cell.z}`, { x: cell.x, y: guaranteedDoorTop, z: cell.z });
+      const key = `${cell.x},${cell.z}`;
+      const current = columns.get(key);
+      const base = { x: cell.x, y: cell.y + doorHeight, z: cell.z };
+      if (current === undefined || base.y < current.y) columns.set(key, base);
     }
     doorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
   }
@@ -717,7 +756,7 @@ export function placeTemplate(
     kind: CoarseColumnSurface['kind'],
     cells: readonly GridPoint[],
     standingOffset: number,
-    guaranteedTop?: number,
+    guaranteedTop?: (base: number) => number,
   ): void => {
     const columns = new Map<string, GridPoint[]>();
     for (const cell of cells) {
@@ -728,8 +767,9 @@ export function placeTemplate(
     }
     for (const column of columns.values()) {
       const first = column[0] as GridPoint;
-      const y = Math.min(...column.map((cell) => cell.y)) + standingOffset;
-      const yTop = guaranteedTop ?? Math.max(...column.map((cell) => cell.y)) + standingOffset;
+      const base = Math.min(...column.map((cell) => cell.y));
+      const y = base + standingOffset;
+      const yTop = guaranteedTop?.(base) ?? Math.max(...column.map((cell) => cell.y)) + standingOffset;
       columnSurfaces.push({
         kind,
         y,
@@ -746,7 +786,7 @@ export function placeTemplate(
   for (const connector of geometry.connectors) {
     if (connector.kind === 'ladder' || connector.kind === 'shaft') addColumns(connector.kind, connector.cells, 0);
   }
-  addColumns('door', geometry.doorCells, 1, guaranteedDoorTop);
+  addColumns('door', geometry.doorCells, 1, (base) => base + doorHeight);
   const bounds = {
     min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
     max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },

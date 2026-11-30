@@ -111,10 +111,10 @@ function placeAndBuild(
   return { placed, scene, grid, writes };
 }
 
-function pathSteps(fixture: Fixture, reverse = false): number {
+function pathSteps(fixture: Fixture, reverse = false, lane = 0): number {
   const strict = buildTraversalGraph(fixture.scene, 'strict');
-  const from = fixture.placed.placement.fromPort.inside[0];
-  const to = fixture.placed.placement.toPort.inside[0];
+  const from = fixture.placed.placement.fromPort.inside[lane];
+  const to = fixture.placed.placement.toPort.inside[lane];
   if (from === undefined || to === undefined) return Number.POSITIVE_INFINITY;
   const start = reverse ? to : from;
   const goal = reverse ? from : to;
@@ -251,6 +251,43 @@ describe('connection templates', () => {
         expect(pathSteps(placed)).toBe(placed.placed.walkSteps);
       });
 
+      if (testCase.id === 'sideLadder') {
+        it(`${label} realizes every lane as platform-ladder-platform`, () => {
+          const placed = fixture();
+          const low = Math.min(testCase.from.floorY, testCase.to.floorY);
+          const high = Math.max(testCase.from.floorY, testCase.to.floorY);
+          const ladders = placed.scene.connectors.filter((connector) => connector.kind === 'ladder');
+          expect(ladders).toHaveLength(2);
+          for (const [lane, ladder] of ladders.entries()) {
+            expect(pathSteps(placed, false, lane)).toBe(placed.placed.walkSteps);
+            const endpoints = ladder.endpoints;
+            if (endpoints === undefined) throw new Error('Missing side ladder endpoints.');
+            expect(endpoints.lower.y).toBe(low + 1);
+            expect(endpoints.upper.y).toBe(high + 1);
+            const middle = {
+              x: (endpoints.lower.x + endpoints.upper.x) / 2,
+              z: (endpoints.lower.z + endpoints.upper.z) / 2,
+            };
+            expect(Math.min(...ladder.cells.map((cell) => cell.y))).toBe(low + 1);
+            expect(Math.max(...ladder.cells.map((cell) => cell.y))).toBe(high);
+            for (const cell of ladder.cells) {
+              expect(cell.x).toBe(middle.x);
+              expect(cell.z).toBe(middle.z);
+            }
+            expect(placed.grid.get({ ...middle, y: low })).toBe('wall');
+            for (const endpoint of [endpoints.lower, endpoints.upper]) {
+              expect(placed.grid.get({ ...endpoint, y: endpoint.y - 1 })).toBe('bridge');
+              expect(placed.grid.get(endpoint)).toBe('empty');
+            }
+            if (covered) {
+              for (const column of [endpoints.lower, { ...middle, y: high + 1 }, endpoints.upper]) {
+                expect(placed.grid.get({ x: column.x, y: high + 1 + headroomLayers(AGENT), z: column.z })).toBe('wall');
+              }
+            }
+          }
+        });
+      }
+
       it(`${label} writes only inside its footprint`, () => {
         const placed = fixture();
         expect(placed.writes.length).toBeGreaterThan(0);
@@ -325,4 +362,33 @@ describe('connection templates', () => {
       });
     }
   }
+
+  it.each([true, false])('places a locked sideLadder door on a platform when the high port is to=%s', (highTo) => {
+    const low = zone('a', 0, 0, 5);
+    const high = zone('b', 9, 0, 9);
+    const from = highTo ? low : high;
+    const to = highTo ? high : low;
+    const edge: MissionEdge = {
+      id: `edge_side_locked_${highTo ? 'high' : 'low'}`,
+      from: from.id,
+      to: to.id,
+      kind: 'locked',
+      keyId: from.id,
+    };
+    const placed = placeAndBuild(
+      'sideLadder', edge, from, to, 'adjacent', highTo ? 'east' : 'west', highTo ? 'west' : 'east',
+      `locked-side-${highTo}`,
+    );
+    const columns = new Map<string, GridPoint>();
+    for (const cell of placed.placed.doorCells) {
+      const key = `${cell.x},${cell.z}`;
+      const current = columns.get(key);
+      if (current === undefined || cell.y < current.y) columns.set(key, cell);
+    }
+    expect(columns.size).toBeGreaterThan(0);
+    for (const base of columns.values()) {
+      const support = placed.grid.get({ ...base, y: base.y - 1 });
+      expect(['empty', 'ladder', 'shaft', 'door']).not.toContain(support);
+    }
+  });
 });
