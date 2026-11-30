@@ -3,7 +3,7 @@ import { searchCovered } from './coverage';
 import { availableTierCount } from './plan';
 import { addCoarseConnection, addCoarseZone, coarseLocks } from './coarse';
 import type { CoarseConnectionCache, EnclosureChoiceFor } from './coarse';
-import { CoarseWorld } from '../validation/coarse';
+import { canCoarselyReach, CoarseWorld } from '../validation/coarse';
 import type { CoarseCheckpoint, CoarseNode } from '../validation/coarse';
 import {
   BASE_FLOOR,
@@ -185,6 +185,13 @@ interface PlacementConflict {
   conservative: boolean;
 }
 
+type ClearanceFace = Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>;
+
+interface ClearanceConflict {
+  owners: Set<string>;
+  conservative: boolean;
+}
+
 function overlapsBox(aabb: PlacedConnection['aabb'], zone: Zone, headroom: number): boolean {
   return aabb.min.x < zone.aabb.max.x && aabb.max.x > zone.aabb.min.x &&
     aabb.min.z < zone.aabb.max.z && aabb.max.z > zone.aabb.min.z &&
@@ -204,6 +211,7 @@ function placementsForEdge(
   extraPorts?: ReadonlySet<string>,
   rejections?: EmbedRejectionCounts,
   conflict?: PlacementConflict,
+  clearance?: (candidate: PlacedConnection) => ClearanceConflict | undefined,
 ): PlacedConnection[] {
   const fromSlot = assignment.get(edge.from);
   const toSlot = assignment.get(edge.to);
@@ -280,6 +288,7 @@ function placementsForEdge(
     return [];
   }
   const result: PlacedConnection[] = [];
+  const clearanceRejected = new Set<PlacedConnection>();
   const zones = cached?.zones ?? zoneList(ctx, assignment);
   const headroom = headroomLayers(ctx.agent);
   for (const candidate of options) {
@@ -331,10 +340,22 @@ function placementsForEdge(
       if (rejections !== undefined) rejections.occupied += 1;
       continue;
     }
+    if (clearance !== undefined) {
+      const rejection = clearance(candidate);
+      if (rejection !== undefined) {
+        clearanceRejected.add(candidate);
+        if (conflict !== undefined) {
+          for (const owner of rejection.owners) conflict.zoneIds.add(owner);
+          conflict.conservative ||= rejection.conservative;
+        }
+        continue;
+      }
+    }
     result.push(candidate);
   }
   if (result.length === 0 && conflict !== undefined) {
     for (const candidate of options) {
+      if (clearanceRejected.has(candidate)) continue;
       let attributed = false;
       for (const zone of zones) {
         if (!overlapsBox(candidate.aabb, zone, headroom)) continue;
@@ -566,6 +587,8 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     coveredDropSources: {},
     coveredDropLocations: {},
     coveredDropStages: {},
+    coveredDropEqualSolidOwners: {},
+    f2StructuralRejections: 0,
     r3ConflictSets: 0,
     r3ConflictSetSize: 0,
     r3PathFallbacks: 0,
@@ -624,6 +647,142 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     if (fromDepth === undefined || toDepth === undefined) return false;
     conflict.add(fromDepth >= toDepth ? edge.from : edge.to);
     return true;
+  };
+
+  const placementFaces = (placed: PlacedConnection): ClearanceFace[] => [
+    ...placed.walkSurfaces,
+    ...placed.solidSurfaces,
+    ...placed.doorSurfaces,
+  ].map((surface) => ({
+    y: surface.y,
+    minX: surface.aabb.min.x,
+    minZ: surface.aabb.min.z,
+    maxX: surface.aabb.max.x,
+    maxZ: surface.aabb.max.z,
+  }));
+  const coveredDropApertures = (placed: PlacedConnection): ClearanceFace[] => {
+    if (!placed.covered) return [];
+    const drop = placed.connectors.find((connector) => connector.kind === 'drop');
+    if (drop === undefined) return [];
+    const half = drop.cells.length / 2;
+    const sources = drop.cells.slice(0, half);
+    const highPort = (sources[0] as GridPoint).y === placed.placement.from.floorY
+      ? placed.placement.fromPort
+      : placed.placement.toPort;
+    const aperture = highPort.side === 'east' ? { axis: 'x', sign: 1 } as const
+      : highPort.side === 'west' ? { axis: 'x', sign: -1 } as const
+        : highPort.side === 'south' ? { axis: 'z', sign: 1 } as const
+          : { axis: 'z', sign: -1 } as const;
+    return placed.bodyWalkSurfaces.filter((surface) => sources.some((source) =>
+      source.y === surface.y && source.x >= surface.aabb.min.x && source.x < surface.aabb.max.x &&
+      source.z >= surface.aabb.min.z && source.z < surface.aabb.max.z)).map((surface) => ({
+      y: surface.y,
+      minX: surface.aabb.min.x,
+      minZ: surface.aabb.min.z,
+      maxX: surface.aabb.max.x,
+      maxZ: surface.aabb.max.z,
+      aperture,
+    }));
+  };
+  const sameFace = (left: ClearanceFace, right: ClearanceFace): boolean => left.y === right.y &&
+    left.minX === right.minX && left.minZ === right.minZ && left.maxX === right.maxX && left.maxZ === right.maxZ;
+  const addClearanceOwner = (node: CoarseNode, currentNode: string, conflict: ClearanceConflict): void => {
+    if (node.kind === 'base' || node.entrance === true) return;
+    let owner: string | undefined;
+    if (node.edgeId !== undefined) {
+      const edge = edgeById.get(node.edgeId);
+      if (edge === undefined) {
+        conflict.conservative = true;
+        return;
+      }
+      const fromDepth = edge.from === currentNode ? Number.POSITIVE_INFINITY : state.depths.get(edge.from);
+      const toDepth = edge.to === currentNode ? Number.POSITIVE_INFINITY : state.depths.get(edge.to);
+      if (fromDepth === undefined || toDepth === undefined) {
+        conflict.conservative = true;
+        return;
+      }
+      owner = fromDepth >= toDepth ? edge.from : edge.to;
+    } else if (node.zoneId !== undefined) {
+      owner = node.zoneId;
+    } else {
+      conflict.conservative = true;
+      return;
+    }
+    if (owner !== currentNode) conflict.owners.add(owner);
+  };
+  const reverseClearanceConflict = (
+    faces: readonly ClearanceFace[],
+    currentNode: string,
+  ): ClearanceConflict | undefined => {
+    const conflict: ClearanceConflict = { owners: new Set(), conservative: false };
+    let rejected = false;
+    for (const face of faces) {
+      const nearby = world.nodesNear(
+        face,
+        face.y - ctx.agent.maxDropLayers,
+        face.y + ctx.agent.jumpLayers,
+      );
+      for (const target of nearby) {
+        if (target.aperture === undefined || !canCoarselyReach(face, target, ctx.agent)) continue;
+        rejected = true;
+        addClearanceOwner(target, currentNode, conflict);
+      }
+    }
+    if (rejected && trackRejections) searchReport.f2StructuralRejections += 1;
+    return rejected ? conflict : undefined;
+  };
+  const zoneClearanceConflict = (zone: Zone, currentNode: string): ClearanceConflict | undefined => {
+    const faces: ClearanceFace[] = [{
+      y: zone.floorY,
+      minX: zone.aabb.min.x + 1,
+      minZ: zone.aabb.min.z + 1,
+      maxX: zone.aabb.max.x - 1,
+      maxZ: zone.aabb.max.z - 1,
+    }];
+    if (choiceFor(zone).kind === 'hall') {
+      faces.push({
+        y: zone.floorY + headroomLayers(ctx.agent) + 1,
+        minX: zone.aabb.min.x,
+        minZ: zone.aabb.min.z,
+        maxX: zone.aabb.max.x,
+        maxZ: zone.aabb.max.z,
+      });
+    }
+    return reverseClearanceConflict(faces, currentNode);
+  };
+  const placementClearanceConflict = (
+    placed: PlacedConnection,
+    currentNode: string,
+  ): ClearanceConflict | undefined => {
+    const faces = placementFaces(placed);
+    const conflict: ClearanceConflict = { owners: new Set(), conservative: false };
+    let rejected = false;
+    for (const source of coveredDropApertures(placed)) {
+      for (const face of faces) {
+        if (!sameFace(face, source) && canCoarselyReach(face, source, ctx.agent)) {
+          throw new Error(`F-1 covered drop ${placed.placement.edge.id} has a template face inside its source clearance.`);
+        }
+      }
+      const nearby = world.nodesNear(
+        source,
+        source.y - ctx.agent.jumpLayers,
+        source.y + ctx.agent.maxDropLayers,
+      );
+      for (const node of nearby) {
+        if (node.zoneId === placed.placement.edge.to && node.edgeId === undefined) continue;
+        if (!canCoarselyReach(node, source, ctx.agent)) continue;
+        rejected = true;
+        addClearanceOwner(node, currentNode, conflict);
+      }
+    }
+    const reverse = reverseClearanceConflict(faces, currentNode);
+    if (reverse !== undefined) {
+      rejected = true;
+      for (const owner of reverse.owners) conflict.owners.add(owner);
+      conflict.conservative ||= reverse.conservative;
+    }
+    if (rejected && trackRejections && reverse === undefined) searchReport.f2StructuralRejections += 1;
+    return rejected ? conflict : undefined;
   };
 
   const boxesOverlap = (
@@ -748,6 +907,12 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
         }
       }
       if (rejected) continue;
+      const clearance = zoneClearanceConflict(cachedZone(ctx, node, slot, zoneCache), node.id);
+      if (clearance !== undefined) {
+        for (const owner of clearance.owners) conflict.add(owner);
+        if (clearance.conservative) includeAllAssigned();
+        continue;
+      }
       const zone = assignZone(node, slot);
       rejected = false;
       for (const connection of state.connections.values()) {
@@ -773,6 +938,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
           const plans = placementsForEdge(
             ctx, edge, state.assignment, state.connections, state.usedPorts, rng, cached, state.occupied,
             undefined, undefined, placementConflict,
+            (candidate) => placementClearanceConflict(candidate, node.id),
           );
           if (plans.length === 0) {
             for (const zoneId of placementConflict.zoneIds) conflict.add(zoneId);
@@ -815,6 +981,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const edgeId = plan.placement.edge.id;
     const source = drop.cells[0] as GridPoint;
     const lowZone = source.y === plan.placement.from.floorY ? plan.placement.to : plan.placement.from;
+    const highZone = source.y === plan.placement.from.floorY ? plan.placement.from : plan.placement.to;
     const stageOf = (node: CoarseNode): number => {
       if (node.edgeId !== undefined) {
         const edge = edgeById.get(node.edgeId);
@@ -828,6 +995,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const sources = new Set<string>();
     const locations = new Set<string>();
     const stages = new Set<string>();
+    const equalSolidOwners = new Set<string>();
     for (let lockIndex = 0; lockIndex < coarseLocks(ctx).length; lockIndex += 1) {
       if (!world.isViolated(lockIndex)) continue;
       const path = world.violationPath(lockIndex);
@@ -846,6 +1014,15 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       const stage = stageOf(external);
       const lockStage = (world.locks[lockIndex] as { stage: number }).stage;
       stages.add(stage < lockStage ? 'below' : stage === lockStage ? 'equal' : 'above');
+      if (external.kind === 'solid' && stage === lockStage) {
+        if (external.edgeId === edgeId) equalSolidOwners.add('self');
+        else {
+          const ownerEdge = external.edgeId === undefined ? undefined : edgeById.get(external.edgeId);
+          equalSolidOwners.add(ownerEdge !== undefined && (ownerEdge.from === highZone.id || ownerEdge.to === highZone.id)
+            ? 'lockZoneOtherEdge'
+            : 'other');
+        }
+      }
     }
     if (!counted) return;
     searchReport.coveredDropIsolation += 1;
@@ -857,6 +1034,9 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     }
     for (const stage of stages) {
       searchReport.coveredDropStages[stage] = (searchReport.coveredDropStages[stage] ?? 0) + 1;
+    }
+    for (const owner of equalSolidOwners) {
+      searchReport.coveredDropEqualSolidOwners[owner] = (searchReport.coveredDropEqualSolidOwners[owner] ?? 0) + 1;
     }
   };
 
@@ -953,6 +1133,13 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
         rejectConservatively();
         continue;
       }
+      const zoneConflict = zoneClearanceConflict(cachedZone(ctx, node, slot, zoneCache), node.id);
+      if (zoneConflict !== undefined) {
+        for (const owner of zoneConflict.owners) slotConflict.add(owner);
+        slotConservative ||= zoneConflict.conservative;
+        mergeSlotConflict();
+        continue;
+      }
       const zone = assignZone(node, slot);
       const assignedZones = state.zones;
       const enclosedZoneIds = state.enclosedZoneIds;
@@ -1005,7 +1192,15 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
         }
         const edge = edges[index] as MissionEdge;
         const plans = placementsForEdge(ctx, edge, state.assignment, state.connections,
-          state.usedPorts, rng, cached, state.occupied, localPorts, rejections);
+          state.usedPorts, rng, cached, state.occupied, localPorts, rejections, undefined,
+          (candidate) => {
+            const clearance = placementClearanceConflict(candidate, node.id);
+            if (clearance !== undefined) {
+              for (const owner of clearance.owners) slotConflict.add(owner);
+              slotConservative ||= clearance.conservative;
+            }
+            return clearance;
+          });
         const ordered = (() => {
           const ranked = plans.map((plan) => {
             const signature = `${plan.template.id}:${plan.placement.fromPort.side}:${plan.placement.fromPort.slot}:${plan.placement.toPort.side}:${plan.placement.toPort.slot}`;

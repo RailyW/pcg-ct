@@ -32,6 +32,9 @@ for (const seed of SEEDS) {
     coveredDropSources: {},
     coveredDropLocations: {},
     coveredDropStages: {},
+    coveredDropEqualSolidOwners: {},
+    f2StructuralRejections: 0,
+    r3IsolationRejections: 0,
     r3ConflictSets: 0,
     r3ConflictSetSize: 0,
     r3PathFallbacks: 0,
@@ -51,6 +54,11 @@ for (const seed of SEEDS) {
     for (const [stage, count] of Object.entries(report.coveredDropStages)) {
       embedSearch.coveredDropStages[stage] = (embedSearch.coveredDropStages[stage] ?? 0) + count;
     }
+    for (const [owner, count] of Object.entries(report.coveredDropEqualSolidOwners)) {
+      embedSearch.coveredDropEqualSolidOwners[owner] = (embedSearch.coveredDropEqualSolidOwners[owner] ?? 0) + count;
+    }
+    embedSearch.f2StructuralRejections += report.f2StructuralRejections;
+    embedSearch.r3IsolationRejections += report.rejections.isolation;
     embedSearch.r3ConflictSets += report.r3ConflictSets;
     embedSearch.r3ConflictSetSize += report.r3ConflictSetSize;
     embedSearch.r3PathFallbacks += report.r3PathFallbacks;

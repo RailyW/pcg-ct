@@ -303,6 +303,18 @@ function gatesOpen(gate: CoarseGate | undefined, stage: number): boolean {
   return gate.stage < stage;
 }
 
+function apertureAllows(
+  node: Pick<CoarseNode, 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
+  other: Pick<CoarseNode, 'minX' | 'minZ' | 'maxX' | 'maxZ'>,
+): boolean {
+  const aperture = node.aperture;
+  if (aperture === undefined) return true;
+  if (aperture.axis === 'x') {
+    return aperture.sign === 1 ? other.maxX >= node.maxX + 1 : other.minX <= node.minX - 1;
+  }
+  return aperture.sign === 1 ? other.maxZ >= node.maxZ + 1 : other.minZ <= node.minZ - 1;
+}
+
 export class CoarseWorld {
   public readonly nodes = new Map<string, CoarseNode>();
   public readonly locks: readonly CoarseLock[];
@@ -599,12 +611,7 @@ export class CoarseWorld {
   }
 
   private apertureAllows(node: CoarseNode, other: CoarseNode): boolean {
-    const aperture = node.aperture;
-    if (aperture === undefined) return true;
-    if (aperture.axis === 'x') {
-      return aperture.sign === 1 ? other.maxX >= node.maxX + 1 : other.minX <= node.minX - 1;
-    }
-    return aperture.sign === 1 ? other.maxZ >= node.maxZ + 1 : other.minZ <= node.minZ - 1;
+    return apertureAllows(node, other);
   }
 
   private ensureEdge(
@@ -811,6 +818,31 @@ export class CoarseWorld {
     return Number.POSITIVE_INFINITY;
   }
 
+  /** Candidate faces in jump range, queried through the same chunk index as flood edges. */
+  public nodesNear(
+    box: Pick<CoarseNode, 'minX' | 'minZ' | 'maxX' | 'maxZ'>,
+    minY: number,
+    maxY: number,
+  ): CoarseNode[] {
+    const result: CoarseNode[] = [];
+    this.queryId += 1;
+    const queryId = this.queryId;
+    this.forEachChunk(
+      Math.max(0, box.minX - this.maxJumpReach),
+      Math.max(0, box.minZ - this.maxJumpReach),
+      Math.min(this.dimsX, box.maxX + this.maxJumpReach),
+      Math.min(this.dimsZ, box.maxZ + this.maxJumpReach),
+      (key) => {
+        for (const node of this.chunkIndex[key] ?? []) {
+          if (this.queryMarks.get(node) === queryId || node.y < minY || node.y > maxY) continue;
+          this.queryMarks.set(node, queryId);
+          result.push(node);
+        }
+      },
+    );
+    return result;
+  }
+
   public edgesFrom(from: string): readonly CoarseEdge[] {
     return [...(this.adjacency.get(from)?.values() ?? [])];
   }
@@ -851,11 +883,12 @@ export function coarseJumpDistance(
 }
 
 export function canCoarselyReach(
-  source: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ'>,
-  target: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ'>,
+  source: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
+  target: Pick<CoarseNode, 'y' | 'minX' | 'minZ' | 'maxX' | 'maxZ' | 'aperture'>,
   agent: AgentSpec,
   units: LayoutUnits = DEFAULT_UNITS,
 ): boolean {
+  if (!apertureAllows(source, target) || !apertureAllows(target, source)) return false;
   const rise = target.y - source.y;
   if (rise > agent.jumpLayers) return false;
   const drop = source.y - target.y;

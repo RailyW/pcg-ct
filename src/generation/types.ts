@@ -86,6 +86,8 @@ export interface EmbedSearchReport {
   coveredDropSources: Record<string, number>;
   coveredDropLocations: Record<string, number>;
   coveredDropStages: Record<string, number>;
+  coveredDropEqualSolidOwners: Record<string, number>;
+  f2StructuralRejections: number;
   r3ConflictSets: number;
   r3ConflictSetSize: number;
   r3PathFallbacks: number;
