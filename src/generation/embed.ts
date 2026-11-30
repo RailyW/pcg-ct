@@ -19,7 +19,7 @@ import {
 } from './templates';
 import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
 import { headroomLayers, stackGapLayers } from '../validation/physics';
-import type { EmbedRejectionCounts, GenContext, GenerationPass } from './types';
+import type { EmbedRejectionCounts, EmbedSearchReport, GenContext, GenerationPass } from './types';
 
 // B-2: the largest successful default attempt uses 3859 visits; 5000 leaves
 // headroom while bounding failed-attempt cost before explicit degradation.
@@ -512,7 +512,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   }
   let visits = 0;
   const trackRejections = ctx.hooks?.onEmbedSearch !== undefined;
-  const searchReport = {
+  const searchReport: EmbedSearchReport = {
     visits: 0,
     frontierDomainEmpty: 0,
     completeCandidatesEmpty: 0,
@@ -521,6 +521,8 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     backjumpLevels: 0,
     conflictSets: 0,
     conservativeConflictSets: 0,
+    coveredDropIsolation: 0,
+    coveredDropSources: {},
   };
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
 
@@ -700,6 +702,29 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     searchReport.rejections.noTemplate += rejections.noTemplate;
   };
 
+  const recordCoveredDropRejection = (world: CoarseWorld, plan: PlacedConnection): void => {
+    if (!plan.covered || !plan.connectors.some((connector) => connector.kind === 'drop')) return;
+    const edgeId = plan.placement.edge.id;
+    let counted = false;
+    const sources = new Set<string>();
+    for (let lockIndex = 0; lockIndex < coarseLocks(ctx).length; lockIndex += 1) {
+      if (!world.isViolated(lockIndex)) continue;
+      for (const behind of world.behindReached(lockIndex)) {
+        const path = world.pathTo(lockIndex, behind.id);
+        const entry = path.findIndex((id) => world.nodes.get(id)?.edgeId === edgeId);
+        if (entry < 0) continue;
+        counted = true;
+        const external = entry === 0 ? undefined : world.nodes.get(path[entry - 1] as string);
+        sources.add(external?.kind ?? 'entrance');
+      }
+    }
+    if (!counted) return;
+    searchReport.coveredDropIsolation += 1;
+    for (const source of sources) {
+      searchReport.coveredDropSources[source] = (searchReport.coveredDropSources[source] ?? 0) + 1;
+    }
+  };
+
   const candidatesFor = (
     node: MissionNode,
     inherited?: readonly EmbedSlot[],
@@ -827,7 +852,10 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
           localPorts.add(portKey(plan.placement.toPort));
           addCoarseConnection(world, plan, plan.covered, enclosedZoneIds, coarseConnections);
           const isolated = world.allLocksIsolated();
-          if (!isolated && rejections !== undefined) rejections.isolation += 1;
+          if (!isolated && rejections !== undefined) {
+            rejections.isolation += 1;
+            recordCoveredDropRejection(world, plan);
+          }
           if (isolated && combine(index + 1)) return true;
           localPorts.delete(portKey(plan.placement.fromPort));
           localPorts.delete(portKey(plan.placement.toPort));

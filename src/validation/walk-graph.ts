@@ -42,6 +42,36 @@ export function jumpTrajectoryHeight(source: GridPoint, target: GridPoint, t: nu
   return source.y + (target.y - source.y) * t + 4 * jumpLayers * t * (1 - t);
 }
 
+export interface SupercoverColumn {
+  x: number;
+  z: number;
+  /** Position on the source-to-target center line, used for jump clearance. */
+  t: number;
+}
+
+/** One shared supercover sampling rule for jump clearance and drop corridors. */
+export function supercoverColumns(
+  source: GridPoint,
+  target: GridPoint,
+  includeTarget = true,
+): SupercoverColumn[] {
+  const steps = Math.max(4, (Math.abs(target.x - source.x) + Math.abs(target.z - source.z)) * 4);
+  const columns: SupercoverColumn[] = [];
+  let previous = { x: source.x, z: source.z };
+  const last = includeTarget ? steps : steps - 1;
+  for (let index = 1; index <= last; index += 1) {
+    const t = index / steps;
+    const x = Math.round(source.x + (target.x - source.x) * t);
+    const z = Math.round(source.z + (target.z - source.z) * t);
+    columns.push({ x, z, t });
+    if (x !== previous.x && z !== previous.z) {
+      columns.push({ x: previous.x, z, t }, { x, z: previous.z, t });
+    }
+    previous = { x, z };
+  }
+  return columns;
+}
+
 interface JumpClearance {
   /** 1 where the cell plus the headroom above it is not clear. */
   blocked: Uint8Array;
@@ -82,23 +112,11 @@ function buildJumpClearance(scene: ValidationScene): JumpClearance {
 
 function relaxedJumpClear(clearance: JumpClearance, source: GridPoint, target: GridPoint, jumpLayers: number): boolean {
   const { blocked, dims, headroom } = clearance;
-  const steps = Math.max(4, (Math.abs(target.x - source.x) + Math.abs(target.z - source.z)) * 4);
-  let previous = { x: source.x, z: source.z };
-  for (let index = 1; index < steps; index += 1) {
-    const t = index / steps;
-    const x = Math.round(source.x + (target.x - source.x) * t);
-    const z = Math.round(source.z + (target.z - source.z) * t);
+  for (const { x, z, t } of supercoverColumns(source, target, false)) {
     const y = Math.floor(jumpTrajectoryHeight(source, target, t, jumpLayers));
-    const horizontal = [{ x, z }];
-    if (x !== previous.x && z !== previous.z) {
-      horizontal.push({ x: previous.x, z }, { x, z: previous.z });
-    }
-    for (const cell of horizontal) {
-      if (cell.x < 0 || cell.z < 0 || cell.x >= dims.x || cell.z >= dims.z ||
-        y < 0 || y + headroom > dims.y) return false;
-      if (blocked[cell.x + dims.x * (y + dims.y * cell.z)] !== 0) return false;
-    }
-    previous = { x, z };
+    if (x < 0 || z < 0 || x >= dims.x || z >= dims.z ||
+      y < 0 || y + headroom > dims.y) return false;
+    if (blocked[x + dims.x * (y + dims.y * z)] !== 0) return false;
   }
   return true;
 }

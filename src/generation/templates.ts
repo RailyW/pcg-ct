@@ -15,6 +15,7 @@ import type {
   Zone,
 } from '../core';
 import { headroomLayers } from '../validation/physics';
+import { supercoverColumns } from '../validation/walk-graph';
 import type { CoarseObstacle } from '../validation/coarse';
 
 export const PLOT_SIZE = 6;
@@ -387,6 +388,32 @@ function insideGrid(cell: GridPoint, dims: GridDimensions): boolean {
     cell.x < dims.x && cell.y < dims.y && cell.z < dims.z;
 }
 
+function dropCorridorCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[] {
+  const result = new Map<string, GridPoint>();
+  const headroom = headroomLayers(plan.agent, plan.units);
+  for (const connector of geometry.connectors) {
+    if (connector.kind !== 'drop') continue;
+    const half = connector.cells.length / 2;
+    for (let lane = 0; lane < half; lane += 1) {
+      const source = connector.cells[lane] as GridPoint;
+      const target = connector.cells[lane + half] as GridPoint;
+      const columns = new Set<string>();
+      for (const { x, z } of supercoverColumns(source, target)) {
+        if (x === source.x && z === source.z) continue;
+        columns.add(`${x},${z}`);
+      }
+      for (const column of columns) {
+        const [x, z] = column.split(',').map(Number) as [number, number];
+        for (let y = target.y; y < source.y + headroom; y += 1) {
+          const cell = { x, y, z };
+          result.set(pointKey(cell), cell);
+        }
+      }
+    }
+  }
+  return [...result.values()];
+}
+
 function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[] {
   const headroom = headroomLayers(plan.agent, plan.units);
   const cells = new Map<string, GridPoint>();
@@ -420,6 +447,7 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
     connector.kind === 'ramp' || connector.kind === 'stair') ? 1 : 0);
   const walkColumns = new Set(geometry.walkCells.map((cell) => `${cell.x},${cell.z}`));
   const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
+  const dropCorridor = new Set(dropCorridorCells(plan, geometry).map(pointKey));
   const writes = [...geometry.writes];
   const written = new Set(writes.map((write) => pointKey(write.cell)));
   const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
@@ -434,6 +462,7 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   }
   const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }] as const;
   const push = (cell: GridPoint): void => {
+    if (dropCorridor.has(pointKey(cell))) return;
     if (insideZone(cell)) return;
     const key = pointKey(cell);
     if (written.has(key)) return;

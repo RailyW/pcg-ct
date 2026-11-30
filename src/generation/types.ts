@@ -80,6 +80,8 @@ export interface EmbedSearchReport {
   backjumpLevels: number;
   conflictSets: number;
   conservativeConflictSets: number;
+  coveredDropIsolation: number;
+  coveredDropSources: Record<string, number>;
 }
 
 export interface StageTimingRecord {

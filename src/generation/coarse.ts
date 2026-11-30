@@ -268,7 +268,16 @@ export function addCoarseConnection(
   const fromStage = placed.placement.from.stage;
   const toStage = placed.placement.to.stage;
   const edgeId = edge.id;
-  const oneWay = edge.kind === 'oneWay';
+  const drop = placed.connectors.find((connector) => connector.kind === 'drop');
+  const dropCellCount = drop?.cells.length ?? 0;
+  const dropSources = drop?.cells.slice(0, dropCellCount / 2) ?? [];
+  const dropTargets = drop?.cells.slice(dropCellCount / 2) ?? [];
+  const surfaceMatches = (
+    surface: PlacedConnection['bodyWalkSurfaces'][number],
+    cells: readonly GridPoint[],
+  ): boolean => cells.some((cell) => cell.y === surface.y &&
+    cell.x >= surface.aabb.min.x && cell.x < surface.aabb.max.x &&
+    cell.z >= surface.aabb.min.z && cell.z < surface.aabb.max.z);
   // A node has at most one gate: locked and shortcut edges put theirs on the
   // target end, everything else is ungated. Two gates on one port is a bug.
   const gates: CoarseGate[] = [];
@@ -276,8 +285,11 @@ export function addCoarseConnection(
   if (edge.kind === 'shortcut') gates.push({ kind: 'shortcut', stage: toStage, edgeId });
   if (gates.length > 1) throw new Error(`Template ${edgeId} cannot carry more than one gate.`);
   const gate = gates[0];
-  const fromEnclosed = covered && enclosedZones.has(placed.placement.from.id);
-  const toEnclosed = covered && enclosedZones.has(placed.placement.to.id);
+  const fromIsDropSource = dropSources.some((source) => source.y === placed.placement.from.floorY);
+  const fromEnclosed = covered && (fromIsDropSource || enclosedZones.has(placed.placement.from.id));
+  const toEnclosed = covered && (drop === undefined
+    ? enclosedZones.has(placed.placement.to.id)
+    : !fromIsDropSource);
   const cacheKey = (covered ? 4 : 0) | (fromEnclosed ? 2 : 0) | (toEnclosed ? 1 : 0);
   let byKey = cache?.get(placed);
   if (byKey === undefined && cache !== undefined) {
@@ -295,12 +307,6 @@ export function addCoarseConnection(
       }))
       .sort((left, right) => left.distance - right.distance || left.index - right.index)
       .map((entry) => entry.surface);
-    // R4-1: a covered drop keeps its landing cell open; that cell is the mouth a
-    // player falls out of, not part of the sealed body.
-    const dropEndIndex = covered && (placed.template.id === 'dropLedge' || placed.template.id === 'stackDrop')
-      ? ordered.length - 1
-      : -1;
-
     const laneCount = Math.max(placed.placement.fromPort.inside.length, placed.placement.toPort.inside.length);
     const bodyIds: string[][] = [];
     for (let lane = 0; lane < laneCount; lane += 1) {
@@ -320,7 +326,7 @@ export function addCoarseConnection(
           maxZ: surface.aabb.max.z,
           fromStage,
           toStage,
-          enclosed: covered && index !== dropEndIndex,
+          enclosed: covered && !surfaceMatches(surface, dropSources) && !surfaceMatches(surface, dropTargets),
         });
       }
       bodyIds.push(laneIds);
@@ -377,7 +383,12 @@ export function addCoarseConnection(
         enclosed: fromEnclosed,
       });
       const laneBody = bodyIds[lane] ?? [];
-      if (laneBody.length > 0) builder.link(id, laneBody[0] as string, 1, 'walk', false, !oneWay);
+      if (laneBody.length > 0) {
+        const bodyIndex = drop === undefined
+          ? 0
+          : ordered.findIndex((surface) => surfaceMatches(surface, fromIsDropSource ? dropSources : dropTargets));
+        if (bodyIndex >= 0) builder.link(id, laneBody[bodyIndex] as string, 1, 'walk', false, true);
+      }
     }
     for (const [lane, cell] of placed.placement.toPort.inside.entries()) {
       const id = `tpl:${edgeId}:to:${lane}`;
@@ -400,12 +411,25 @@ export function addCoarseConnection(
       });
       const laneBody = bodyIds[lane] ?? [];
       if (laneBody.length > 0) {
-        builder.link(laneBody[laneBody.length - 1] as string, id, walkSteps - 1, 'walk', false, !oneWay);
+        const bodyIndex = drop === undefined
+          ? laneBody.length - 1
+          : ordered.findIndex((surface) => surfaceMatches(surface, fromIsDropSource ? dropTargets : dropSources));
+        if (bodyIndex >= 0) {
+          builder.link(laneBody[bodyIndex] as string, id, drop === undefined ? walkSteps - 1 : 1, 'walk', false, true);
+        }
       }
     }
     for (const laneBody of bodyIds) {
+      if (drop !== undefined) {
+        const sourceIndex = ordered.findIndex((surface) => surfaceMatches(surface, dropSources));
+        const targetIndex = ordered.findIndex((surface) => surfaceMatches(surface, dropTargets));
+        if (sourceIndex >= 0 && targetIndex >= 0) {
+          builder.link(laneBody[sourceIndex] as string, laneBody[targetIndex] as string, walkSteps - 2, 'drop', false, false);
+        }
+        continue;
+      }
       for (let index = 0; index + 1 < laneBody.length; index += 1) {
-        builder.link(laneBody[index] as string, laneBody[index + 1] as string, 0, 'walk', false, !oneWay);
+        builder.link(laneBody[index] as string, laneBody[index + 1] as string, 0, 'walk', false, true);
       }
     }
     fragment = builder.fragment();

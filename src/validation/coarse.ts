@@ -50,7 +50,7 @@ export interface CoarseNode extends CoarseNodeDraft {
 export interface CoarseEdge {
   to: string;
   weight: number;
-  kind: 'walk' | 'jump';
+  kind: 'walk' | 'jump' | 'drop';
   /** Reachability-only edge (base hub); excluded from measured walking distance. */
   reachOnly: boolean;
   /** Explicit template edge; automatic flood edges never enter distance measurements. */
@@ -473,7 +473,7 @@ export class CoarseWorld {
     from: string,
     to: string,
     weight: number,
-    kind: 'walk' | 'jump' = 'walk',
+    kind: 'walk' | 'jump' | 'drop' = 'walk',
     reachOnly = false,
     both = true,
   ): void {
@@ -501,7 +501,7 @@ export class CoarseWorld {
     from: string,
     to: string,
     weight: number,
-    kind: 'walk' | 'jump',
+    kind: 'walk' | 'jump' | 'drop',
     reachOnly: boolean,
   ): Array<[string, MutableEdge]> {
     const edge: MutableEdge = { to, weight, kind, reachOnly, measured: true };
@@ -515,7 +515,7 @@ export class CoarseWorld {
     from: string,
     to: string,
     weight: number,
-    kind: 'walk' | 'jump',
+    kind: 'walk' | 'jump' | 'drop',
     reachOnly: boolean,
   ): Array<[string, MutableEdge]> {
     const edge = this.ensureEdge(from, to, weight, kind, reachOnly);
@@ -589,7 +589,7 @@ export class CoarseWorld {
     from: string,
     to: string,
     weight: number,
-    kind: 'walk' | 'jump',
+    kind: 'walk' | 'jump' | 'drop',
     reachOnly: boolean,
     prepared?: MutableEdge,
   ): MutableEdge | undefined {
@@ -761,7 +761,7 @@ export class CoarseWorld {
         pushDistance(queue, { id: targetId, distance: next });
       };
       for (const edge of this.adjacency.get(current)?.values() ?? []) {
-        if (edge.kind !== 'walk' || edge.reachOnly || edge.measured !== true) continue;
+        if ((edge.kind !== 'walk' && edge.kind !== 'drop') || edge.reachOnly || edge.measured !== true) continue;
         relax(edge.to, edge.weight);
       }
       for (const [target, weight] of this.walkingDistances?.edges(current) ?? EMPTY_DISTANCES) {
