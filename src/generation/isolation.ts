@@ -1,10 +1,11 @@
-import { DEFAULT_UNITS, DOOR_LAYERS } from '../core';
-import type { GridPoint, Zone, ZoneEnclosure } from '../core';
+import { DEFAULT_UNITS } from '../core';
+import type { GridPoint, MissionEdge, Zone, ZoneEnclosure } from '../core';
 import { CoarseWorld, canCoarselyReach } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
 import type { CoarseDecisions, ZoneEnclosureChoice } from './coarse';
 import { searchCovered } from './coverage';
-import { buildCoarseWorld } from './coarse';
+import { buildCoarseWorld, enclosureVoxelWrites, zoneCoarseId } from './coarse';
+import { connectionWithCoverage } from './templates';
 import type { GenContext, GenerationPass } from './types';
 
 export interface EnclosureDecision {
@@ -36,6 +37,28 @@ function decisionsFor(
 
 function worldFor(ctx: GenContext, decisions: CoarseDecisions): CoarseWorld {
   return buildCoarseWorld(ctx, decisions);
+}
+
+function shortcutGain(world: CoarseWorld, edge: MissionEdge, open: ReadonlySet<string>): number {
+  if (edge.opensFrom === undefined) return 0;
+  const from = zoneCoarseId(edge.opensFrom);
+  const to = zoneCoarseId(edge.to);
+  const before = world.walkDistance(from, to, new Set([...open].filter((id) => id !== edge.id)));
+  const after = world.walkDistance(from, to, open);
+  if (!Number.isFinite(before) || !Number.isFinite(after) || after <= 0) return 0;
+  return before / after;
+}
+
+export function shortcutsRemainEffective(world: CoarseWorld, ctx: Pick<GenContext, 'mission'>): boolean {
+  const shortcuts = ctx.mission.edges.filter((edge) => edge.kind === 'shortcut');
+  const open = new Set(shortcuts.map((edge) => edge.id));
+  return shortcuts.every((edge) => shortcutGain(world, edge, open) >= 2);
+}
+
+export function enclosureRejection(world: CoarseWorld, ctx: Pick<GenContext, 'mission'>): 'lock' | 'shortcut' | undefined {
+  if (!world.allLocksIsolated()) return 'lock';
+  if (!shortcutsRemainEffective(world, ctx)) return 'shortcut';
+  return undefined;
 }
 
 function threatenedHeight(
@@ -93,7 +116,9 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
       })),
   ].sort((left, right) => left.stage - right.stage || left.id.localeCompare(right.id));
 
+  ctx.enclosureShortcutRetained = 0;
   for (const item of items) {
+    let retainedForShortcut = false;
     if (item.zone !== undefined) {
       const zone = item.zone;
       const candidates: ZoneEnclosureChoice[] = [NONE];
@@ -102,20 +127,37 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
       candidates.push({ kind: 'hall', wallHeight: headroom + 1 });
       for (const candidate of candidates) {
         enclosure.set(zone.id, candidate);
-        if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) break;
+        const world = worldFor(ctx, decisionsFor(enclosure, covered));
+        const rejection = enclosureRejection(world, ctx);
+        if (rejection === 'lock') continue;
+        if (rejection === 'shortcut') {
+          retainedForShortcut = true;
+          continue;
+        }
+        break;
       }
-      continue;
+    } else {
+      const edgeId = item.edgeId as string;
+      // Try the cheapest setting first (R3-4): drop the cover and keep it only
+      // when the uncovered template exposes a behind surface or weakens a shortcut.
+      covered.delete(edgeId);
+      const world = worldFor(ctx, decisionsFor(enclosure, covered));
+      const rejection = enclosureRejection(world, ctx);
+      if (rejection === 'lock') covered.add(edgeId);
+      else if (rejection === 'shortcut') {
+        covered.add(edgeId);
+        retainedForShortcut = true;
+      }
     }
-    const edgeId = item.edgeId as string;
-    // Try the cheapest setting first (R3-4): drop the cover and keep it only
-    // when the uncovered template exposes a behind surface.
-    covered.delete(edgeId);
-    if (worldFor(ctx, decisionsFor(enclosure, covered)).allLocksIsolated()) continue;
-    covered.add(edgeId);
+    if (retainedForShortcut) ctx.enclosureShortcutRetained += 1;
   }
 
-  for (const connection of ctx.connections.values()) {
-    connection.placement.covered = covered.has(connection.placement.edge.id);
+  for (const connection of [...ctx.connections.values()]) {
+    const coveredEdge = covered.has(connection.placement.edge.id);
+    ctx.connections.set(
+      connection.placement.edge.id,
+      connectionWithCoverage(connection, coveredEdge),
+    );
   }
   const result = new Map<string, EnclosureDecision>();
   for (const zone of ctx.zones) {
@@ -123,19 +165,8 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     result.set(zone.id, { kind: choice.kind, wallHeight: choice.wallHeight });
   }
   ctx.enclosureDecisions = result;
+  ctx.hooks?.onEnclosureReport?.({ shortcutRetained: ctx.enclosureShortcutRetained ?? 0 });
   return result;
-}
-
-function perimeterCells(zone: Zone): GridPoint[] {
-  const cells: GridPoint[] = [];
-  for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
-    for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
-      if (x !== zone.aabb.min.x && x !== zone.aabb.max.x - 1 &&
-        z !== zone.aabb.min.z && z !== zone.aabb.max.z - 1) continue;
-      cells.push({ x, y: zone.floorY, z });
-    }
-  }
-  return cells;
 }
 
 function writeEmpty(ctx: GenContext, cell: GridPoint, kind: 'wall' | 'door'): void {
@@ -149,61 +180,21 @@ export const enclosePass: GenerationPass = {
   id: 'enclose',
   run(ctx): void {
     const decisions = ctx.enclosureDecisions ?? computeEnclosures(ctx);
-    const ports = new Set<string>();
-    for (const connection of ctx.connections.values()) {
-      for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
-        for (const cell of port.inside) ports.add(`${cell.x},${cell.y},${cell.z}`);
-      }
-    }
-    const headroom = headroomLayers(ctx.agent);
     for (const zone of ctx.zones) {
-      const decision = decisions.get(zone.id) as EnclosureDecision;
-      zone.enclosure = decision.kind;
-      if (decision.kind === 'none') continue;
-      const wallHeight = decision.kind === 'hall' ? headroom : decision.wallHeight;
-      for (const base of perimeterCells(zone)) {
-        if (ports.has(`${base.x},${base.y},${base.z}`)) continue;
-        for (let offset = 0; offset < wallHeight; offset += 1) {
-          writeEmpty(ctx, { ...base, y: zone.floorY + offset }, 'wall');
-        }
-      }
-      if (decision.kind === 'hall') {
-        const covered = ctx.zones.some((other) => other.id !== zone.id &&
-          other.aabb.min.x === zone.aabb.min.x && other.aabb.min.z === zone.aabb.min.z &&
-          other.floorY > zone.floorY);
-        if (!covered) {
-          for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
-            for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
-              const cell = { x, y: zone.floorY + headroom, z };
-              if (ctx.grid.get(cell) === 'empty') ctx.grid.set(cell, 'wall');
-            }
-          }
-        }
-      }
+      zone.enclosure = (decisions.get(zone.id) as EnclosureDecision).kind;
     }
-    for (const connection of ctx.connections.values()) {
-      const zone = ctx.zones.find((candidate) => candidate.id === connection.placement.edge.to);
-      if (zone === undefined || connection.doorCells.length === 0) continue;
-      const decision = decisions.get(zone.id) as EnclosureDecision;
-      const height = Math.max(
-        DOOR_LAYERS,
-        decision.kind === 'courtyard'
-          ? decision.wallHeight
-          : decision.kind === 'none'
-            ? DOOR_LAYERS
-            : headroom,
-      );
-      for (const base of [...connection.placement.toPort.outside, ...connection.placement.toPort.inside]) {
-        for (let offset = 0; offset < height; offset += 1) {
-          const cell = { x: base.x, y: zone.floorY + offset, z: base.z };
-          const current = ctx.grid.get(cell);
-          if (current === 'door') continue;
-          if (current !== 'empty' && current !== 'ladder' && current !== 'shaft') {
-            throw new Error(`Door fill conflicts at ${cell.x},${cell.y},${cell.z}.`);
-          }
-          ctx.grid.set(cell, 'door');
-        }
+    const writes = enclosureVoxelWrites(ctx, decisions, (cell) => ctx.grid.get(cell) !== 'empty');
+    for (const { cell, kind } of writes) {
+      if (kind === 'wall') {
+        writeEmpty(ctx, cell, kind);
+        continue;
       }
+      const current = ctx.grid.get(cell);
+      if (current === 'door') continue;
+      if (current !== 'empty' && current !== 'ladder' && current !== 'shaft') {
+        throw new Error(`Door fill conflicts at ${cell.x},${cell.y},${cell.z}.`);
+      }
+      ctx.grid.set(cell, 'door');
     }
   },
 };

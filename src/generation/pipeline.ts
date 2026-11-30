@@ -276,7 +276,7 @@ export function generateDiorama(
     ctx.hooks?.onStageTiming?.({ id: pass.id, ms: performance.now() - started });
     trace.push({ id: pass.id, state: snapshot(ctx) });
   }
-  if (ctx.hooks?.onCoarseReport !== undefined) {
+  if (ctx.hooks?.onCoarseReport !== undefined || ctx.hooks?.onCoarseWorld !== undefined) {
     const world = buildCoarseWorld(ctx, {
       enclosure: ctx.enclosureDecisions ?? new Map(ctx.zones.map((zone) => [zone.id, { kind: zone.enclosure, wallHeight: 0 }])),
       covered: new Set([...ctx.connections.values()]
@@ -284,7 +284,8 @@ export function generateDiorama(
         .map((connection) => connection.placement.edge.id)),
     });
     const locks = coarseLocks(ctx);
-    ctx.hooks.onCoarseReport({
+    ctx.hooks.onCoarseWorld?.(world);
+    ctx.hooks.onCoarseReport?.({
       isolated: world.allLocksIsolated(),
       locks: locks.map((lock, index) => ({
         edgeId: lock.id,

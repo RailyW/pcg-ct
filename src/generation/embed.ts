@@ -760,7 +760,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       const assignedZones = state.zones;
       const enclosedZoneIds = state.enclosedZoneIds;
       const zoneCheckpoint = world.begin();
-      addCoarseZone(world, ctx, zone, assignedZones, choiceFor);
+      addCoarseZone(world, ctx, zone, choiceFor(zone));
       if (!world.allLocksIsolated()) {
         if (rejections !== undefined) rejections.isolation += 1;
         world.rollback(zoneCheckpoint);
@@ -881,7 +881,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
       addOccupied(connection);
     }
     const checkpoint = world.begin();
-    addCoarseZone(world, ctx, zone, state.zones, choiceFor);
+    addCoarseZone(world, ctx, zone, choiceFor(zone));
     for (const connection of candidate.added) {
       addCoarseConnection(world, connection, connection.covered, state.enclosedZoneIds, coarseConnections);
     }

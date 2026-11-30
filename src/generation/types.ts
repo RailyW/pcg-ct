@@ -17,6 +17,7 @@ import type {
 
 import type { PlacedConnection } from './templates';
 import type { ValidationReport } from '../validation';
+import type { CoarseWorld } from '../validation/coarse';
 
 export type PassId =
   | 'footprint'
@@ -60,6 +61,10 @@ export interface CoarseReport {
   locks: CoarseLockReport[];
 }
 
+export interface EnclosureReport {
+  shortcutRetained: number;
+}
+
 export interface EmbedRejectionCounts {
   isolation: number;
   occupied: number;
@@ -87,6 +92,10 @@ export interface GenerationHooks {
   onAttempt?(record: EmbedAttemptRecord): void;
   /** Final CSG verdict, after enclosure minimization, for cross-checks. */
   onCoarseReport?(report: CoarseReport): void;
+  /** The same final CSG, exposed read-only for exact-distance cross-checks. */
+  onCoarseWorld?(world: CoarseWorld): void;
+  /** R3-4 minimization counters, including shortcut-driven enclosure retention. */
+  onEnclosureReport?(report: EnclosureReport): void;
   /** Backtrack and rejection counters for one embed search. */
   onEmbedSearch?(report: EmbedSearchReport): void;
   onStageTiming?(record: StageTimingRecord): void;
@@ -115,6 +124,8 @@ export interface GenContext {
   validationReport?: ValidationReport;
   /** Resolved by `computeEnclosures` before realize; read by enclose. */
   enclosureDecisions?: Map<string, { kind: Zone['enclosure']; wallHeight: number }>;
+  /** Objects kept more enclosed solely to preserve every selected shortcut's gain. */
+  enclosureShortcutRetained?: number;
   hooks?: GenerationHooks;
   /** Node expansions used by the last embed search; observation only. */
   embedVisits: number;

@@ -1,7 +1,7 @@
 import { DEFAULT_UNITS } from '../core';
 import type { AgentSpec, LayoutUnits } from '../core';
 import { isBehindSurface } from './isolation';
-import { reach } from './physics';
+import { headroomLayers, reach } from './physics';
 
 /**
  * Coarse surface graph (CSG): axis-aligned standable top faces and the edges a
@@ -53,6 +53,225 @@ export interface CoarseEdge {
   kind: 'walk' | 'jump';
   /** Reachability-only edge (base hub); excluded from measured walking distance. */
   reachOnly: boolean;
+  /** Explicit template edge; automatic flood edges never enter distance measurements. */
+  measured?: boolean;
+}
+
+export interface CoarseObstacle {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  /** Doors are distance-passable because Q3 measures with every lock open. */
+  door?: boolean;
+}
+
+export interface CoarsePlaneAttachment {
+  id: string;
+  x: number;
+  z: number;
+}
+
+export interface CoarseWalkingCell {
+  x: number;
+  z: number;
+  zoneId?: string;
+  connectorIds?: readonly string[];
+}
+
+export interface CoarsePlaneConnector {
+  id: string;
+  from: string;
+  to: string;
+}
+
+export interface CoarseWalkingPlane {
+  id: string;
+  /** Standing layer shared by every cell in this plane. */
+  y: number;
+  cells: readonly CoarseWalkingCell[];
+  connectors?: readonly CoarsePlaneConnector[];
+  attachments: readonly CoarsePlaneAttachment[];
+}
+
+interface WalkingPlaneRuntime {
+  y: number;
+  cells: Array<CoarseWalkingCell | undefined>;
+  blocked: Uint8Array;
+  connectors: ReadonlyMap<string, CoarsePlaneConnector>;
+  attachments: readonly CoarsePlaneAttachment[];
+  attachmentsById: ReadonlyMap<string, CoarsePlaneAttachment>;
+  attachmentsByCode: ReadonlyMap<number, readonly CoarsePlaneAttachment[]>;
+  cache: Map<string, Map<string, number>>;
+}
+
+/** Grid-exact distances derived from coarse solids, never from the final voxel grid. */
+class WalkingDistanceModel {
+  private readonly planes: WalkingPlaneRuntime[];
+  private readonly dimsX: number;
+  private readonly gridSize: number;
+  private readonly attachmentPlanes = new Map<string, number>();
+
+  public constructor(
+    planes: readonly CoarseWalkingPlane[],
+    obstacles: readonly CoarseObstacle[],
+    headroom: number,
+    dimsX: number,
+    dimsZ: number,
+  ) {
+    this.dimsX = dimsX;
+    this.gridSize = dimsX * dimsZ;
+    this.planes = planes.map((plane) => {
+      const cells: Array<CoarseWalkingCell | undefined> = new Array(dimsX * dimsZ);
+      for (const cell of plane.cells) cells[cell.x + dimsX * cell.z] = cell;
+      const blocked = new Uint8Array(dimsX * dimsZ);
+      for (const obstacle of obstacles) {
+        if (obstacle.door === true || obstacle.maxY <= plane.y || obstacle.minY >= plane.y + headroom) continue;
+        for (let z = obstacle.minZ; z < obstacle.maxZ; z += 1) {
+          for (let x = obstacle.minX; x < obstacle.maxX; x += 1) {
+            const code = x + dimsX * z;
+            if (cells[code] !== undefined) blocked[code] = 1;
+          }
+        }
+      }
+      for (const attachment of plane.attachments) {
+        if (cells[attachment.x + dimsX * attachment.z] === undefined) {
+          throw new Error(`Walking plane ${plane.id} lacks attachment ${attachment.id} at ${attachment.x},${attachment.z}.`);
+        }
+      }
+      const attachmentsByCode = new Map<number, CoarsePlaneAttachment[]>();
+      for (const attachment of plane.attachments) {
+        const code = attachment.x + dimsX * attachment.z;
+        const attachments = attachmentsByCode.get(code) ?? [];
+        attachments.push(attachment);
+        attachmentsByCode.set(code, attachments);
+      }
+      return {
+        y: plane.y,
+        cells,
+        blocked,
+        connectors: new Map((plane.connectors ?? []).map((connector) => [connector.id, connector])),
+        attachments: plane.attachments,
+        attachmentsById: new Map(plane.attachments.map((attachment) => [attachment.id, attachment])),
+        attachmentsByCode,
+        cache: new Map(),
+      };
+    });
+    this.planes.forEach((plane, index) => {
+      for (const attachment of plane.attachments) this.attachmentPlanes.set(attachment.id, index);
+    });
+  }
+
+  private joinable(
+    left: CoarseWalkingCell,
+    right: CoarseWalkingCell,
+    connectors: ReadonlyMap<string, CoarsePlaneConnector>,
+  ): boolean {
+    const leftIds = left.connectorIds ?? [];
+    const rightIds = right.connectorIds ?? [];
+    if (leftIds.length === 0 && rightIds.length === 0) {
+      return left.zoneId === undefined || right.zoneId === undefined || left.zoneId === right.zoneId;
+    }
+    const shared = leftIds.some((id) => rightIds.includes(id));
+    if (shared) return true;
+    for (const id of leftIds) {
+      const connector = connectors.get(id);
+      if (connector !== undefined && right.zoneId !== undefined &&
+        (connector.from === right.zoneId || connector.to === right.zoneId)) return true;
+    }
+    for (const id of rightIds) {
+      if (leftIds.includes(id)) continue;
+      const connector = connectors.get(id);
+      if (connector !== undefined && left.zoneId !== undefined &&
+        (connector.from === left.zoneId || connector.to === left.zoneId)) return true;
+    }
+    return false;
+  }
+
+  public edges(from: string): ReadonlyMap<string, number> {
+    const index = this.attachmentPlanes.get(from);
+    if (index === undefined) return EMPTY_DISTANCES;
+    const plane = this.planes[index] as WalkingPlaneRuntime;
+    const cached = plane.cache.get(from);
+    if (cached !== undefined) return cached;
+    const source = plane.attachmentsById.get(from) as CoarsePlaneAttachment;
+    const distances = new Int32Array(this.gridSize);
+    distances.fill(-1);
+    let remaining = plane.attachments.length - 1;
+    const result = new Map<string, number>();
+    const sourceCode = source.x + this.dimsX * source.z;
+    if (plane.blocked[sourceCode] === 0) {
+      const queue = [sourceCode];
+      distances[sourceCode] = 0;
+      for (let cursor = 0; cursor < queue.length; cursor += 1) {
+        const code = queue[cursor] as number;
+        const x = code % this.dimsX;
+        const z = Math.floor(code / this.dimsX);
+        const distance = distances[code] as number;
+        for (const attachment of plane.attachmentsByCode.get(code) ?? []) {
+          if (attachment.id === from) continue;
+          result.set(attachment.id, distance);
+          remaining -= 1;
+        }
+        if (remaining === 0) break;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const nextX = x + dx;
+          const nextZ = z + dz;
+          const nextCode = nextX + this.dimsX * nextZ;
+          const currentCell = plane.cells[code] as CoarseWalkingCell;
+          const nextCell = plane.cells[nextCode];
+          if (nextCell === undefined || plane.blocked[nextCode] !== 0 || (distances[nextCode] as number) >= 0 ||
+            !this.joinable(currentCell, nextCell, plane.connectors)) continue;
+          distances[nextCode] = distance + 1;
+          queue.push(nextCode);
+        }
+      }
+    }
+    plane.cache.set(from, result);
+    return result;
+  }
+}
+
+const EMPTY_DISTANCES = new Map<string, number>();
+
+interface DistanceEntry {
+  id: string;
+  distance: number;
+}
+
+function pushDistance(queue: DistanceEntry[], entry: DistanceEntry): void {
+  queue.push(entry);
+  let index = queue.length - 1;
+  while (index > 0) {
+    const parent = Math.floor((index - 1) / 2);
+    if ((queue[parent] as DistanceEntry).distance <= entry.distance) break;
+    queue[index] = queue[parent] as DistanceEntry;
+    index = parent;
+  }
+  queue[index] = entry;
+}
+
+function popDistance(queue: DistanceEntry[]): DistanceEntry | undefined {
+  const first = queue[0];
+  if (first === undefined) return undefined;
+  const last = queue.pop() as DistanceEntry;
+  if (queue.length === 0) return first;
+  let index = 0;
+  while (true) {
+    const left = index * 2 + 1;
+    if (left >= queue.length) break;
+    const right = left + 1;
+    const child = right < queue.length && (queue[right] as DistanceEntry).distance < (queue[left] as DistanceEntry).distance
+      ? right
+      : left;
+    if ((queue[child] as DistanceEntry).distance >= last.distance) break;
+    queue[index] = queue[child] as DistanceEntry;
+    index = child;
+  }
+  queue[index] = last;
+  return first;
 }
 
 export interface CoarseFragment {
@@ -98,15 +317,18 @@ export class CoarseWorld {
   private readonly reached: Set<string>[];
   private readonly violations: boolean[];
   private readonly maxJumpReach: number;
+  private readonly autoConnect: boolean;
   private nodeJournal: string[] = [];
   private reachedJournal: Array<[number, string]> = [];
   private violationJournal: number[] = [];
+  private walkingDistances?: WalkingDistanceModel;
 
   public constructor(
     dims: { x: number; z: number },
     locks: readonly CoarseLock[],
     agent: AgentSpec,
     units: LayoutUnits = DEFAULT_UNITS,
+    autoConnect = true,
   ) {
     this.dimsX = dims.x;
     this.dimsZ = dims.z;
@@ -118,6 +340,21 @@ export class CoarseWorld {
     this.reached = locks.map(() => new Set<string>());
     this.violations = locks.map(() => false);
     this.maxJumpReach = reach(agent.maxDropLayers, agent, units);
+    this.autoConnect = autoConnect;
+  }
+
+  /** Distance-only plane fields; the reachability hub and flood adjacency stay unchanged. */
+  public setWalkingPlanes(
+    planes: readonly CoarseWalkingPlane[],
+    obstacles: readonly CoarseObstacle[],
+  ): void {
+    this.walkingDistances = new WalkingDistanceModel(
+      planes,
+      obstacles,
+      headroomLayers(this.agent, this.units),
+      this.dimsX,
+      this.dimsZ,
+    );
   }
 
   public begin(): CoarseCheckpoint {
@@ -184,7 +421,7 @@ export class CoarseWorld {
 
   public addNode(draft: CoarseNodeDraft): CoarseNode {
     const node = this.insertNode(draft);
-    const created = this.connect(node);
+    const created = this.autoConnect ? this.connect(node) : [];
     if (node.entrance === true) {
       this.seedEntrance();
     }
@@ -196,7 +433,7 @@ export class CoarseWorld {
 
   /** A lock-free world with identical geometry, used to build a pure template fragment. */
   public createFragmentBuilder(): CoarseWorld {
-    return new CoarseWorld({ x: this.dimsX, z: this.dimsZ }, [], this.agent, this.units);
+    return new CoarseWorld({ x: this.dimsX, z: this.dimsZ }, [], this.agent, this.units, this.autoConnect);
   }
 
   public fragment(): CoarseFragment {
@@ -222,7 +459,9 @@ export class CoarseWorld {
       const added = this.ensureEdge(from, edge.to, edge.weight, edge.kind, edge.reachOnly, edge);
       if (added !== undefined) created.push([from, added]);
     }
-    for (const node of inserted) created.push(...this.connect(node, internal));
+    for (const node of inserted) {
+      if (this.autoConnect) created.push(...this.connect(node, internal));
+    }
     if (inserted.some((node) => node.entrance === true)) this.seedEntrance();
     for (let index = 0; index < this.locks.length; index += 1) {
       this.extendReach(index, created);
@@ -241,8 +480,8 @@ export class CoarseWorld {
     if (!this.nodes.has(from) || !this.nodes.has(to)) {
       throw new Error(`Cannot link missing coarse nodes ${from} -> ${to}.`);
     }
-    const created = this.addEdge(from, to, weight, kind, reachOnly);
-    if (both) created.push(...this.addEdge(to, from, weight, kind, reachOnly));
+    const created = this.replaceEdge(from, to, weight, kind, reachOnly);
+    if (both) created.push(...this.replaceEdge(to, from, weight, kind, reachOnly));
     for (let index = 0; index < this.locks.length; index += 1) {
       this.extendReach(index, created);
     }
@@ -256,6 +495,20 @@ export class CoarseWorld {
         this.markReached(index, node.id);
       }
     }
+  }
+
+  private replaceEdge(
+    from: string,
+    to: string,
+    weight: number,
+    kind: 'walk' | 'jump',
+    reachOnly: boolean,
+  ): Array<[string, MutableEdge]> {
+    const edge: MutableEdge = { to, weight, kind, reachOnly, measured: true };
+    const bucket = this.adjacency.get(from);
+    if (bucket === undefined) this.adjacency.set(from, new Map([[to, edge]]));
+    else bucket.set(to, edge);
+    return [[from, edge]];
   }
 
   private addEdge(
@@ -318,7 +571,9 @@ export class CoarseWorld {
     if (left.kind === 'port' || right.kind === 'port') return false;
     if (left.kind === 'zone' || right.kind === 'zone') return false;
     if (left.kind === 'base' || right.kind === 'base') return false;
-    return true;
+    // Match G_min's joinable rule: touching pieces of different connectors do
+    // not become a walking edge merely because their surfaces share a side.
+    return left.edgeId !== undefined && left.edgeId === right.edgeId;
   }
 
   private jumpAllowed(from: CoarseNode, to: CoarseNode, distance: number): boolean {
@@ -479,32 +734,41 @@ export class CoarseWorld {
     return result;
   }
 
-  /** Weighted walking distance for shortcut measurements; locks are all open. */
-  public walkDistance(from: string, to: string): number {
+  /**
+   * Weighted walking distance with every lock open. When `openShortcuts` is
+   * supplied, shortcut ports outside that set are closed; omitted means all open.
+   */
+  public walkDistance(from: string, to: string, openShortcuts?: ReadonlySet<string>): number {
     if (from === to) return 0;
     const distances = new Map<string, number>([[from, 0]]);
-    const settled = new Set<string>();
-    for (;;) {
-      let current: string | undefined;
-      let best = Number.POSITIVE_INFINITY;
-      for (const [id, distance] of distances) {
-        if (settled.has(id) || distance >= best) continue;
-        current = id;
-        best = distance;
-      }
-      if (current === undefined) return Number.POSITIVE_INFINITY;
+    const queue: DistanceEntry[] = [{ id: from, distance: 0 }];
+    while (queue.length > 0) {
+      const entry = popDistance(queue) as DistanceEntry;
+      const current = entry.id;
+      const best = entry.distance;
+      if (distances.get(current) !== best) continue;
       if (current === to) return best;
-      settled.add(current);
       const node = this.nodes.get(current);
-      if (node === undefined || node.kind === 'door') continue;
+      if (node === undefined || node.kind === 'door' || node.kind === 'solid') continue;
+      const relax = (targetId: string, weight: number): void => {
+        const target = this.nodes.get(targetId);
+        if (target === undefined || target.kind === 'door' || target.kind === 'solid' || target.kind === 'base') return;
+        if (target.gate?.kind === 'shortcut' && openShortcuts !== undefined &&
+          !openShortcuts.has(target.gate.edgeId)) return;
+        const next = best + weight;
+        if (next >= (distances.get(targetId) ?? Number.POSITIVE_INFINITY)) return;
+        distances.set(targetId, next);
+        pushDistance(queue, { id: targetId, distance: next });
+      };
       for (const edge of this.adjacency.get(current)?.values() ?? []) {
-        if (edge.kind !== 'walk' || edge.reachOnly) continue;
-        const target = this.nodes.get(edge.to);
-        if (target === undefined || target.kind === 'door') continue;
-        const next = best + edge.weight;
-        if (next < (distances.get(edge.to) ?? Number.POSITIVE_INFINITY)) distances.set(edge.to, next);
+        if (edge.kind !== 'walk' || edge.reachOnly || edge.measured !== true) continue;
+        relax(edge.to, edge.weight);
+      }
+      for (const [target, weight] of this.walkingDistances?.edges(current) ?? EMPTY_DISTANCES) {
+        relax(target, weight);
       }
     }
+    return Number.POSITIVE_INFINITY;
   }
 
   public nodeId(id: string): string | undefined {

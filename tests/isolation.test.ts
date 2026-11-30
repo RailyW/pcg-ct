@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AGENT_SPEC } from '../src/core';
+import type { MissionEdge } from '../src/core';
+import { enclosureRejection, shortcutsRemainEffective } from '../src/generation';
+import type { GenContext } from '../src/generation';
 import type { CoarseGate, CoarseNodeDraft } from '../src/validation/coarse';
 import { CoarseWorld, canCoarselyReach } from '../src/validation/coarse';
 
@@ -59,6 +62,27 @@ function behindZone(
   }));
   world.link('behind', 'behind-port', 1);
 }
+
+function shortcutWorld(longLeg: number): CoarseWorld {
+  const world = new CoarseWorld(DIMS, [], AGENT);
+  for (const [id, x] of [['a', 1], ['b', 20], ['c', 10]] as const) {
+    world.addNode(face(`zone:${id}`, 1, x, 1, 1, 1, { kind: 'zone', zoneId: id, zoneStage: 0 }));
+  }
+  world.addNode(face('tpl:s:to:0', 1, 15, 1, 1, 1, {
+    kind: 'port',
+    zoneId: 'b',
+    edgeId: 's',
+    gate: { kind: 'shortcut', stage: 0, edgeId: 's' },
+  }));
+  world.link('zone:a', 'zone:c', longLeg);
+  world.link('zone:c', 'zone:b', longLeg);
+  world.link('zone:a', 'tpl:s:to:0', 2);
+  world.link('tpl:s:to:0', 'zone:b', 2);
+  return world;
+}
+
+const SHORTCUT: MissionEdge = { id: 's', from: 'a', to: 'b', kind: 'shortcut', opensFrom: 'a' };
+const SHORTCUT_CTX: Pick<GenContext, 'mission'> = { mission: { nodes: [], edges: [SHORTCUT] } };
 
 describe('coarse lock flood (R3-2)', () => {
   it('keeps a closed hall sealed from an exterior jump', () => {
@@ -140,5 +164,17 @@ describe('coarse lock flood (R3-2)', () => {
     expect(canCoarselyReach(floor, touching, AGENT)).toBe(true);
     expect(canCoarselyReach(floor, face('too-high', 4, 0, 0, 1, 1), AGENT)).toBe(false);
     expect(canCoarselyReach(face('too-far-down', 12, 0, 0, 1, 1), floor, AGENT)).toBe(false);
+  });
+});
+
+describe('Q3-5 shortcut-aware enclosure minimization', () => {
+  it('measures the selected shortcut gain with only that shortcut closed', () => {
+    expect(shortcutsRemainEffective(shortcutWorld(10), SHORTCUT_CTX)).toBe(true);
+    expect(shortcutsRemainEffective(shortcutWorld(3), SHORTCUT_CTX)).toBe(false);
+  });
+
+  it('rejects an otherwise isolated relaxation that lowers the gain below two', () => {
+    expect(enclosureRejection(shortcutWorld(10), SHORTCUT_CTX)).toBeUndefined();
+    expect(enclosureRejection(shortcutWorld(3), SHORTCUT_CTX)).toBe('shortcut');
   });
 });

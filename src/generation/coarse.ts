@@ -1,10 +1,19 @@
-import { DEFAULT_UNITS } from '../core';
+import { DEFAULT_UNITS, DOOR_LAYERS } from '../core';
 import type { GridPoint, Zone, ZoneEnclosure } from '../core';
 import { zoneAnchor } from '../core';
 import { CoarseWorld } from '../validation/coarse';
-import type { CoarseFragment, CoarseGate, CoarseLock } from '../validation/coarse';
+import type {
+  CoarseFragment,
+  CoarseGate,
+  CoarseLock,
+  CoarseObstacle,
+  CoarsePlaneAttachment,
+  CoarsePlaneConnector,
+  CoarseWalkingCell,
+  CoarseWalkingPlane,
+} from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
-import { BASE_FLOOR, pointKey } from './templates';
+import { BASE_FLOOR, connectionWithCoverage, pointKey } from './templates';
 import type { PlacedConnection } from './templates';
 import type { GenContext } from './types';
 
@@ -17,6 +26,82 @@ export interface ZoneEnclosureChoice {
 export interface CoarseDecisions {
   enclosure: Map<string, ZoneEnclosureChoice>;
   covered: Set<string>;
+}
+
+export interface EnclosureVoxelWrite {
+  cell: GridPoint;
+  kind: 'wall' | 'door';
+}
+
+function perimeterCells(zone: Zone): GridPoint[] {
+  const cells: GridPoint[] = [];
+  for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+    for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+      if (x !== zone.aabb.min.x && x !== zone.aabb.max.x - 1 &&
+        z !== zone.aabb.min.z && z !== zone.aabb.max.z - 1) continue;
+      cells.push({ x, y: zone.floorY, z });
+    }
+  }
+  return cells;
+}
+
+/** One shared enclosure write plan for realization and coarse distance solids. */
+export function enclosureVoxelWrites(
+  ctx: GenContext,
+  decisions: ReadonlyMap<string, ZoneEnclosureChoice>,
+  occupied: (cell: GridPoint) => boolean = () => false,
+): EnclosureVoxelWrite[] {
+  const writes: EnclosureVoxelWrite[] = [];
+  const ports = new Set<string>();
+  for (const connection of ctx.connections.values()) {
+    for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
+      for (const cell of port.inside) ports.add(pointKey(cell));
+    }
+  }
+  const headroom = headroomLayers(ctx.agent);
+  for (const zone of ctx.zones) {
+    const decision = decisions.get(zone.id) ?? { kind: zone.enclosure, wallHeight: 0 };
+    if (decision.kind === 'none') continue;
+    const wallHeight = decision.kind === 'hall' ? headroom : decision.wallHeight;
+    for (const base of perimeterCells(zone)) {
+      if (ports.has(pointKey(base))) continue;
+      for (let offset = 0; offset < wallHeight; offset += 1) {
+        writes.push({ cell: { ...base, y: zone.floorY + offset }, kind: 'wall' });
+      }
+    }
+    if (decision.kind === 'hall') {
+      const covered = ctx.zones.some((other) => other.id !== zone.id &&
+        other.aabb.min.x === zone.aabb.min.x && other.aabb.min.z === zone.aabb.min.z &&
+        other.floorY > zone.floorY);
+      if (!covered) {
+        for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+          for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+            const cell = { x, y: zone.floorY + headroom, z };
+            if (!occupied(cell)) writes.push({ cell, kind: 'wall' });
+          }
+        }
+      }
+    }
+  }
+  for (const connection of ctx.connections.values()) {
+    const zone = ctx.zones.find((candidate) => candidate.id === connection.placement.edge.to);
+    if (zone === undefined || connection.doorCells.length === 0) continue;
+    const decision = decisions.get(zone.id) ?? { kind: zone.enclosure, wallHeight: 0 };
+    const height = Math.max(
+      DOOR_LAYERS,
+      decision.kind === 'courtyard'
+        ? decision.wallHeight
+        : decision.kind === 'none'
+          ? DOOR_LAYERS
+          : headroom,
+    );
+    for (const base of [...connection.placement.toPort.outside, ...connection.placement.toPort.inside]) {
+      for (let offset = 0; offset < height; offset += 1) {
+        writes.push({ cell: { x: base.x, y: zone.floorY + offset, z: base.z }, kind: 'door' });
+      }
+    }
+  }
+  return writes;
 }
 
 function manhattan(left: GridPoint, right: GridPoint): number {
@@ -117,11 +202,9 @@ export function addCoarseZone(
   world: CoarseWorld,
   ctx: GenContext,
   zone: Zone,
-  assigned: readonly Zone[],
-  choiceFor: EnclosureChoiceFor,
+  choice: ZoneEnclosureChoice,
 ): void {
   const headroom = headroomLayers(ctx.agent);
-  const choice = choiceFor(zone);
   world.addNode({
     id: zoneCoarseId(zone.id),
     kind: 'zone',
@@ -161,17 +244,8 @@ export function addCoarseZone(
       });
     }
   }
-  if (zone.floorY === BASE_FLOOR) {
-    const anchor = zoneAnchor(zone);
-    if (choice.kind === 'none' && world.nodes.has(baseNodeId())) {
-      world.link(baseNodeId(), zoneCoarseId(zone.id), 0, 'walk', true);
-    }
-    for (const other of assigned) {
-      if (other.id === zone.id || other.floorY !== BASE_FLOOR) continue;
-      if (!world.nodes.has(zoneCoarseId(other.id))) continue;
-      if (choice.kind !== 'none' || choiceFor(other).kind !== 'none') continue;
-      world.link(zoneCoarseId(zone.id), zoneCoarseId(other.id), manhattan(anchor, zoneAnchor(other)));
-    }
+  if (zone.floorY === BASE_FLOOR && choice.kind === 'none' && world.nodes.has(baseNodeId())) {
+    world.link(baseNodeId(), zoneCoarseId(zone.id), 0, 'walk', true);
   }
 }
 
@@ -227,24 +301,29 @@ export function addCoarseConnection(
       ? ordered.length - 1
       : -1;
 
-    const bodyIds: string[] = [];
-    for (const [index, surface] of ordered.entries()) {
-      const id = `tpl:${edgeId}:body:${index}`;
-      bodyIds.push(id);
-      builder.addNode({
-        id,
-        kind: 'walk',
-        ownerId: edgeId,
-        edgeId,
-        y: surface.y,
-        minX: surface.aabb.min.x,
-        minZ: surface.aabb.min.z,
-        maxX: surface.aabb.max.x,
-        maxZ: surface.aabb.max.z,
-        fromStage,
-        toStage,
-        enclosed: covered && index !== dropEndIndex,
-      });
+    const laneCount = Math.max(placed.placement.fromPort.inside.length, placed.placement.toPort.inside.length);
+    const bodyIds: string[][] = [];
+    for (let lane = 0; lane < laneCount; lane += 1) {
+      const laneIds: string[] = [];
+      for (const [index, surface] of ordered.entries()) {
+        const id = `tpl:${edgeId}:body:${lane}:${index}`;
+        laneIds.push(id);
+        builder.addNode({
+          id,
+          kind: 'walk',
+          ownerId: edgeId,
+          edgeId,
+          y: surface.y,
+          minX: surface.aabb.min.x,
+          minZ: surface.aabb.min.z,
+          maxX: surface.aabb.max.x,
+          maxZ: surface.aabb.max.z,
+          fromStage,
+          toStage,
+          enclosed: covered && index !== dropEndIndex,
+        });
+      }
+      bodyIds.push(laneIds);
     }
 
     for (const [index, surface] of placed.solidSurfaces.entries()) {
@@ -297,7 +376,8 @@ export function addCoarseConnection(
         // land there; the gate decides whether the port is active at all.
         enclosed: fromEnclosed,
       });
-      if (bodyIds.length > 0) builder.link(id, bodyIds[0] as string, 1, 'walk', false, !oneWay);
+      const laneBody = bodyIds[lane] ?? [];
+      if (laneBody.length > 0) builder.link(id, laneBody[0] as string, 1, 'walk', false, !oneWay);
     }
     for (const [lane, cell] of placed.placement.toPort.inside.entries()) {
       const id = `tpl:${edgeId}:to:${lane}`;
@@ -318,12 +398,15 @@ export function addCoarseConnection(
         enclosed: toEnclosed,
         ...(gate === undefined ? {} : { gate }),
       });
-      if (bodyIds.length > 0) {
-        builder.link(bodyIds[bodyIds.length - 1] as string, id, walkSteps - 1, 'walk', false, !oneWay);
+      const laneBody = bodyIds[lane] ?? [];
+      if (laneBody.length > 0) {
+        builder.link(laneBody[laneBody.length - 1] as string, id, walkSteps - 1, 'walk', false, !oneWay);
       }
     }
-    for (let index = 0; index + 1 < bodyIds.length; index += 1) {
-      builder.link(bodyIds[index] as string, bodyIds[index + 1] as string, 0, 'walk', false, !oneWay);
+    for (const laneBody of bodyIds) {
+      for (let index = 0; index + 1 < laneBody.length; index += 1) {
+        builder.link(laneBody[index] as string, laneBody[index + 1] as string, 0, 'walk', false, !oneWay);
+      }
     }
     fragment = builder.fragment();
     byKey?.set(cacheKey, fragment);
@@ -334,6 +417,8 @@ export function addCoarseConnection(
       zoneCoarseId(placed.placement.from.id),
       `tpl:${edgeId}:from:${lane}`,
       manhattan(zoneAnchor(placed.placement.from), cell),
+      'walk',
+      true,
     );
   }
   for (const [lane, cell] of placed.placement.toPort.inside.entries()) {
@@ -341,12 +426,181 @@ export function addCoarseConnection(
       zoneCoarseId(placed.placement.to.id),
       `tpl:${edgeId}:to:${lane}`,
       manhattan(zoneAnchor(placed.placement.to), cell),
+      'walk',
+      true,
     );
   }
 }
 
-export function buildCoarseWorld(ctx: GenContext, decisions: CoarseDecisions): CoarseWorld {
-  const world = new CoarseWorld({ x: ctx.dims.x, z: ctx.dims.z }, coarseLocks(ctx), ctx.agent, DEFAULT_UNITS);
+function obstacleForCell(cell: GridPoint, door = false): CoarseObstacle {
+  return {
+    minX: cell.x,
+    minY: cell.y,
+    minZ: cell.z,
+    maxX: cell.x + 1,
+    maxY: cell.y + 1,
+    maxZ: cell.z + 1,
+    ...(door ? { door: true } : {}),
+  };
+}
+
+function configureWalkingDistances(
+  world: CoarseWorld,
+  ctx: GenContext,
+  decisions: CoarseDecisions,
+  connections: ReadonlyMap<string, PlacedConnection>,
+): void {
+  const groundCells: CoarseWalkingCell[] = [];
+  const groundByCode = new Map<number, CoarseWalkingCell>();
+  const groundConnectors: CoarsePlaneConnector[] = [];
+  for (let z = 0; z < ctx.dims.z; z += 1) {
+    for (let x = 0; x < ctx.dims.x; x += 1) {
+      if (ctx.footprint[x + ctx.dims.x * z] === 0) continue;
+      const cell = { x, z };
+      groundCells.push(cell);
+      groundByCode.set(x + ctx.dims.x * z, cell);
+    }
+  }
+  const groundAttachments: CoarsePlaneAttachment[] = [];
+  const planes: CoarseWalkingPlane[] = [{
+    id: 'ground',
+    y: BASE_FLOOR,
+    cells: groundCells,
+    connectors: groundConnectors,
+    attachments: groundAttachments,
+  }];
+  const elevated = new Map<string, CoarseWalkingPlane>();
+  const elevatedConnectors = new Map<string, CoarsePlaneConnector[]>();
+  const mutableAttachments = new Map<string, CoarsePlaneAttachment[]>();
+  for (const zone of ctx.zones) {
+    const anchor = zoneAnchor(zone);
+    if (zone.floorY === BASE_FLOOR) {
+      groundAttachments.push({ id: zoneCoarseId(zone.id), x: anchor.x, z: anchor.z });
+      for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+        for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+          const code = x + ctx.dims.x * z;
+          let cell = groundByCode.get(code);
+          if (cell === undefined) {
+            cell = { x, z };
+            groundByCode.set(code, cell);
+            groundCells.push(cell);
+          }
+          cell.zoneId = zone.id;
+        }
+      }
+      continue;
+    }
+    const cells: CoarseWalkingCell[] = [];
+    for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+      for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) cells.push({ x, z, zoneId: zone.id });
+    }
+    const attachments: CoarsePlaneAttachment[] = [{ id: zoneCoarseId(zone.id), x: anchor.x, z: anchor.z }];
+    const connectors: CoarsePlaneConnector[] = [];
+    const id = `zone:${zone.id}:plane`;
+    elevated.set(zone.id, { id, y: zone.floorY, cells, connectors, attachments });
+    elevatedConnectors.set(zone.id, connectors);
+    mutableAttachments.set(zone.id, attachments);
+  }
+  for (const connection of connections.values()) {
+    const edgeId = connection.placement.edge.id;
+    for (const [end, port] of [
+      ['from', connection.placement.fromPort],
+      ['to', connection.placement.toPort],
+    ] as const) {
+      for (const [lane, cell] of port.inside.entries()) {
+        const attachment = { id: `tpl:${edgeId}:${end}:${lane}`, x: cell.x, z: cell.z };
+        if (cell.y === BASE_FLOOR && groundByCode.has(cell.x + ctx.dims.x * cell.z)) {
+          groundAttachments.push(attachment);
+        } else {
+          const plane = elevated.get(port.zoneId);
+          if (plane !== undefined && plane.y === cell.y) {
+            (mutableAttachments.get(port.zoneId) as CoarsePlaneAttachment[]).push(attachment);
+          }
+        }
+      }
+    }
+  }
+  for (const connection of connections.values()) {
+    for (const connector of connection.connectors) {
+      for (const raw of connector.cells) {
+        const standing = connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop'
+          ? raw
+          : { ...raw, y: raw.y + 1 };
+        const candidates: Array<{
+          cell: CoarseWalkingCell | undefined;
+          registry: CoarsePlaneConnector[];
+        }> = [];
+        if (standing.y === BASE_FLOOR) {
+          candidates.push({
+            cell: groundByCode.get(standing.x + ctx.dims.x * standing.z),
+            registry: groundConnectors,
+          });
+        } else {
+          for (const [zoneId, plane] of elevated) {
+            if (plane.y !== standing.y) continue;
+            candidates.push({
+              cell: plane.cells.find((cell) => cell.x === standing.x && cell.z === standing.z),
+              registry: elevatedConnectors.get(zoneId) as CoarsePlaneConnector[],
+            });
+          }
+        }
+        for (const { cell, registry } of candidates) {
+          if (cell === undefined) continue;
+          cell.connectorIds = [...new Set([...(cell.connectorIds ?? []), connector.id])];
+          if (!registry.some((candidate) => candidate.id === connector.id)) {
+            registry.push({ id: connector.id, from: connector.from, to: connector.to });
+          }
+        }
+      }
+    }
+  }
+  planes.push(...elevated.values());
+
+  const obstacles: CoarseObstacle[] = [];
+  const occupied = new Set<string>();
+  for (const zone of ctx.zones) {
+    obstacles.push({
+      minX: zone.aabb.min.x,
+      minY: zone.aabb.min.y,
+      minZ: zone.aabb.min.z,
+      maxX: zone.aabb.max.x,
+      maxY: zone.floorY,
+      maxZ: zone.aabb.max.z,
+    });
+  }
+  for (const connection of connections.values()) {
+    obstacles.push(...connection.obstacles);
+    for (const obstacle of connection.obstacles) {
+      for (let z = obstacle.minZ; z < obstacle.maxZ; z += 1) {
+        for (let y = obstacle.minY; y < obstacle.maxY; y += 1) {
+          for (let x = obstacle.minX; x < obstacle.maxX; x += 1) occupied.add(pointKey({ x, y, z }));
+        }
+      }
+    }
+  }
+  const coarseCtx: GenContext = { ...ctx, connections: new Map(connections) };
+  for (const write of enclosureVoxelWrites(
+    coarseCtx,
+    decisions.enclosure,
+    (cell) => occupied.has(pointKey(cell)),
+  )) {
+    obstacles.push(obstacleForCell(write.cell, write.kind === 'door'));
+  }
+  world.setWalkingPlanes(planes, obstacles);
+}
+
+export function buildCoarseWorld(
+  ctx: GenContext,
+  decisions: CoarseDecisions,
+  options: { distanceOnly?: boolean; connectionCache?: CoarseConnectionCache } = {},
+): CoarseWorld {
+  const world = new CoarseWorld(
+    { x: ctx.dims.x, z: ctx.dims.z },
+    options.distanceOnly === true ? [] : coarseLocks(ctx),
+    ctx.agent,
+    DEFAULT_UNITS,
+    options.distanceOnly !== true,
+  );
   const bounds = footprintBounds(ctx);
   if (bounds !== undefined) {
     world.addNode({
@@ -360,11 +614,16 @@ export function buildCoarseWorld(ctx: GenContext, decisions: CoarseDecisions): C
   const choiceFor: EnclosureChoiceFor = (zone) =>
     decisions.enclosure.get(zone.id) ?? { kind: zone.enclosure, wallHeight: 0 };
   for (const zone of ctx.zones) {
-    addCoarseZone(world, ctx, zone, ctx.zones, choiceFor);
+    addCoarseZone(world, ctx, zone, choiceFor(zone));
   }
   const enclosedZones = new Set(ctx.zones.filter((zone) => choiceFor(zone).kind === 'hall').map((zone) => zone.id));
+  const connections = new Map<string, PlacedConnection>();
   for (const placed of ctx.connections.values()) {
-    addCoarseConnection(world, placed, decisions.covered.has(placed.placement.edge.id), enclosedZones);
+    const covered = decisions.covered.has(placed.placement.edge.id);
+    const effective = connectionWithCoverage(placed, covered);
+    connections.set(effective.placement.edge.id, effective);
+    addCoarseConnection(world, effective, covered, enclosedZones, options.connectionCache);
   }
+  configureWalkingDistances(world, ctx, decisions, connections);
   return world;
 }

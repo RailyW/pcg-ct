@@ -15,6 +15,7 @@ import type {
   Zone,
 } from '../core';
 import { headroomLayers } from '../validation/physics';
+import type { CoarseObstacle } from '../validation/coarse';
 
 export const PLOT_SIZE = 6;
 export const GUTTER = 3;
@@ -92,6 +93,10 @@ export interface PlacedConnection {
   /** Tops of the door voxels plus the guaranteed `floorY + max(DOOR_LAYERS, HEADROOM)` level, stage 0. */
   doorSurfaces: CoarseSurface[];
   doorCells: GridPoint[];
+  /** Exact connector ownership metadata produced by the same geometry build. */
+  connectors: readonly Connector[];
+  /** Exact instantiate output as solid/door boxes for the Q3 plane fields. */
+  obstacles: readonly CoarseObstacle[];
   /** G_min walking steps from the from-port inside cell to the to-port inside cell (lane 0). */
   walkSteps: number;
   stage: number;
@@ -410,10 +415,16 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
 function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   if (plan.covered !== true) return geometry;
   const headroom = headroomLayers(plan.agent, plan.units);
-  const walkKeys = new Set(geometry.walkCells.map(pointKey));
+  // Smoothed stair/ramp corners can rise one layer above the standing cell.
+  const roofClearance = headroom + (geometry.connectors.some((connector) =>
+    connector.kind === 'ramp' || connector.kind === 'stair') ? 1 : 0);
+  const walkColumns = new Set(geometry.walkCells.map((cell) => `${cell.x},${cell.z}`));
   const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
   const writes = [...geometry.writes];
   const written = new Set(writes.map((write) => pointKey(write.cell)));
+  const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
+    cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
+    cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
   const byColumn = new Map<string, GridPoint[]>();
   for (const cell of geometry.walkCells) {
     const key = `${cell.x},${cell.z}`;
@@ -423,6 +434,7 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   }
   const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }] as const;
   const push = (cell: GridPoint): void => {
+    if (insideZone(cell)) return;
     const key = pointKey(cell);
     if (written.has(key)) return;
     written.add(key);
@@ -436,32 +448,29 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
       let open = false;
       for (const cell of column) {
         const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
-        if (portKeys.has(pointKey(neighbor)) || walkKeys.has(pointKey(neighbor))) {
+        if (portKeys.has(pointKey(neighbor)) || walkColumns.has(`${neighbor.x},${neighbor.z}`)) {
           open = true;
           break;
         }
       }
       if (open) continue;
-      for (let y = low; y <= high + headroom - 1; y += 1) {
+      for (let y = low; y <= high + roofClearance - 1; y += 1) {
         push({ x: (sorted[0] as GridPoint).x + direction.x, y, z: (sorted[0] as GridPoint).z + direction.z });
       }
     }
     for (const cell of column) {
       if (cell.y !== high) continue;
-      push({ x: cell.x, y: high + headroom, z: cell.z });
+      push({ x: cell.x, y: high + roofClearance, z: cell.z });
     }
   }
   // The port cells are the mouths of the closed body. Wall the side of a mouth
   // that lies outside both zones (a corner doorway), so the opening is exactly
   // the corridor cross-section and no exterior jump can slip in diagonally.
-  const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
-    cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
-    cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
   for (const port of [plan.fromPort, plan.toPort]) {
     for (const cell of port.inside) {
       for (const direction of directions) {
         const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
-        if (portKeys.has(pointKey(neighbor)) || walkKeys.has(pointKey(neighbor))) continue;
+        if (portKeys.has(pointKey(neighbor)) || walkColumns.has(`${neighbor.x},${neighbor.z}`)) continue;
         if (insideZone(neighbor)) continue;
         for (let y = cell.y; y < cell.y + headroom; y += 1) {
           push({ x: neighbor.x, y, z: neighbor.z });
@@ -663,6 +672,24 @@ export function placeTemplate(
     bounds.max.z = Math.max(bounds.max.z, cell.z + 1);
     cellCodeList.push(cellCode(cell, placement.dims));
   }
+  const obstacleCells = new Map<string, CoarseObstacle>();
+  const addObstacle = (cell: GridPoint, door = false): void => {
+    obstacleCells.set(pointKey(cell), {
+      minX: cell.x,
+      minY: cell.y,
+      minZ: cell.z,
+      maxX: cell.x + 1,
+      maxY: cell.y + 1,
+      maxZ: cell.z + 1,
+      ...(door ? { door: true } : {}),
+    });
+  };
+  const doorKeys = new Set(geometry.doorCells.map(pointKey));
+  for (const write of geometry.writes) {
+    if (write.kind === 'ladder' || write.kind === 'shaft' || doorKeys.has(pointKey(write.cell))) continue;
+    addObstacle(write.cell);
+  }
+  for (const cell of geometry.doorCells) addObstacle(cell, true);
   return {
     template,
     placement,
@@ -685,6 +712,8 @@ export function placeTemplate(
     solidSurfaces,
     doorSurfaces,
     doorCells: geometry.doorCells,
+    connectors: geometry.connectors,
+    obstacles: [...obstacleCells.values()],
     walkSteps: templateWalkSteps(template.id, placement.deltaLayers),
     stage,
   };
@@ -692,4 +721,11 @@ export function placeTemplate(
 
 export function instantiatePlacedConnection(placed: PlacedConnection, grid: VoxelGrid): Connector[] {
   return placed.template.instantiate(placed.placement, grid);
+}
+
+/** Rebuild the cached geometry when R3-4 changes a template's covered variant. */
+export function connectionWithCoverage(placed: PlacedConnection, covered: boolean): PlacedConnection {
+  if (placed.covered === covered && placed.placement.covered === covered) return placed;
+  const template = placed.template as ConnectionTemplate & { build: GeometryBuilder };
+  return placeTemplate(template, { ...placed.placement, covered });
 }
