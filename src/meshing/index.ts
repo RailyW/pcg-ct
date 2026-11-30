@@ -572,7 +572,12 @@ function doorOwnerSpecs(layout: DioramaLayout, grid: VoxelGrid): {
   let shortcutIndex = 0;
   for (const connector of layout.connectors) {
     if (connector.shortcut === undefined) continue;
-    const derived = shortcutDoorCells(connector, layout.zones);
+    const derived = shortcutDoorCells(
+      connector,
+      layout.zones,
+      Math.ceil(layout.agent.stepHeight / layout.units.layerHeight),
+      layout.connectors.filter((part) => part.edgeId === connector.edgeId),
+    );
     if (derived.length === 0) continue;
     const cells = derived.filter((cell) => insideGridCell(grid, cell) && grid.get(cell) === 'door');
     if (cells.length === 0) continue;
@@ -741,7 +746,7 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
         }
         if (kind === 'door') {
           if (!doors.cellOwners.has(pointKey(cell))) {
-            throw new Error(`No LayoutLock or shortcut owns door voxel (${x}, ${y}, ${z}).`);
+            throw new Error(`${layout.seed}: no LayoutLock or shortcut owns door voxel (${x}, ${y}, ${z}).`);
           }
           continue;
         }

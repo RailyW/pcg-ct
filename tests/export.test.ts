@@ -96,7 +96,7 @@ describe('glTF and layout export', () => {
     let shortcutIndex = 0;
     for (const connector of layout.connectors) {
       if (connector.shortcut === undefined) continue;
-      if (!shortcutDoorCells(connector).some((cell) => grid.get(cell) === 'door')) continue;
+      if (!shortcutDoorCells(connector, layout.zones, Math.ceil(layout.agent.stepHeight / layout.units.layerHeight), layout.connectors.filter((part) => part.edgeId === connector.edgeId)).some((cell) => grid.get(cell) === 'door')) continue;
       shortcutIndex += 1;
       const name = `Door_Shortcut_${padded(shortcutIndex)}`;
       expect(root?.getObjectByName(name)?.userData).toMatchObject({

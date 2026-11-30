@@ -1,5 +1,5 @@
 import type { MissionGraph } from '../core';
-import { canOpenShortcut, isKeyPickupCell } from '../core';
+import { canOpenShortcut, DEFAULT_UNITS, isKeyPickupCell } from '../core';
 import { computeMetrics } from './metrics';
 import { flood, shortestPath } from './search';
 import type { ProgressionSolve, TraversalGraph, ValidationScene } from './types';
@@ -87,7 +87,13 @@ export function solveProgression(graph: TraversalGraph, scene: ValidationScene):
         if (connector.shortcut === undefined || openShortcuts.has(connector.id)) continue;
         const canOpen = [...reached].some((key) => {
           const point = graph.nodes.get(key)?.point;
-          return point !== undefined && canOpenShortcut(point, connector, scene.zones);
+          return point !== undefined && canOpenShortcut(
+            point,
+            connector,
+            scene.zones,
+            Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight),
+            scene.connectors.filter((part) => part.edgeId === connector.edgeId),
+          );
         });
         if (canOpen) {
           openShortcuts.add(connector.id);

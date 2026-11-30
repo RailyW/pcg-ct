@@ -170,14 +170,14 @@ try {
     });
   };
   const nextRenderedFrame = () => evaluate('new Promise((resolve) => requestAnimationFrame(() => resolve(true)))');
-  const readWalkState = async ({ allowRespawn = false } = {}) => {
+  const readWalkState = async () => {
     await nextRenderedFrame();
     const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
     const cameraError = Math.hypot(...['x', 'y', 'z'].map((axis) => state.cameraPosition[axis] - state.eye[axis]));
     if (cameraError >= 1e-3) throw new Error(`Camera/eye mismatch: ${cameraError}`);
     const forwardLength = Math.hypot(state.cameraForward.x, state.cameraForward.y, state.cameraForward.z);
     if (Math.abs(forwardLength - 1) > 1e-6) throw new Error(`Camera forward is not normalized: ${forwardLength}`);
-    if (!allowRespawn && state.respawns !== 0) throw new Error(`Capsule respawned ${state.respawns} times.`);
+    if (state.respawns !== 0) throw new Error(`Capsule respawned ${state.respawns} times.`);
     return state;
   };
   const readCameraState = async () => {
@@ -662,96 +662,25 @@ try {
   await leaveRoaming();
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
-  // ---- acceptance: one seed completed with only WASD, Space and ladders ----
+  // ---- acceptance: three fixed seeds follow entrance -> keys -> doors -> goal on G_min ----
   const cellKey = (cell) => `${cell.x},${cell.y},${cell.z}`;
-  let missionLayout;
-  let missionSeed;
-  const missionRejects = [];
-  {
-    const candidateSeeds = [
-      'garden-003', 'garden-002', 'terraces-053', 'courtyard-022', 'terraces-031', 'terraces-055',
-      ...Array.from({ length: 28 }, (_, index) => `garden-${String(index + 1).padStart(3, '0')}`),
-    ];
-    for (const seed of candidateSeeds) {
-      if (missionLayout !== undefined) break;
-      const candidate = await setSeed(seed);
-      const reject = (reason, details = {}) => missionRejects.push({ seed, reason, ...details });
-      if (!candidate.validation.reachable) {
-        reject('unreachable');
-        continue;
-      }
-      const path = candidate.validation.progression.criticalPath;
-      if (path.length < 8 || path.length > 200) {
-        reject('path-length', { pathLength: path.length });
-        continue;
-      }
-      const pathCells = new Set(path.map(cellKey));
-      const hasLadder = candidate.connectors.some((connector) =>
-        (connector.kind === 'ladder' || connector.kind === 'shaft') &&
-        connector.cells.some((cell) => pathCells.has(cellKey(cell)))
-      );
-      const keyCount = candidate.markers.filter((marker) => marker.kind === 'key').length;
-      const keyOrder = candidate.validation.progression.keyOrder;
-      if (candidate.locks.length < 1 || keyCount < 1 || keyOrder.length < 1 || !hasLadder) {
-        reject('mission-structure', { locks: candidate.locks.length, keyCount, keyOrder, hasLadder, params: candidate.params });
-        continue;
-      }
-      // Every required large descent must be a declared one-way drop. The
-      // browser can cross it with ordinary WASD motion; undeclared cliff jumps
-      // are not accepted as a substitute for the mission route.
-      const dropPairs = new Set(candidate.connectors
-        .filter((connector) => connector.kind === 'drop' && connector.cells.length >= 2)
-        .map((connector) => `${cellKey(connector.cells[0])}>${cellKey(connector.cells.at(-1))}`));
-      const unit = candidate.units;
-      let steepDrop = false;
-      const steepDrops = [];
-      for (let step = 1; step < path.length; step += 1) {
-        if (path[step].y - path[step - 1].y < -1 && !dropPairs.has(`${cellKey(path[step - 1])}>${cellKey(path[step])}`)) {
-          steepDrop = true;
-          steepDrops.push({ from: path[step - 1], to: path[step] });
-        }
-      }
-      if (steepDrop) {
-        reject('steep-drop', { params: candidate.params, drops: steepDrops });
-        continue;
-      }
-      const pathPoints = path.map((cell) => ({
-        x: (cell.x + 0.5) * unit.cellSize,
-        y: cell.y * unit.layerHeight + candidate.agent.height * 0.5,
-        z: (cell.z + 0.5) * unit.cellSize,
-      }));
-      const keysOnPath = keyOrder.every((keyId) => {
-        const marker = candidate.markers.find((m) => m.kind === 'key' && m.keyId === keyId);
-        if (marker === undefined) return false;
-        const keyPoint = {
-          x: (marker.position.x + 0.5) * unit.cellSize,
-          y: marker.position.y * unit.layerHeight + candidate.agent.height * 0.5,
-          z: (marker.position.z + 0.5) * unit.cellSize,
-        };
-        return pathPoints.some((point) => Math.hypot(
-          point.x - keyPoint.x, point.y - keyPoint.y, point.z - keyPoint.z,
-        ) <= 0.8);
-      });
-      if (!keysOnPath) {
-        reject('key-off-path');
-        continue;
-      }
-      missionLayout = candidate;
-      missionSeed = seed;
+  const missionResults = [];
+  for (const missionSeed of ['exp-0', 'exp-1', 'exp-2']) {
+    const missionLayout = await setSeed(missionSeed);
+    if (!missionLayout.validation.reachable) {
+      throw new Error(`${missionSeed} is unreachable: ${JSON.stringify(missionLayout.validation.issues)}`);
     }
-  }
-  if (missionLayout === undefined) {
-    throw new Error(`No seed with a ladder, keys, and a flat-enough critical path was found: ${JSON.stringify(missionRejects.slice(0, 4))}`);
-  }
-  console.log(JSON.stringify({
-    missionSeed,
-    locks: missionLayout.locks.length,
-    keyOrder: missionLayout.validation.progression.keyOrder,
-    criticalPath: missionLayout.validation.progression.criticalPath.length,
-    verticals: missionLayout.connectors
-      .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft')
-      .map((connector) => connector.id),
-  }));
+    const path = missionLayout.validation.progression.criticalPath;
+    if (path.length === 0) throw new Error(`${missionSeed} has no G_min critical path.`);
+    console.log(JSON.stringify({
+      missionSeed,
+      locks: missionLayout.locks.length,
+      keyOrder: missionLayout.validation.progression.keyOrder,
+      criticalPath: path.length,
+      verticals: missionLayout.connectors
+        .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft')
+        .map((connector) => connector.id),
+    }));
 
   const worldTarget = (cell) => ({
     x: (cell.x + 0.5) * missionLayout.units.cellSize,
@@ -784,14 +713,11 @@ try {
   let lastMissionTrace = 0;
   let missionState = await readWalkState();
   let targetIndex = 0;
-  let lastJumpAt = 0;
-  let targetStartedAt = missionStarted;
-  let traversalJumpHeld = false;
   let holdingBack = false;
   await dispatchKey('keyDown', 'KeyW');
   try {
     while (targetIndex < waypoints.length && Date.now() - missionStarted < missionTimeoutMs) {
-      missionState = await readWalkState({ allowRespawn: true });
+      missionState = await readWalkState();
       if (traceMission && Date.now() - lastMissionTrace > 5000) {
         console.log('MISSION_TRACE', JSON.stringify({ targetIndex, feet: missionState.feet, climbing: missionState.climbing, onFloor: missionState.onFloor, respawns: missionState.respawns, yaw: missionState.yaw }));
         lastMissionTrace = Date.now();
@@ -809,11 +735,6 @@ try {
       if (reached) {
         if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
         targetIndex += 1;
-        targetStartedAt = Date.now();
-        if (traversalJumpHeld) {
-          await dispatchKey('keyUp', 'Space');
-          traversalJumpHeld = false;
-        }
         continue;
       }
       // At an upper shaft lip W ascends; S backs down when the next target is lower.
@@ -844,44 +765,13 @@ try {
           continue;
         }
       }
-      const now = Date.now();
-      const traversalJump = !target.vertical && horizontal > 1.5 && (missionState.climbing || vertical < -1);
-      if (traversalJump) {
-        if (!traversalJumpHeld) {
-          if (traceMission) console.log('MISSION_JUMP', JSON.stringify({ targetIndex, feet: missionState.feet, vertical, horizontal, kind: 'traversal' }));
-          await dispatchKey('keyDown', 'Space');
-          traversalJumpHeld = true;
-        }
-      } else {
-        if (traversalJumpHeld) {
-          await dispatchKey('keyUp', 'Space');
-          traversalJumpHeld = false;
-        }
-        const blockedStep = vertical > 0.2 && now - targetStartedAt > 1200;
-        const stepJump = (vertical > missionLayout.agent.stepHeight + 0.05 || blockedStep) &&
-          horizontal > 0.5 && horizontal < 1.7;
-        if (
-          !target.vertical && !missionState.climbing && stepJump && missionState.onFloor &&
-          now - lastJumpAt > 450
-        ) {
-          if (traceMission) console.log('MISSION_JUMP', JSON.stringify({ targetIndex, feet: missionState.feet, vertical, horizontal, kind: 'step' }));
-          await dispatchKey('keyDown', 'Space');
-          // A fixed 70 ms tap can begin and end between two software-rendered
-          // frames. Keep the real key held through two physics/render updates.
-          await nextRenderedFrame();
-          await nextRenderedFrame();
-          await dispatchKey('keyUp', 'Space');
-          lastJumpAt = now;
-        }
-      }
       await delay(55);
     }
   } finally {
     await dispatchKey('keyUp', 'KeyW');
     await dispatchKey('keyUp', 'KeyS');
-    await dispatchKey('keyUp', 'Space');
   }
-  missionState = await readWalkState({ allowRespawn: true });
+  missionState = await readWalkState();
   if (targetIndex < waypoints.length) {
     throw new Error(`Mission walk stopped at target ${targetIndex}/${waypoints.length} after ${Date.now() - missionStarted}ms at ${JSON.stringify(missionState.feet)}.`);
   }
@@ -902,10 +792,23 @@ try {
     throw new Error(`Mission ended ${JSON.stringify(missionState.feet)}, not at the goal ${JSON.stringify(goalWorld)}.`);
   }
   await evaluate('window.__DIORAMA_DEBUG__.setOverlay(true)');
-  await captureScreenshot(resolve('docs/images/v2-mission-goal.png'));
-  screenshotPaths.push('docs/images/v2-mission-goal.png');
+  const goalScreenshot = `docs/images/v2-mission-goal-${missionSeed}.png`;
+  await captureScreenshot(resolve(goalScreenshot));
+  screenshotPaths.push(goalScreenshot);
+  missionResults.push({
+    seed: missionSeed,
+    locks: lockDoors.length,
+    keys: expectedKeys,
+    inventory,
+    doorStates: lockDoors,
+    targets: waypoints.length,
+    walkedTargets: targetIndex,
+    durationMs: Date.now() - missionStarted,
+    finalFeet: missionState.feet,
+  });
   await leaveRoaming();
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
+  }
 
   console.log(JSON.stringify({
     panel: '全部中文标签存在',
@@ -930,17 +833,7 @@ try {
     reentry: { look: reenteredLook, movement: reenteredMovement },
     overlay: overlayState,
     lockPanelShapes: panelShapes,
-    mission: {
-      seed: missionSeed,
-      locks: lockDoors.length,
-      keys: expectedKeys,
-      inventory,
-      doorStates: lockDoors,
-      targets: waypoints.length,
-      walkedTargets: targetIndex,
-      durationMs: Date.now() - missionStarted,
-      finalFeet: missionState.feet,
-    },
+    missions: missionResults,
     layoutRoundTrip: '浏览器导出再导入字节一致',
     browserErrors: errors,
     screenshots: screenshotPaths,

@@ -71,7 +71,7 @@ export function checkInvariants(
   const reachableZoneIds = scene.zones.filter((zone) =>
     [...(strict.zoneNodes.get(zone.id) ?? [])].some((key) => solve.reached.has(key))).map((zone) => zone.id);
   const standableZoneIds = scene.zones.filter((zone) => (strict.zoneNodes.get(zone.id)?.size ?? 0) > 0).map((zone) => zone.id);
-  const deadZones = standableZoneIds.filter((id) => !reachableZoneIds.includes(id));
+  const deadZones = scene.zones.map((zone) => zone.id).filter((id) => !reachableZoneIds.includes(id));
   const deadMarkers = scene.markers.filter((marker) =>
     !solve.reached.has(`${marker.position.x},${marker.position.y},${marker.position.z}`)).map((marker) => marker.id);
   const orphanCells = [...strict.nodes.values()].filter((node) => !solve.reached.has(node.key)).map((node) => node.point);
@@ -130,7 +130,7 @@ export function checkInvariants(
   }
 
   return {
-    reachable: goalKey !== undefined && solve.reached.has(goalKey) && deadZones.length === 0 && deadMarkers.length === 0,
+    reachable: issues.length === 0 && goalKey !== undefined && solve.reached.has(goalKey) && deadZones.length === 0 && deadMarkers.length === 0,
     deadZones,
     deadMarkers,
     deadCells: orphanCells,

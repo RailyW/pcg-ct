@@ -116,7 +116,12 @@ export function buildTraversalGraph(scene: ValidationScene, mode: 'strict' | 're
   }
   for (const connector of scene.connectors) {
     if (connector.shortcut === undefined) continue;
-    for (const cell of shortcutDoorCells(connector, scene.zones)) {
+    for (const cell of shortcutDoorCells(
+      connector,
+      scene.zones,
+      Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight),
+      scene.connectors.filter((part) => part.edgeId === connector.edgeId),
+    )) {
       doors.set(cellKey(cell), { shortcutId: connector.id, connectorId: connector.id });
     }
   }

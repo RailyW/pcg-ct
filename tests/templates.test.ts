@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, VoxelGrid, createRng } from '../src/core';
-import type { MissionEdge, Zone } from '../src/core';
+import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, LAYOUT_VERSION, VoxelGrid, createDioramaParams, createRng, encodeVoxels, validateLayout } from '../src/core';
+import type { DioramaLayout, GridPoint, MissionEdge, Zone } from '../src/core';
 import {
   BASE_FLOOR,
   PLOT_SIZE,
@@ -14,6 +14,9 @@ import {
 import { buildTraversalGraph, shortestPath } from '../src/validation';
 import type { ValidationScene } from '../src/validation';
 import { headroomLayers } from '../src/validation/physics';
+import { buildDioramaMesh } from '../src/meshing';
+import type { MeshData } from '../src/meshing';
+import { buildNavigationQuads } from '../src/meshing/navigation';
 
 const AGENT = DEFAULT_AGENT_SPEC;
 const DIMS = { x: 40, y: 32, z: 40 };
@@ -22,7 +25,7 @@ const TEMPLATES = createConnectionTemplates(AGENT);
 function zone(id: string, minX: number, minZ: number, floorY: number): Zone {
   return {
     id,
-    tier: (floorY - BASE_FLOOR) / 2,
+    tier: Math.round((floorY - BASE_FLOOR) / 2),
     role: 'normal',
     stage: 0,
     support: 'overhang',
@@ -39,6 +42,7 @@ interface Fixture {
   placed: PlacedConnection;
   scene: ValidationScene;
   grid: VoxelGrid;
+  writes: GridPoint[];
 }
 
 function placeAndBuild(
@@ -50,6 +54,7 @@ function placeAndBuild(
   fromSide: TemplatePlacement['fromPort']['side'],
   toSide: TemplatePlacement['toPort']['side'],
   seed: string,
+  covered = false,
 ): Fixture {
   const template = TEMPLATES.find((candidate) => candidate.id === templateId);
   if (template === undefined) throw new Error(`Missing template ${templateId}.`);
@@ -67,6 +72,7 @@ function placeAndBuild(
     units: DEFAULT_UNITS,
     dims: DIMS,
     rng: createRng(seed),
+    covered,
   };
   const placed = placeTemplate(template, placement);
   const grid = new VoxelGrid(DIMS);
@@ -77,7 +83,18 @@ function placeAndBuild(
       }
     }
   }
+  const before = grid.toUint8Array();
   const connectors = instantiatePlacedConnection(placed, grid);
+  const after = grid.toUint8Array();
+  const writes: GridPoint[] = [];
+  for (let index = 0; index < after.length; index += 1) {
+    if (after[index] === before[index]) continue;
+    writes.push({
+      x: index % DIMS.x,
+      y: Math.floor(index / DIMS.x) % DIMS.y,
+      z: Math.floor(index / (DIMS.x * DIMS.y)),
+    });
+  }
   const scene: ValidationScene = {
     dims: DIMS,
     grid,
@@ -86,18 +103,96 @@ function placeAndBuild(
     locks: [],
     markers: [],
     agent: AGENT,
-    mission: { nodes: [], edges: [edge] },
+    mission: {
+      nodes: [from, to].map((zone) => ({ id: zone.id, role: zone.role, progress: zone.tier, tier: zone.tier })),
+      edges: [edge],
+    },
   };
-  return { placed, scene, grid };
+  return { placed, scene, grid, writes };
 }
 
-function measuredSteps(fixture: Fixture): number {
+function pathSteps(fixture: Fixture, reverse = false): number {
   const strict = buildTraversalGraph(fixture.scene, 'strict');
   const from = fixture.placed.placement.fromPort.inside[0];
   const to = fixture.placed.placement.toPort.inside[0];
   if (from === undefined || to === undefined) return Number.POSITIVE_INFINITY;
-  const path = shortestPath(strict, `${from.x},${from.y},${from.z}`, `${to.x},${to.y},${to.z}`);
+  const start = reverse ? to : from;
+  const goal = reverse ? from : to;
+  const path = shortestPath(strict, `${start.x},${start.y},${start.z}`, `${goal.x},${goal.y},${goal.z}`);
   return path.length === 0 ? Number.POSITIVE_INFINITY : path.length - 1;
+}
+
+function fixtureLayout(fixture: Fixture): DioramaLayout {
+  const params = createDioramaParams({ width: DIMS.x, depth: DIMS.z, heightLayers: DIMS.y });
+  return validateLayout({
+    version: LAYOUT_VERSION,
+    seed: `template-${fixture.placed.template.id}`,
+    params,
+    units: { ...DEFAULT_UNITS },
+    dims: DIMS,
+    voxels: encodeVoxels(fixture.grid),
+    zones: fixture.scene.zones,
+    connectors: fixture.scene.connectors,
+    locks: [],
+    markers: [],
+    agent: { ...AGENT },
+    mission: fixture.scene.mission,
+    validation: {
+      reachable: true,
+      deadZones: [],
+      progression: {
+        cellStages: [],
+        keyOrder: [],
+        criticalPath: [],
+        zoneStages: Object.fromEntries(fixture.scene.zones.map((zone) => [zone.id, zone.stage])),
+        metrics: { cyclomaticNumber: 0, verticalOverlap: 0, shortcutGain: 0, criticalPathRatio: 1 },
+      },
+      degradations: [],
+      issues: [],
+    },
+  });
+}
+
+function ownerCells(mesh: MeshData): Set<string> {
+  const cells = new Set<string>();
+  for (let index = 0; index < mesh.indices.length; index += 3) {
+    const corners = [0, 1, 2].map((corner) => {
+      const offset = (mesh.indices[index + corner] as number) * 3;
+      return [mesh.positions[offset], mesh.positions[offset + 1], mesh.positions[offset + 2]] as number[];
+    });
+    const [p0, p1, p2] = corners as [number[], number[], number[]];
+    const first = p1.map((value, axis) => value - (p0[axis] as number));
+    const second = p2.map((value, axis) => value - (p0[axis] as number));
+    const normal = [
+      (first[1] as number) * (second[2] as number) - (first[2] as number) * (second[1] as number),
+      (first[2] as number) * (second[0] as number) - (first[0] as number) * (second[2] as number),
+      (first[0] as number) * (second[1] as number) - (first[1] as number) * (second[0] as number),
+    ];
+    const length = Math.hypot(...normal) || 1;
+    const centroid = [0, 1, 2].map((axis) => ((p0[axis] as number) + (p1[axis] as number) + (p2[axis] as number)) / 3);
+    const x = Math.floor((centroid[0] as number) - (normal[0] as number) / length * 0.01 + 1e-4);
+    const y = Math.floor(((centroid[1] as number) - (normal[1] as number) / length * 0.01) / DEFAULT_UNITS.layerHeight + 1e-4);
+    const z = Math.floor((centroid[2] as number) - (normal[2] as number) / length * 0.01 + 1e-4);
+    cells.add(`${x},${y},${z}`);
+  }
+  return cells;
+}
+
+function walkingSupports(fixture: Fixture): Set<string> {
+  const result = new Set<string>();
+  for (const surface of fixture.placed.walkSurfaces) {
+    for (let z = surface.aabb.min.z; z < surface.aabb.max.z; z += 1) {
+      for (let x = surface.aabb.min.x; x < surface.aabb.max.x; x += 1) {
+        const support = { x, y: surface.y - 1, z };
+        const standing = { x, y: surface.y, z };
+        // Navigation intentionally represents vertical climbing as a link, not a quad.
+        if (fixture.grid.get(support) === 'ladder' || fixture.grid.get(support) === 'shaft' ||
+          fixture.grid.get(standing) === 'ladder' || fixture.grid.get(standing) === 'shaft') continue;
+        result.add(`${x},${support.y},${z}`);
+      }
+    }
+  }
+  return result;
 }
 
 describe('connection templates', () => {
@@ -136,9 +231,10 @@ describe('connection templates', () => {
     },
   ];
 
-  for (const testCase of cases) {
-    it(`${testCase.id} walks its port-to-port distance`, () => {
-      const fixture = placeAndBuild(
+  for (const covered of [false, true]) {
+    for (const testCase of cases) {
+      const label = `${testCase.id} ${covered ? 'covered' : 'open'}`;
+      const fixture = () => placeAndBuild(
         testCase.id,
         testCase.edge,
         testCase.from,
@@ -147,8 +243,53 @@ describe('connection templates', () => {
         testCase.fromSide,
         testCase.toSide,
         `steps-${testCase.id}`,
+        covered,
       );
-      expect(measuredSteps(fixture)).toBe(fixture.placed.walkSteps);
-    });
+
+      it(`${label} walks its port-to-port distance`, () => {
+        const placed = fixture();
+        expect(pathSteps(placed)).toBe(placed.placed.walkSteps);
+      });
+
+      it(`${label} writes only inside its footprint`, () => {
+        const placed = fixture();
+        expect(placed.writes.length).toBeGreaterThan(0);
+        for (const cell of placed.writes) {
+          expect(placed.placed.footprint.some((box) =>
+            cell.x >= box.min.x && cell.x < box.max.x &&
+            cell.y >= box.min.y && cell.y < box.max.y &&
+            cell.z >= box.min.z && cell.z < box.max.z,
+          ), `${label} write outside footprint at ${JSON.stringify(cell)}`).toBe(true);
+        }
+      });
+
+      it(`${label} connects its ports in the allowed directions`, () => {
+        const placed = fixture();
+        expect(Number.isFinite(pathSteps(placed))).toBe(true);
+        expect(Number.isFinite(pathSteps(placed, true))).toBe(testCase.edge.kind !== 'oneWay');
+      });
+
+      it(`${label} covers every walking support with collision and navigation`, () => {
+        const placed = fixture();
+        const layout = fixtureLayout(placed);
+        const bundle = buildDioramaMesh(layout);
+        const expected = walkingSupports(placed);
+        expect(expected.size).toBeGreaterThan(0);
+        const walkSurfaces = new Set(bundle.walkSurfaces.map((surface) =>
+          `${surface.support.x},${surface.support.y},${surface.support.z}`,
+        ));
+        const collision = ownerCells(bundle.collision);
+        const navigation = new Set(buildNavigationQuads(layout, bundle.walkSurfaces).map((quad) =>
+          `${quad.surface.support.x},${quad.surface.support.y},${quad.surface.support.z}`,
+        ));
+        for (const cell of expected) {
+          const [x, y, z] = cell.split(',').map(Number) as [number, number, number];
+          const kind = placed.grid.get({ x, y, z });
+          expect(walkSurfaces.has(cell), `${label} missing WalkSurface ${cell} (${kind})`).toBe(true);
+          expect(collision.has(cell), `${label} missing collision ${cell}`).toBe(true);
+          expect(navigation.has(cell), `${label} missing navigation ${cell}`).toBe(true);
+        }
+      });
+    }
   }
 });

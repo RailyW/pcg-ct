@@ -207,7 +207,7 @@ describe('semantic greedy meshing', () => {
     let shortcutIndex = 0;
     for (const connector of layout.connectors) {
       if (connector.shortcut === undefined) continue;
-      const cells = shortcutDoorCells(connector).filter((cell) => grid.get(cell) === 'door');
+      const cells = shortcutDoorCells(connector, layout.zones, Math.ceil(layout.agent.stepHeight / layout.units.layerHeight), layout.connectors.filter((part) => part.edgeId === connector.edgeId)).filter((cell) => grid.get(cell) === 'door');
       if (cells.length === 0) continue;
       shortcutIndex += 1;
       const name = `Door_Shortcut_${padded(shortcutIndex)}`;
@@ -264,7 +264,7 @@ describe('semantic greedy meshing', () => {
     const visual = allNodes(bundle.root).filter((node) => node.kind === 'door');
     expect(visual).toHaveLength(layout.locks.length + layout.connectors.filter((connector) => {
       if (connector.shortcut === undefined) return false;
-      return shortcutDoorCells(connector).some((cell) => grid.get(cell) === 'door');
+      return shortcutDoorCells(connector, layout.zones, Math.ceil(layout.agent.stepHeight / layout.units.layerHeight), layout.connectors.filter((part) => part.edgeId === connector.edgeId)).some((cell) => grid.get(cell) === 'door');
     }).length);
   }, 60000);
 
@@ -282,18 +282,7 @@ describe('semantic greedy meshing', () => {
         if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
         for (const cell of connector.cells) {
           const surface = surfaces.get(`${cell.x},${cell.y},${cell.z}`);
-          if (surface === undefined) {
-            // A connector cell may legitimately have no surface when another
-            // realized connector passes through its capsule headroom. Assert that
-            // the omission is explained by a blocker instead of a seam bug.
-            const headroomLayers = Math.ceil(layout.agent.height / layout.units.layerHeight);
-            const blocked = cell.y + 1 + headroomLayers > layout.dims.y || Array.from(
-              { length: headroomLayers },
-              (_, offset) => grid.get({ x: cell.x, y: cell.y + 1 + offset, z: cell.z }),
-            ).some((kind) => kind !== 'empty' && kind !== 'door');
-            expect(blocked, `${layout.seed} ${connector.id} lost ${JSON.stringify(cell)} without a headroom blocker`).toBe(true);
-            continue;
-          }
+          expect(surface, `${layout.seed} ${connector.id} lost walking surface ${JSON.stringify(cell)}`).toBeDefined();
           for (const [dx, dz, own, neighbor] of [
             [1, 0, [2, 3], [1, 0]],
             [0, 1, [1, 2], [0, 3]],
@@ -303,9 +292,7 @@ describe('semantic greedy meshing', () => {
             );
             if (other === undefined) continue;
             const next = surfaces.get(`${other.x},${other.y},${other.z}`);
-            // Both endpoints must be standable for a seam to exist; blocked cells
-            // were already asserted above when visited as the current cell.
-            if (next === undefined) continue;
+            expect(next, `${layout.seed} ${connector.id} lost adjacent walking surface ${JSON.stringify(other)}`).toBeDefined();
             for (let edge = 0; edge < 2; edge += 1) {
               expect(
                 surface?.heights[own[edge] as number],

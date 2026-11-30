@@ -15,8 +15,9 @@ function cellKey(point: GridPoint): string {
 }
 
 /** Doors are conditional openings: navigation treats them as passable. */
-function passable(kind: string): boolean {
-  return kind === 'empty' || kind === 'door';
+function passable(kind: string, connectorSurface = false): boolean {
+  return kind === 'empty' || kind === 'door' ||
+    (connectorSurface && (kind === 'ladder' || kind === 'shaft'));
 }
 
 function supporting(grid: VoxelGrid, point: GridPoint): boolean {
@@ -26,12 +27,12 @@ function supporting(grid: VoxelGrid, point: GridPoint): boolean {
   return kind !== 'empty' && kind !== 'ladder' && kind !== 'shaft' && kind !== 'door' && kind !== 'wall';
 }
 
-function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): boolean {
+function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint, connectorSurface: boolean): boolean {
   const standing = { x: support.x, y: support.y + 1, z: support.z };
   const headroomLayers = Math.ceil(layout.agent.height / layout.units.layerHeight);
   if (standing.y + headroomLayers > layout.dims.y) return false;
   for (let offset = 0; offset < headroomLayers; offset += 1) {
-    if (!passable(grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }))) return false;
+    if (!passable(grid.get({ x: standing.x, y: standing.y + offset, z: standing.z }), connectorSurface)) return false;
   }
   return true;
 }
@@ -39,7 +40,7 @@ function standable(layout: DioramaLayout, grid: VoxelGrid, support: GridPoint): 
 function hasSlopeHeadroom(layout: DioramaLayout, grid: VoxelGrid, surface: WalkSurface): boolean {
   const highest = Math.max(...surface.heights);
   for (let y = surface.support.y + 1; y < layout.dims.y; y += 1) {
-    if (passable(grid.get({ x: surface.support.x, y, z: surface.support.z }))) continue;
+    if (passable(grid.get({ x: surface.support.x, y, z: surface.support.z }), surface.connectorId !== undefined)) continue;
     return (y - highest) * layout.units.layerHeight >= layout.agent.height - 1e-9;
   }
   return true;
@@ -137,8 +138,8 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
     for (let y = 0; y < layout.dims.y - 1; y += 1) {
       for (let x = 0; x < layout.dims.x; x += 1) {
         const support = { x, y, z };
-        if (!supporting(grid, support) || !standable(layout, grid, support)) continue;
         const connectorId = connectorCells.get(cellKey(support));
+        if (!supporting(grid, support) || !standable(layout, grid, support, connectorId !== undefined)) continue;
         const surface: WalkSurface = {
           support,
           smooth: connectorId !== undefined,

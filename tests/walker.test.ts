@@ -40,7 +40,7 @@ function spawnOnSurface(controller: CapsuleController, cell: GridPoint, layout: 
   settle(controller, 30);
 }
 
-function followPath(controller: CapsuleController, layout: DioramaLayout, cells: GridPoint[]): void {
+function followPath(controller: CapsuleController, layout: DioramaLayout, cells: GridPoint[], label = ''): void {
   spawnOnSurface(controller, cells[0] as GridPoint, layout);
   for (const cell of cells.slice(1)) {
     const target = markerFeetPosition({ x: cell.x, y: cell.y + 1, z: cell.z }, layout);
@@ -56,10 +56,46 @@ function followPath(controller: CapsuleController, layout: DioramaLayout, cells:
       controller.update(1 / 60, { direction: direction.normalize(), jump: false });
       expect(controller.respawns).toBe(0);
     }
-    expect(reached, `capsule could not reach ${JSON.stringify(cell)} from ${JSON.stringify(controller.feet)}`).toBe(true);
+    expect(reached, `${label} capsule could not reach ${JSON.stringify(cell)} from ${JSON.stringify(controller.feet)}`).toBe(true);
   }
   settle(controller, 30);
   expect(controller.grounded).toBe(true);
+}
+
+function traverseDrop(layout: DioramaLayout, connector: Connector): void {
+  const half = connector.cells.length / 2;
+  const source = connector.cells[0] as GridPoint;
+  const target = connector.cells[half] as GridPoint;
+  const controller = new CapsuleController(layout, buildWorld(layout, true));
+  spawnOnSurface(controller, { ...source, y: source.y - 1 }, layout);
+  const targetFeet = markerFeetPosition(target, layout);
+  const sourceFeet = markerFeetPosition(source, layout);
+  const highZone = layout.zones.find((zone) =>
+    (zone.id === connector.from || zone.id === connector.to) && zone.floorY === source.y) as Zone;
+  const outward = source.x < highZone.aabb.min.x ? new Vector3(-1, 0, 0)
+    : source.x >= highZone.aabb.max.x ? new Vector3(1, 0, 0)
+      : source.z < highZone.aabb.min.z ? new Vector3(0, 0, -1)
+        : new Vector3(0, 0, 1);
+  let reached = false;
+  for (let frame = 0; frame < 900; frame += 1) {
+    const leaving = controller.feet.y > sourceFeet.y - 0.25;
+    const direction = leaving
+      ? outward.clone()
+      : targetFeet.clone().sub(controller.feet);
+    direction.y = 0;
+    if (
+      controller.grounded &&
+      Math.abs(controller.feet.y - targetFeet.y) < 0.08 &&
+      direction.length() < 0.15
+    ) {
+      reached = true;
+      break;
+    }
+    controller.update(1 / 60, { direction: direction.normalize(), jump: false });
+    expect(controller.respawns, `${layout.seed} ${connector.id} respawned during a drop`).toBe(0);
+  }
+  expect(reached, `${layout.seed} ${connector.id} did not complete its drop at ${JSON.stringify(controller.feet)}`).toBe(true);
+  controller.dispose();
 }
 
 function verticalZoneEndpoint(
@@ -79,6 +115,44 @@ function verticalZoneEndpoint(
     }
   }
   throw new Error(`${connector.id} has no Zone beside ${JSON.stringify(endpoint)}.`);
+}
+
+type TemplateWalkKind = 'bridge' | 'straightStair' | 'sideLadder' | 'stackLadder' | 'dropLedge' | 'stackDrop';
+
+function templateWalkKind(layout: DioramaLayout, parts: readonly Connector[]): TemplateWalkKind {
+  const from = layout.zones.find((zone) => zone.id === parts[0]?.from) as Zone;
+  const to = layout.zones.find((zone) => zone.id === parts[0]?.to) as Zone;
+  const stacked = from.aabb.min.x === to.aabb.min.x && from.aabb.min.z === to.aabb.min.z;
+  if (parts.some((part) => part.kind === 'drop')) return stacked ? 'stackDrop' : 'dropLedge';
+  if (parts.some((part) => part.kind === 'ladder' || part.kind === 'shaft')) {
+    return stacked ? 'stackLadder' : 'sideLadder';
+  }
+  if (parts.some((part) => part.kind === 'ramp' || part.kind === 'stair')) return 'straightStair';
+  return 'bridge';
+}
+
+function approachZoneEndpoint(
+  layout: DioramaLayout,
+  connector: Connector,
+  endpoint: GridPoint,
+): { support: GridPoint; zone: Zone } {
+  for (const zoneId of [connector.from, connector.to]) {
+    const zone = layout.zones.find((candidate) => candidate.id === zoneId) as Zone;
+    if (zone.floorY !== endpoint.y) continue;
+    for (const part of layout.connectors.filter((candidate) => candidate.edgeId === connector.edgeId)) {
+      if (part.kind !== 'bridge' && part.kind !== 'ramp' && part.kind !== 'stair') continue;
+      for (const support of part.cells) {
+        if (support.y + 1 !== endpoint.y) continue;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+          const x = support.x + dx;
+          const z = support.z + dz;
+          if (x >= zone.aabb.min.x && x < zone.aabb.max.x &&
+            z >= zone.aabb.min.z && z < zone.aabb.max.z) return { support, zone };
+        }
+      }
+    }
+  }
+  throw new Error(`${connector.id} has no approach from a Zone beside ${JSON.stringify(endpoint)}.`);
 }
 
 function horizontalDistance(left: Vector3, right: Vector3): number {
@@ -191,10 +265,15 @@ function createStepLayout(
   };
 }
 
-function climbBothWays(layout: DioramaLayout, connector: Connector): void {
+function climbBothWays(
+  layout: DioramaLayout,
+  connector: Connector,
+  lowerOverride?: { support: GridPoint; zone: Zone },
+  verifyReentry = true,
+): void {
   const endpoints = verticalEndpoints(connector);
   if (endpoints === undefined) throw new Error(`${connector.id} has no vertical endpoints.`);
-  const lower = verticalZoneEndpoint(layout, connector, endpoints.lower);
+  const lower = lowerOverride ?? verticalZoneEndpoint(layout, connector, endpoints.lower);
   const upper = verticalZoneEndpoint(layout, connector, endpoints.upper);
   const controller = new CapsuleController(layout, buildWorld(layout, true));
   spawnOnSurface(controller, lower.support, layout);
@@ -254,6 +333,11 @@ function climbBothWays(layout: DioramaLayout, connector: Connector): void {
       `feet=${JSON.stringify(controller.feet)} climbing=${controller.climbing} grounded=${controller.grounded}`,
   ).toBe(true);
 
+  if (!verifyReentry) {
+    controller.dispose();
+    return;
+  }
+  spawnOnSurface(controller, lower.support, layout);
   let climbingAgain = false;
   for (let frame = 0; frame < 180; frame += 1) {
     controller.update(1 / 60, { direction: forward, jump: false });
@@ -262,7 +346,11 @@ function climbBothWays(layout: DioramaLayout, connector: Connector): void {
       break;
     }
   }
-  expect(climbingAgain, `${layout.seed} ${connector.id} could not re-enter its ladder`).toBe(true);
+  expect(
+    climbingAgain,
+    `${layout.seed} ${connector.id} could not re-enter its ladder; ` +
+      `feet=${JSON.stringify(controller.feet)} forward=${JSON.stringify(forward)}`,
+  ).toBe(true);
   const beforeDetach = controller.feet;
   for (let frame = 0; frame < 12; frame += 1) {
     controller.update(1 / 60, { direction: new Vector3(), jump: frame === 0 });
@@ -316,6 +404,62 @@ describe('capsule roaming on exported collision data', () => {
     console.log(`WALKER_CONNECTORS ${JSON.stringify({ seed: layout.seed, tested })}`);
     expect(tested).toBeGreaterThanOrEqual(2);
   }, 30000);
+
+  it('walks every template on five fixed seeds', () => {
+    const required: TemplateWalkKind[] = [
+      'bridge',
+      'straightStair',
+      'sideLadder',
+      'stackLadder',
+      'dropLedge',
+      'stackDrop',
+    ];
+    for (let seedIndex = 0; seedIndex < 5; seedIndex += 1) {
+      const { layout } = generateDiorama(`exp-${seedIndex}`);
+      const groups = new Map<string, Connector[]>();
+      for (const connector of layout.connectors) {
+        const parts = groups.get(connector.edgeId) ?? [];
+        parts.push(connector);
+        groups.set(connector.edgeId, parts);
+      }
+      const selected = new Map<TemplateWalkKind, Connector[]>();
+      for (const parts of groups.values()) {
+        const kind = templateWalkKind(layout, parts);
+        if (!selected.has(kind)) selected.set(kind, parts);
+      }
+      expect([...selected.keys()].sort(), `${layout.seed} template coverage`).toEqual([...required].sort());
+      for (const kind of required) {
+        const parts = selected.get(kind) as Connector[];
+        const drop = parts.find((part) => part.kind === 'drop');
+        if (drop !== undefined) {
+          traverseDrop(layout, drop);
+          continue;
+        }
+        const vertical = parts.find((part) => part.kind === 'ladder' || part.kind === 'shaft');
+        if (vertical !== undefined) {
+          const endpoints = verticalEndpoints(vertical);
+          const lower = kind === 'sideLadder' && endpoints !== undefined
+            ? approachZoneEndpoint(layout, vertical, endpoints.lower)
+            : undefined;
+          climbBothWays(layout, vertical, lower, false);
+          continue;
+        }
+        const horizontal = parts.find((part) =>
+          part.kind === 'bridge' || part.kind === 'ramp' || part.kind === 'stair');
+        if (horizontal !== undefined) {
+          const laneLength = horizontal.cells.length / layout.params.connectorWidth;
+          expect(Number.isInteger(laneLength), `${layout.seed} ${horizontal.id} lane count`).toBe(true);
+          for (let lane = 0; lane < layout.params.connectorWidth; lane += 1) {
+            const cells = horizontal.cells.slice(lane * laneLength, (lane + 1) * laneLength);
+            const controller = new CapsuleController(layout, buildWorld(layout, true));
+            followPath(controller, layout, cells, `${layout.seed} ${horizontal.id} lane ${lane} forward`);
+            followPath(controller, layout, [...cells].reverse(), `${layout.seed} ${horizontal.id} lane ${lane} reverse`);
+            controller.dispose();
+          }
+        }
+      }
+    }
+  }, 120000);
 
   it('walks a 1m stair continuously in both directions with jump assist', () => {
     const layout = createStepLayout('walker-continuous-stair', 2);
