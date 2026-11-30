@@ -21,7 +21,9 @@ import type { PlacedConnection, PortSide, TemplatePlacement } from './templates'
 import { headroomLayers, stackGapLayers } from '../validation/physics';
 import type { EmbedRejectionCounts, GenContext, GenerationPass } from './types';
 
-export const EMBED_NODE_BUDGET = 20000;
+// B-2: the largest successful default attempt uses 3859 visits; 5000 leaves
+// headroom while bounding failed-attempt cost before explicit degradation.
+export const EMBED_NODE_BUDGET = 5000;
 export const EMBED_WEIGHTS = Object.freeze({
   stackedPair: 1,
   risingEdge: 1,
