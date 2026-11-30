@@ -252,6 +252,72 @@ describe('connection templates', () => {
         expect(pathSteps(placed)).toBe(placed.placed.walkSteps);
       });
 
+      if (testCase.id === 'straightStair') {
+        for (const delta of [1, 2, 3]) {
+          it(`${label} declares the exact slope profile for delta ${delta}`, () => {
+            const low = zone('a', 0, 0, 5);
+            const high = zone('b', 9, 0, 5 + delta);
+            const edge: MissionEdge = { id: `edge_stair_${delta}`, from: 'a', to: 'b', kind: 'open' };
+            const fixtures = [
+              placeAndBuild('straightStair', edge, low, high, 'adjacent', 'east', 'west', `stair-up-${delta}`, covered),
+              placeAndBuild(
+                'straightStair',
+                { ...edge, from: 'b', to: 'a' },
+                { ...high, id: 'b' },
+                { ...low, id: 'a' },
+                'adjacent',
+                'west',
+                'east',
+                `stair-down-${delta}`,
+                covered,
+              ),
+            ];
+            for (const placed of fixtures) {
+              expect(pathSteps(placed)).toBe(placed.placed.walkSteps);
+              expect(pathSteps(placed, true)).toBe(placed.placed.walkSteps);
+              const connector = placed.scene.connectors.find((candidate) => candidate.profile !== undefined);
+              if (connector?.profile === undefined) throw new Error('Missing stair profile.');
+              const ascending = placed.placed.placement.to.floorY > placed.placed.placement.from.floorY;
+              const profile = connector.profile.edgeHeights;
+              const width = profile.length - 1;
+              const bundle = buildDioramaMesh(fixtureLayout(placed));
+              for (let lane = 0; lane < 2; lane += 1) {
+                for (let index = 0; index < width; index += 1) {
+                  const cell = connector.cells[lane * width + index] as GridPoint;
+                  const lowIndex = ascending ? index : width - 1 - index;
+                  const expectedStanding = 5 + Math.floor(delta * (lowIndex + 0.5) / width + 0.5);
+                  expect(cell.y + 1).toBe(expectedStanding);
+                  const center = ((profile[index] as number) + (profile[index + 1] as number)) / 2;
+                  expect(Math.abs(center - expectedStanding)).toBeLessThanOrEqual(0.5);
+                  const surface = bundle.walkSurfaces.find((candidate) =>
+                    candidate.connectorId === connector.id &&
+                    candidate.support.x === cell.x && candidate.support.y === cell.y && candidate.support.z === cell.z);
+                  if (surface === undefined) throw new Error('Missing declared stair surface.');
+                  const pathStart = connector.cells[lane * width] as GridPoint;
+                  const pathEnd = connector.cells[lane * width + width - 1] as GridPoint;
+                  const eastward = pathEnd.x > pathStart.x;
+                  const eastHeight = eastward ? profile[index + 1] : profile[index];
+                  const westHeight = eastward ? profile[index] : profile[index + 1];
+                  expect(surface.heights[3]).toBeCloseTo(eastHeight as number);
+                  expect(surface.heights[2]).toBeCloseTo(eastHeight as number);
+                  expect(surface.heights[1]).toBeCloseTo(westHeight as number);
+                  expect(surface.heights[0]).toBeCloseTo(westHeight as number);
+                  expect(Math.abs((profile[index + 1] as number) - (profile[index] as number))).toBeLessThanOrEqual(1);
+                  if (covered) {
+                    const roof = Math.max(
+                      expectedStanding,
+                      Math.ceil(profile[index] as number),
+                      Math.ceil(profile[index + 1] as number),
+                    ) + headroomLayers(AGENT);
+                    expect(placed.grid.get({ x: cell.x, y: roof, z: cell.z })).toBe('wall');
+                  }
+                }
+              }
+            }
+          });
+        }
+      }
+
       if (testCase.id === 'sideLadder') {
         it(`${label} realizes every lane as platform-ladder-platform`, () => {
           const placed = fixture();
@@ -311,13 +377,23 @@ describe('connection templates', () => {
         const placed = fixture();
         for (const port of [placed.placed.placement.fromPort, placed.placed.placement.toPort]) {
           const zone = port.zoneId === testCase.from.id ? testCase.from : testCase.to;
-          for (const outside of port.outside) {
+          for (const [lane, outside] of port.outside.entries()) {
             const heights = placed.placed.bodyWalkSurfaces.filter((surface) =>
               outside.x >= surface.aabb.min.x && outside.x < surface.aabb.max.x &&
               outside.z >= surface.aabb.min.z && outside.z < surface.aabb.max.z,
             ).map((surface) => surface.y);
             if (testCase.id === 'straightStair') {
-              expect(heights.some((height) => Math.abs(height - zone.floorY) <= 1)).toBe(true);
+              const connector = placed.scene.connectors.find((candidate) => candidate.profile !== undefined);
+              if (connector?.profile === undefined) throw new Error('Missing stair profile.');
+              const width = connector.profile.edgeHeights.length - 1;
+              const pathIndex = port.zoneId === testCase.from.id ? 0 : width - 1;
+              const cell = connector.cells[lane * width + pathIndex] as GridPoint;
+              const low = Math.min(testCase.from.floorY, testCase.to.floorY);
+              const ascending = testCase.to.floorY > testCase.from.floorY;
+              const lowIndex = ascending ? pathIndex : width - 1 - pathIndex;
+              const delta = Math.abs(testCase.from.floorY - testCase.to.floorY);
+              const expected = low + Math.floor(delta * (lowIndex + 0.5) / width + 0.5);
+              expect(cell.y + 1).toBe(expected);
             } else {
               expect(heights, `${label} ${port.zoneId} outside ${JSON.stringify(outside)}`).toContain(zone.floorY);
             }
@@ -340,6 +416,61 @@ describe('connection templates', () => {
           }
         }
       });
+
+      if (testCase.id !== 'stackLadder') {
+        it(`${label} opens navigation portals at both Zone landings`, () => {
+          const placed = fixture();
+          const layout = fixtureLayout(placed);
+          const bundle = buildDioramaMesh(layout);
+          const navigation = buildNavigationQuads(layout, bundle.walkSurfaces);
+          const directions = [
+            { id: 'east', opposite: 'west', dx: 1, dz: 0 },
+            { id: 'west', opposite: 'east', dx: -1, dz: 0 },
+            { id: 'south', opposite: 'north', dx: 0, dz: 1 },
+            { id: 'north', opposite: 'south', dx: 0, dz: -1 },
+          ] as const;
+          for (const connector of placed.scene.connectors) {
+            if (connector.kind !== 'bridge' && connector.kind !== 'ramp' && connector.kind !== 'stair') continue;
+            const zoneIds = [connector.from, connector.to].filter((zoneId) => {
+              const zone = placed.scene.zones.find((candidate) => candidate.id === zoneId) as Zone;
+              return bundle.walkSurfaces.some((surface) =>
+                surface.connectorId === undefined &&
+                surface.support.y === zone.floorY - 1 &&
+                surface.support.x >= zone.aabb.min.x && surface.support.x < zone.aabb.max.x &&
+                surface.support.z >= zone.aabb.min.z && surface.support.z < zone.aabb.max.z &&
+                surface.seamConnectorIds.includes(connector.id));
+            });
+            expect(zoneIds.length, `${label} ${connector.id} has no Zone landing`).toBeGreaterThan(0);
+            for (const zoneId of zoneIds) {
+              const zone = placed.scene.zones.find((candidate) => candidate.id === zoneId) as Zone;
+              const landings = bundle.walkSurfaces.filter((surface) =>
+                surface.connectorId === undefined &&
+                surface.support.y === zone.floorY - 1 &&
+                surface.support.x >= zone.aabb.min.x && surface.support.x < zone.aabb.max.x &&
+                surface.support.z >= zone.aabb.min.z && surface.support.z < zone.aabb.max.z &&
+                surface.seamConnectorIds.includes(connector.id),
+              );
+              expect(landings.length, `${label} ${connector.id} missing ${zoneId} seam`).toBeGreaterThan(0);
+              for (const landing of landings) {
+                const connected = directions.some((direction) => {
+                  const adjacent = bundle.walkSurfaces.find((surface) =>
+                    surface.connectorId === connector.id &&
+                    surface.support.x === landing.support.x + direction.dx &&
+                    surface.support.z === landing.support.z + direction.dz &&
+                    canSlopeBetween(landing, surface),
+                  );
+                  if (adjacent === undefined) return false;
+                  const connectorQuad = navigation.find((quad) => quad.surface === adjacent);
+                  const zoneQuad = navigation.find((quad) => quad.surface === landing);
+                  return connectorQuad !== undefined && zoneQuad !== undefined &&
+                    !connectorQuad.openEdges.includes(direction.opposite) && !zoneQuad.openEdges.includes(direction.id);
+                });
+                expect(connected, `${label} ${connector.id} closed portal at ${JSON.stringify(landing.support)}`).toBe(true);
+              }
+            }
+          }
+        });
+      }
 
       if (covered && (testCase.id === 'dropLedge' || testCase.id === 'stackDrop')) {
         it(`${label} seals the source sides, roof and ledge inside its footprint`, () => {

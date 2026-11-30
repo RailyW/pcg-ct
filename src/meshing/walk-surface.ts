@@ -10,6 +10,13 @@ const PATH_EDGES: Record<PathDirection, readonly [number, number]> = {
   west: [1, 0],
 };
 
+const OPPOSITE_PATH: Record<PathDirection, PathDirection> = {
+  north: 'south',
+  east: 'west',
+  south: 'north',
+  west: 'east',
+};
+
 function cellKey(point: GridPoint): string {
   return `${point.x},${point.y},${point.z}`;
 }
@@ -95,6 +102,15 @@ function connectorPaths(connector: Connector): GridPoint[][] {
     }
   }
   return [cells];
+}
+
+function endpointProfileHeight(connector: Connector, support: GridPoint): number | undefined {
+  if (connector.profile === undefined) return undefined;
+  for (const path of connectorPaths(connector)) {
+    if (cellKey(path[0] as GridPoint) === cellKey(support)) return connector.profile.edgeHeights[0];
+    if (cellKey(path.at(-1) as GridPoint) === cellKey(support)) return connector.profile.edgeHeights.at(-1);
+  }
+  return undefined;
 }
 
 /** Builds planar per-path ramps. Bends and path endpoints are horizontal landings. */
@@ -204,6 +220,27 @@ export function buildWalkSurfaces(layout: DioramaLayout, grid: VoxelGrid): WalkS
           surface.heights[first] = edgeHeight;
           surface.heights[second] = edgeHeight;
         }
+      }
+    }
+  }
+  for (const surface of surfaces) {
+    // Zone floors and port-inside cells are landings: connector slopes meet the
+    // Zone's contract height instead of moving the Zone edge to a midpoint.
+    if (surface.connectorId !== undefined || surface.seamConnectorIds.length === 0) continue;
+    for (const direction of Object.keys(PATH_EDGES) as PathDirection[]) {
+      const adjacentPoint = neighbor(surface.support, direction);
+      for (let drop = -stepLayers; drop <= stepLayers; drop += 1) {
+        const adjacent = byKey.get(cellKey({ x: adjacentPoint.x, y: surface.support.y + drop, z: adjacentPoint.z }));
+        if (adjacent?.connectorId === undefined || !surface.seamConnectorIds.includes(adjacent.connectorId)) continue;
+        if (!canSlopeBetween(surface, adjacent)) continue;
+        const connector = layout.connectors.find((candidate) => candidate.id === adjacent.connectorId) as Connector;
+        const edgeHeight = endpointProfileHeight(connector, adjacent.support) ?? surface.support.y + 1;
+        const [first, second] = PATH_EDGES[direction];
+        surface.heights[first] = edgeHeight;
+        surface.heights[second] = edgeHeight;
+        const [otherFirst, otherSecond] = PATH_EDGES[OPPOSITE_PATH[direction]];
+        adjacent.heights[otherFirst] = edgeHeight;
+        adjacent.heights[otherSecond] = edgeHeight;
       }
     }
   }
