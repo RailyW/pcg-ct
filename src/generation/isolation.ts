@@ -4,7 +4,7 @@ import { CoarseWorld, canCoarselyReach } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
 import type { CoarseDecisions, ZoneEnclosureChoice } from './coarse';
 import { searchCovered } from './coverage';
-import { buildCoarseWorld, enclosureVoxelWrites, zoneCoarseId } from './coarse';
+import { buildCoarseWorld, connectionOpeningHeight, enclosureVoxelWrites, zoneCoarseId } from './coarse';
 import { connectionWithCoverage } from './templates';
 import type { GenContext, GenerationPass } from './types';
 
@@ -154,9 +154,11 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
 
   for (const connection of [...ctx.connections.values()]) {
     const coveredEdge = covered.has(connection.placement.edge.id);
+    const choice = enclosure.get(connection.placement.to.id) as ZoneEnclosureChoice;
+    const openingHeight = connectionOpeningHeight(ctx, choice, coveredEdge);
     ctx.connections.set(
       connection.placement.edge.id,
-      connectionWithCoverage(connection, coveredEdge),
+      connectionWithCoverage(connection, coveredEdge, openingHeight),
     );
   }
   const result = new Map<string, EnclosureDecision>();

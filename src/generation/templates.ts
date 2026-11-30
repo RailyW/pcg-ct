@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, DOOR_LAYERS } from '../core';
+import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, DOOR_LAYERS, doorColumn } from '../core';
 import type {
   AgentSpec,
   Aabb,
@@ -50,6 +50,8 @@ export interface TemplatePlacement {
   connectorWidth: number;
   /** Enclose the walking corridor with HEADROOM walls and a roof (R3-3). */
   covered?: boolean;
+  /** Final/max-assumed target opening height used by the shared door column. */
+  openingHeight?: number;
   agent: AgentSpec;
   units: LayoutUnits;
   dims: GridDimensions;
@@ -247,17 +249,19 @@ function horizontalCells(plan: TemplatePlacement): GridPoint[][] {
   });
 }
 
-function doorCells(plan: TemplatePlacement, outsideStandingOffset = 0): GridPoint[] {
+function withOpeningHeight(plan: TemplatePlacement): TemplatePlacement {
+  if (plan.openingHeight !== undefined) return plan;
+  const openingHeight = plan.covered === true || plan.to.stage > 0
+    ? headroomLayers(plan.agent, plan.units)
+    : DOOR_LAYERS;
+  return { ...plan, openingHeight };
+}
+
+function doorCells(plan: TemplatePlacement, outsideBases: GridPoint[] = plan.toPort.outside): GridPoint[] {
   if (plan.edge.kind !== 'locked' && plan.edge.kind !== 'shortcut') return [];
-  const column = (port: GridPoint, standingOffset: number): GridPoint[] => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
-    x: port.x,
-    y: plan.to.floorY + standingOffset + offset,
-    z: port.z,
-  }));
-  return [
-    ...plan.toPort.outside.flatMap((port) => column(port, outsideStandingOffset)),
-    ...plan.toPort.inside.flatMap((port) => column(port, 0)),
-  ];
+  const openingHeight = withOpeningHeight(plan).openingHeight as number;
+  return [...outsideBases, ...plan.toPort.inside].flatMap((base) =>
+    doorColumn(base, plan.to.floorY, openingHeight));
 }
 
 function bridgeGeometry(plan: TemplatePlacement): Geometry {
@@ -293,7 +297,10 @@ function stairGeometry(plan: TemplatePlacement): Geometry {
     connectors: [connector(plan, plan.edge.id, visual, flat, 'both', true)],
     writes: supportWrite(flat, visual),
     walkCells: flat.map((cell) => ({ ...cell, y: cell.y + 1 })),
-    doorCells: doorCells(plan),
+    doorCells: doorCells(plan, lanes.map((lane) => {
+      const end = lane.at(-1) as GridPoint;
+      return { ...end, y: end.y + 1 };
+    })),
   };
 }
 
@@ -576,7 +583,17 @@ function makeTemplate(
   predicate: ConnectionTemplate['applies'],
   baseBuild: GeometryBuilder,
 ): ConnectionTemplate & { build: GeometryBuilder } {
-  const build: GeometryBuilder = (plan) => applyCovered(plan, baseBuild(plan));
+  const build: GeometryBuilder = (plan) => {
+    const effective = withOpeningHeight(plan);
+    const geometry = applyCovered(effective, baseBuild(effective));
+    return {
+      ...geometry,
+      connectors: geometry.connectors.map((item) =>
+        item.lockId !== undefined || item.shortcut !== undefined
+          ? { ...item, doorCells: geometry.doorCells.map((cell) => ({ ...cell })) }
+          : item),
+    };
+  };
   return {
     id,
     applies: predicate,
@@ -689,6 +706,7 @@ export function placeTemplate(
   template: ConnectionTemplate & { build: GeometryBuilder },
   placement: TemplatePlacement,
 ): PlacedConnection {
+  placement = withOpeningHeight(placement);
   const geometry = template.build(placement);
   const cells = geometryCells(placement, geometry);
   const portCells = new Set<string>();
@@ -736,18 +754,16 @@ export function placeTemplate(
     if (current === undefined || top.y > current.y) solidTops.set(key, top);
   }
   const solidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
-  // A door is a filled column: its single standing face is the guaranteed top
-  // at `floorY + max(DOOR_LAYERS, HEADROOM)` (2-A).
-  const doorHeight = Math.max(DOOR_LAYERS, headroomLayers(placement.agent, placement.units));
+  // A door is a filled column: its standing face is the actual shared column top.
   let doorSurfaces: CoarseSurface[] = [];
   if (geometry.doorCells.length > 0) {
     const columns = new Map<string, GridPoint>();
     for (const cell of geometry.doorCells) {
-      if (cell.y < placement.to.floorY) continue;
       const key = `${cell.x},${cell.z}`;
       const current = columns.get(key);
-      const base = { x: cell.x, y: cell.y + doorHeight, z: cell.z };
-      if (current === undefined || base.y < current.y) columns.set(key, base);
+      if (current === undefined || cell.y >= current.y) {
+        columns.set(key, { x: cell.x, y: cell.y + 1, z: cell.z });
+      }
     }
     doorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
   }
@@ -786,7 +802,7 @@ export function placeTemplate(
   for (const connector of geometry.connectors) {
     if (connector.kind === 'ladder' || connector.kind === 'shaft') addColumns(connector.kind, connector.cells, 0);
   }
-  addColumns('door', geometry.doorCells, 1, (base) => base + doorHeight);
+  addColumns('door', geometry.doorCells, 1);
   const bounds = {
     min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
     max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
@@ -854,8 +870,13 @@ export function instantiatePlacedConnection(placed: PlacedConnection, grid: Voxe
 }
 
 /** Rebuild the cached geometry when R3-4 changes a template's covered variant. */
-export function connectionWithCoverage(placed: PlacedConnection, covered: boolean): PlacedConnection {
-  if (placed.covered === covered && placed.placement.covered === covered) return placed;
+export function connectionWithCoverage(
+  placed: PlacedConnection,
+  covered: boolean,
+  openingHeight = placed.placement.openingHeight,
+): PlacedConnection {
+  if (placed.covered === covered && placed.placement.covered === covered &&
+    placed.placement.openingHeight === openingHeight) return placed;
   const template = placed.template as ConnectionTemplate & { build: GeometryBuilder };
-  return placeTemplate(template, { ...placed.placement, covered });
+  return placeTemplate(template, { ...placed.placement, covered, openingHeight });
 }

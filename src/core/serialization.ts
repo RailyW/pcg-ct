@@ -410,7 +410,7 @@ export function validateLayout(input: unknown): DioramaLayout {
   const connectors = readArray(source.connectors, 'layout.connectors').map((value, index): Connector => {
     const path = `layout.connectors[${index}]`;
     const connector = readRecord(value, path, [
-      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'lockId', 'shortcut',
+      'id', 'edgeId', 'kind', 'from', 'to', 'cells', 'dir', 'traversal', 'covered', 'endpoints', 'doorCells', 'lockId', 'shortcut',
     ]);
     const id = readString(connector.id, `${path}.id`);
     const edgeId = readString(connector.edgeId, `${path}.edgeId`);
@@ -435,6 +435,9 @@ export function validateLayout(input: unknown): DioramaLayout {
       assertCellInside(upper, dims, `${path}.endpoints.upper`);
       endpoints = { lower, upper };
     }
+    const doorCells = connector.doorCells === undefined
+      ? undefined
+      : readCells(connector.doorCells, dims, `${path}.doorCells`);
     const lockId = connector.lockId === undefined ? undefined : readString(connector.lockId, `${path}.lockId`);
     let shortcut: Connector['shortcut'];
     if (connector.shortcut !== undefined) {
@@ -447,6 +450,7 @@ export function validateLayout(input: unknown): DioramaLayout {
     return {
       id, edgeId, kind, from, to, cells, dir, traversal, covered,
       ...(endpoints === undefined ? {} : { endpoints }),
+      ...(doorCells === undefined ? {} : { doorCells }),
       ...(lockId === undefined ? {} : { lockId }),
       ...(shortcut === undefined ? {} : { shortcut }),
     };

@@ -6,6 +6,16 @@ const DEFAULT_STEP_LAYERS = Math.ceil(DEFAULT_AGENT_SPEC.stepHeight / DEFAULT_UN
 
 export const DOOR_LAYERS = 4;
 
+/** Every voxel in one door column, from its standable base to the opening top. */
+export function doorColumn(base: GridPoint, targetFloorY: number, openingHeight: number): GridPoint[] {
+  const top = targetFloorY + openingHeight - 1;
+  return Array.from({ length: Math.max(0, top - base.y + 1) }, (_, offset) => ({
+    x: base.x,
+    y: base.y + offset,
+    z: base.z,
+  }));
+}
+
 function horizontalDistance(left: GridPoint, right: GridPoint): number {
   return Math.abs(left.x - right.x) + Math.abs(left.z - right.z);
 }
@@ -64,6 +74,9 @@ export function shortcutDoorCells(
   stepLayers = DEFAULT_STEP_LAYERS,
   parts: readonly Connector[] = [connector],
 ): GridPoint[] {
+  // Generated connectors carry the exact template output. The derivation below
+  // remains only for legacy/hand-authored layouts without that metadata.
+  if (connector.doorCells !== undefined) return connector.doorCells.map((cell) => ({ ...cell }));
   const target = zones.find((zone) => zone.id === connector.to);
   if (target !== undefined) {
     const sources = parts.length > 0 ? parts : [connector];
@@ -76,18 +89,10 @@ export function shortcutDoorCells(
         .map((cell) => ({ ...cell })),
       ...ports,
     ];
-    return bases.flatMap((base) => Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
-      x: base.x,
-      y: base.y + offset,
-      z: base.z,
-    })));
+    return bases.flatMap((base) => doorColumn(base, target.floorY, DOOR_LAYERS));
   }
   const base = shortcutDoorBase(connector, zones, stepLayers);
-  return base === undefined ? [] : Array.from({ length: DOOR_LAYERS }, (_, offset) => ({
-    x: base.x,
-    y: base.y + offset,
-    z: base.z,
-  }));
+  return base === undefined ? [] : doorColumn(base, base.y, DOOR_LAYERS);
 }
 
 export function isKeyPickupCell(cell: GridPoint, keyMarker: Marker): boolean {

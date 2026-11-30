@@ -28,6 +28,16 @@ export interface CoarseDecisions {
   covered: Set<string>;
 }
 
+export function connectionOpeningHeight(
+  ctx: GenContext,
+  choice: ZoneEnclosureChoice,
+  covered: boolean,
+): number {
+  if (covered || choice.kind === 'hall') return headroomLayers(ctx.agent);
+  if (choice.kind === 'courtyard') return Math.max(DOOR_LAYERS, choice.wallHeight);
+  return DOOR_LAYERS;
+}
+
 export interface EnclosureVoxelWrite {
   cell: GridPoint;
   kind: 'wall' | 'door';
@@ -84,28 +94,7 @@ export function enclosureVoxelWrites(
     }
   }
   for (const connection of ctx.connections.values()) {
-    const zone = ctx.zones.find((candidate) => candidate.id === connection.placement.edge.to);
-    if (zone === undefined || connection.doorCells.length === 0) continue;
-    const decision = decisions.get(zone.id) ?? { kind: zone.enclosure, wallHeight: 0 };
-    const height = Math.max(
-      DOOR_LAYERS,
-      decision.kind === 'courtyard'
-        ? decision.wallHeight
-        : decision.kind === 'none'
-          ? DOOR_LAYERS
-          : headroom,
-    );
-    const columns = new Map<string, GridPoint>();
-    for (const cell of connection.doorCells) {
-      const key = `${cell.x},${cell.z}`;
-      const current = columns.get(key);
-      if (current === undefined || cell.y < current.y) columns.set(key, cell);
-    }
-    for (const base of columns.values()) {
-      for (let offset = 0; offset < height; offset += 1) {
-        writes.push({ cell: { x: base.x, y: base.y + offset, z: base.z }, kind: 'door' });
-      }
-    }
+    for (const cell of connection.doorCells) writes.push({ cell, kind: 'door' });
   }
   return writes;
 }
@@ -699,7 +688,8 @@ export function buildCoarseWorld(
   const connections = new Map<string, PlacedConnection>();
   for (const placed of ctx.connections.values()) {
     const covered = decisions.covered.has(placed.placement.edge.id);
-    const effective = connectionWithCoverage(placed, covered);
+    const openingHeight = connectionOpeningHeight(ctx, choiceFor(placed.placement.to), covered);
+    const effective = connectionWithCoverage(placed, covered, openingHeight);
     connections.set(effective.placement.edge.id, effective);
     addCoarseConnection(world, effective, covered, enclosedZones, options.connectionCache);
   }

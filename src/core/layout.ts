@@ -101,6 +101,7 @@ export interface Connector {
   id: string;
   edgeId: string;
   kind: ConnectorKind;
+  /** Mission-edge owners; a horizontal part need not itself connect both Zones. */
   from: string;
   to: string;
   cells: GridPoint[];
@@ -110,6 +111,8 @@ export interface Connector {
   covered: boolean;
   /** Template-provided standable endpoints for ladder/shaft traversal. */
   endpoints?: { lower: GridPoint; upper: GridPoint };
+  /** Exact door-column output on the primary locked/shortcut connector. */
+  doorCells?: GridPoint[];
   lockId?: string;
   shortcut?: { opensFrom: string };
 }
