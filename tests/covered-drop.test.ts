@@ -14,7 +14,7 @@ import {
   type PlacedConnection,
   type TemplatePlacement,
 } from '../src/generation';
-import { buildTraversalGraph, cellKey, flood } from '../src/validation';
+import { buildTraversalGraph, cellKey, flood, supercoverColumns } from '../src/validation';
 import type { ValidationScene } from '../src/validation';
 import { headroomLayers, stackGapLayers } from '../src/validation/physics';
 
@@ -166,4 +166,31 @@ describe('F-1 covered drop front clearance', () => {
       expectLowSideCannotEnterHigh('stackDrop', delta);
     });
   }
+
+  it.each(['dropLedge', 'stackDrop'] as const)('%s reserves the entire supercover corridor without writing it', (templateId) => {
+    const { placed, scene, sources } = fixture(templateId, templateId === 'dropLedge' ? 4 : 5);
+    const drop = scene.connectors.find((connector) => connector.kind === 'drop');
+    if (drop === undefined) throw new Error('Missing drop connector.');
+    const targets = drop.cells.slice(sources.length);
+    const corridor = new Set<string>();
+    for (let lane = 0; lane < sources.length; lane += 1) {
+      const source = sources[lane] as GridPoint;
+      const target = targets[lane] as GridPoint;
+      for (const { x, z } of supercoverColumns(source, target)) {
+        if (x === source.x && z === source.z) continue;
+        for (let y = target.y; y < source.y + HEADROOM + 1; y += 1) corridor.add(`${x},${y},${z}`);
+      }
+    }
+    if (templateId === 'stackDrop') {
+      expect(sources.every((source, lane) => source.x === (targets[lane] as GridPoint).x && source.z === (targets[lane] as GridPoint).z)).toBe(true);
+      expect(corridor.size).toBe(0);
+      return;
+    }
+    expect(corridor.size).toBeGreaterThan(0);
+    for (const key of corridor) {
+      const [x, y, z] = key.split(',').map(Number) as [number, number, number];
+      expect(placed.cellKeys.has(key), `corridor cell ${key} outside footprint`).toBe(true);
+      expect(scene.grid.get({ x, y, z }), `corridor cell ${key} was written`).toBe('empty');
+    }
+  });
 });

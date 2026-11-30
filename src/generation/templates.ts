@@ -425,6 +425,7 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
   for (const cell of geometry.walkCells) {
     for (let offset = 0; offset < headroom; offset += 1) add({ ...cell, y: cell.y + offset });
   }
+  for (const cell of dropCorridorCells(plan, geometry)) add(cell);
   for (const port of [plan.fromPort, plan.toPort]) {
     for (const cell of port.inside) {
       for (let offset = 0; offset < headroom; offset += 1) add({ ...cell, y: cell.y + offset });
