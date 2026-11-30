@@ -16,12 +16,12 @@
     "reports": [
       {
         "visits": 20000,
-        "frontierDomainEmpty": 10935,
-        "completeCandidatesEmpty": 28,
+        "frontierDomainEmpty": 10835,
+        "completeCandidatesEmpty": 22,
         "rejections": {
           "isolation": 0,
-          "occupied": 303,
-          "noTemplate": 24
+          "occupied": 69,
+          "noTemplate": 0
         }
       },
       {
@@ -37,12 +37,12 @@
     ],
     "total": {
       "visits": 20014,
-      "frontierDomainEmpty": 10938,
-      "completeCandidatesEmpty": 28,
+      "frontierDomainEmpty": 10838,
+      "completeCandidatesEmpty": 22,
       "rejections": {
         "isolation": 0,
-        "occupied": 303,
-        "noTemplate": 24
+        "occupied": 69,
+        "noTemplate": 0
       }
     }
   },
@@ -52,7 +52,7 @@
       {
         "index": 1,
         "status": "pattern-shortcut",
-        "visits": 6366
+        "visits": 6342
       },
       {
         "index": 2,
@@ -62,13 +62,13 @@
     ],
     "reports": [
       {
-        "visits": 6366,
-        "frontierDomainEmpty": 3549,
-        "completeCandidatesEmpty": 9,
+        "visits": 6342,
+        "frontierDomainEmpty": 3537,
+        "completeCandidatesEmpty": 6,
         "rejections": {
           "isolation": 0,
-          "occupied": 111,
-          "noTemplate": 6
+          "occupied": 27,
+          "noTemplate": 0
         }
       },
       {
@@ -77,19 +77,19 @@
         "completeCandidatesEmpty": 1,
         "rejections": {
           "isolation": 0,
-          "occupied": 6,
+          "occupied": 3,
           "noTemplate": 0
         }
       }
     ],
     "total": {
-      "visits": 6443,
-      "frontierDomainEmpty": 3583,
-      "completeCandidatesEmpty": 10,
+      "visits": 6419,
+      "frontierDomainEmpty": 3571,
+      "completeCandidatesEmpty": 7,
       "rejections": {
         "isolation": 0,
-        "occupied": 117,
-        "noTemplate": 6
+        "occupied": 30,
+        "noTemplate": 0
       }
     }
   },
@@ -105,23 +105,23 @@
     "reports": [
       {
         "visits": 3859,
-        "frontierDomainEmpty": 2044,
-        "completeCandidatesEmpty": 9,
+        "frontierDomainEmpty": 2045,
+        "completeCandidatesEmpty": 8,
         "rejections": {
           "isolation": 0,
-          "occupied": 42,
-          "noTemplate": 2
+          "occupied": 30,
+          "noTemplate": 0
         }
       }
     ],
     "total": {
       "visits": 3859,
-      "frontierDomainEmpty": 2044,
-      "completeCandidatesEmpty": 9,
+      "frontierDomainEmpty": 2045,
+      "completeCandidatesEmpty": 8,
       "rejections": {
         "isolation": 0,
-        "occupied": 42,
-        "noTemplate": 2
+        "occupied": 30,
+        "noTemplate": 0
       }
     }
   }

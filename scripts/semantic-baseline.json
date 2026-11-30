@@ -1,7 +1,7 @@
 [
   {
     "seed": "exp-0",
-    "ms": 445,
+    "ms": 421,
     "visits": 33,
     "attempts": [
       {
@@ -11,6 +11,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 103,
+      "solidify": 1,
+      "realize": 31,
+      "enclose": 1,
+      "markers": 1,
+      "validate": 143
+    },
     "assignment": [
       [
         "zone_000",
@@ -189,7 +197,7 @@
   },
   {
     "seed": "exp-1",
-    "ms": 2066,
+    "ms": 832,
     "visits": 1780,
     "attempts": [
       {
@@ -199,6 +207,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 677,
+      "solidify": 0,
+      "realize": 21,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 108
+    },
     "assignment": [
       [
         "zone_000",
@@ -357,7 +373,7 @@
   },
   {
     "seed": "exp-2",
-    "ms": 368,
+    "ms": 240,
     "visits": 132,
     "attempts": [
       {
@@ -367,6 +383,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 114,
+      "solidify": 0,
+      "realize": 22,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 79
+    },
     "assignment": [
       [
         "zone_000",
@@ -535,7 +559,7 @@
   },
   {
     "seed": "exp-3",
-    "ms": 200,
+    "ms": 211,
     "visits": 40,
     "attempts": [
       {
@@ -545,6 +569,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 62,
+      "solidify": 0,
+      "realize": 24,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 83
+    },
     "assignment": [
       [
         "zone_000",
@@ -730,16 +762,24 @@
   },
   {
     "seed": "exp-4",
-    "ms": 251,
-    "visits": 116,
+    "ms": 183,
+    "visits": 32,
     "attempts": [
       {
         "index": 1,
         "status": "ok",
-        "visits": 116,
+        "visits": 32,
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 34,
+      "solidify": 0,
+      "realize": 28,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 93
+    },
     "assignment": [
       [
         "zone_000",
@@ -761,13 +801,13 @@
       ],
       [
         "zone_003",
-        1,
+        0,
         13,
         22
       ],
       [
         "zone_004",
-        0,
+        1,
         22,
         13
       ],
@@ -780,12 +820,12 @@
       [
         "zone_006",
         3,
-        22,
+        13,
         13
       ],
       [
         "zone_007",
-        2,
+        3,
         22,
         4
       ],
@@ -798,13 +838,13 @@
       [
         "zone_009",
         3,
-        13,
-        13
+        22,
+        22
       ],
       [
         "zone_010",
         3,
-        22,
+        13,
         22
       ],
       [
@@ -877,8 +917,7 @@
     "covered": [
       "edge_008_oneWay",
       "edge_013_oneWay",
-      "edge_shortcut_zone_006_zone_010",
-      "edge_shortcut_zone_009_zone_012"
+      "edge_shortcut_zone_006_zone_012"
     ],
     "coarse": {
       "isolated": true,
@@ -896,11 +935,11 @@
       ]
     },
     "degradations": [],
-    "hash": "26148fef1815ffee4c946e39acb210ca1560298935b08dc75f95947891b6bb65"
+    "hash": "4d654dfefb22942947584cf62bfe7b6f9b12c12300d771ad5013302645a68a9d"
   },
   {
     "seed": "exp-5",
-    "ms": 34775,
+    "ms": 8262,
     "visits": 14,
     "attempts": [
       {
@@ -916,6 +955,14 @@
         "degradation": "shortcutLoop"
       }
     ],
+    "timings": {
+      "embed": 8137,
+      "solidify": 2,
+      "realize": 21,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 87
+    },
     "assignment": [
       [
         "zone_000",
@@ -1061,13 +1108,13 @@
   },
   {
     "seed": "exp-6",
-    "ms": 9577,
+    "ms": 2648,
     "visits": 77,
     "attempts": [
       {
         "index": 1,
         "status": "pattern-shortcut",
-        "visits": 6366,
+        "visits": 6342,
         "degradation": null
       },
       {
@@ -1077,6 +1124,14 @@
         "degradation": "shortcutLoop"
       }
     ],
+    "timings": {
+      "embed": 2492,
+      "solidify": 0,
+      "realize": 31,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 96
+    },
     "assignment": [
       [
         "zone_000",
@@ -1243,7 +1298,7 @@
   },
   {
     "seed": "exp-7",
-    "ms": 124,
+    "ms": 110,
     "visits": 7,
     "attempts": [
       {
@@ -1253,6 +1308,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 11,
+      "solidify": 0,
+      "realize": 3,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 79
+    },
     "assignment": [
       [
         "zone_000",
@@ -1356,7 +1419,7 @@
   },
   {
     "seed": "exp-8",
-    "ms": 5306,
+    "ms": 1651,
     "visits": 3859,
     "attempts": [
       {
@@ -1366,6 +1429,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 1461,
+      "solidify": 0,
+      "realize": 21,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 141
+    },
     "assignment": [
       [
         "zone_000",
@@ -1535,7 +1606,7 @@
   },
   {
     "seed": "exp-9",
-    "ms": 188,
+    "ms": 122,
     "visits": 8,
     "attempts": [
       {
@@ -1545,6 +1616,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 11,
+      "solidify": 0,
+      "realize": 7,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 84
+    },
     "assignment": [
       [
         "zone_000",
@@ -1651,7 +1730,7 @@
   },
   {
     "seed": "v2-smoke",
-    "ms": 374,
+    "ms": 325,
     "visits": 193,
     "attempts": [
       {
@@ -1661,6 +1740,14 @@
         "degradation": null
       }
     ],
+    "timings": {
+      "embed": 150,
+      "solidify": 1,
+      "realize": 22,
+      "enclose": 0,
+      "markers": 0,
+      "validate": 131
+    },
     "assignment": [
       [
         "zone_000",
