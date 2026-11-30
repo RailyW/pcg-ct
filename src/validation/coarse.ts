@@ -554,12 +554,16 @@ export class CoarseWorld {
         created.push(...this.addEdge(node.id, other.id, 1, 'walk', false));
         created.push(...this.addEdge(other.id, node.id, 1, 'walk', false));
       }
+      const apertureAllowed = this.apertureAllows(node, other) && this.apertureAllows(other, node);
+      const forwardHeight = apertureAllowed && !other.enclosed && this.jumpHeightAllowed(node, other);
+      const backwardHeight = apertureAllowed && !node.enclosed && this.jumpHeightAllowed(other, node);
+      if (!forwardHeight && !backwardHeight) return;
       const distance = coarseJumpDistance(node, other);
       if (distance < 2 || distance > this.maxJumpReach) return;
-      if (this.jumpAllowed(node, other, distance)) {
+      if (forwardHeight && this.jumpReachAllowed(node, other, distance)) {
         created.push(...this.addEdge(node.id, other.id, distance, 'jump', false));
       }
-      if (this.jumpAllowed(other, node, distance)) {
+      if (backwardHeight && this.jumpReachAllowed(other, node, distance)) {
         created.push(...this.addEdge(other.id, node.id, distance, 'jump', false));
       }
     };
@@ -584,13 +588,14 @@ export class CoarseWorld {
     return left.edgeId !== undefined && left.edgeId === right.edgeId;
   }
 
-  private jumpAllowed(from: CoarseNode, to: CoarseNode, distance: number): boolean {
-    if (to.enclosed || !this.apertureAllows(from, to) || !this.apertureAllows(to, from)) return false;
+  private jumpHeightAllowed(from: CoarseNode, to: CoarseNode): boolean {
     const rise = to.y - from.y;
     const drop = from.y - to.y;
-    if (rise > this.agent.jumpLayers) return false;
-    if (drop > this.agent.maxDropLayers) return false;
-    return distance <= reach(Math.max(0, drop), this.agent, this.units);
+    return rise <= this.agent.jumpLayers && drop <= this.agent.maxDropLayers;
+  }
+
+  private jumpReachAllowed(from: CoarseNode, to: CoarseNode, distance: number): boolean {
+    return distance <= reach(Math.max(0, from.y - to.y), this.agent, this.units);
   }
 
   private apertureAllows(node: CoarseNode, other: CoarseNode): boolean {

@@ -7,6 +7,7 @@ import { CoarseWorld } from '../validation/coarse';
 import type { CoarseCheckpoint } from '../validation/coarse';
 import {
   BASE_FLOOR,
+  GUTTER,
   PLOT_SIZE,
   PLOT_STRIDE,
   createConnectionTemplates,
@@ -623,6 +624,36 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     return true;
   };
 
+  const boxesOverlap = (
+    left: PlacedConnection['aabb'],
+    right: PlacedConnection['aabb'],
+  ): boolean => left.min.x < right.max.x && left.max.x > right.min.x &&
+    left.min.y < right.max.y && left.max.y > right.min.y &&
+    left.min.z < right.max.z && left.max.z > right.min.z;
+  const slotVolume = (slot: EmbedSlot): PlacedConnection['aabb'] => {
+    const floorY = BASE_FLOOR + slot.tier * ctx.params.heightStepLayers;
+    return {
+      min: { x: slot.column.minX, y: 0, z: slot.column.minZ },
+      max: { x: slot.column.minX + PLOT_SIZE, y: floorY + headroomLayers(ctx.agent), z: slot.column.minZ + PLOT_SIZE },
+    };
+  };
+  const templateEnvelope = (left: EmbedSlot, right: EmbedSlot): PlacedConnection['aabb'] => {
+    const low = Math.min(left.tier, right.tier) * ctx.params.heightStepLayers + BASE_FLOOR;
+    const high = Math.max(left.tier, right.tier) * ctx.params.heightStepLayers + BASE_FLOOR;
+    return {
+      min: {
+        x: Math.min(left.column.minX, right.column.minX) - GUTTER,
+        y: low - 1,
+        z: Math.min(left.column.minZ, right.column.minZ) - GUTTER,
+      },
+      max: {
+        x: Math.max(left.column.minX, right.column.minX) + PLOT_SIZE + GUTTER,
+        y: high + headroomLayers(ctx.agent) + 1,
+        z: Math.max(left.column.minZ, right.column.minZ) + PLOT_SIZE + GUTTER,
+      },
+    };
+  };
+
   const structuralDomainFor = (
     node: MissionNode,
     inherited?: StructuralDomain,
@@ -648,7 +679,38 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
     const nodeSlots = inherited?.slots ?? (assignedSlots.length === 0
       ? slots
       : slots.filter((slot) => assignedSlots.every((other) => sameColumn(slot, other) || adjacent(slot, other))));
+    const latestNode = inherited === undefined
+      ? undefined
+      : ctx.mission.nodes.find((candidate) => state.depths.get(candidate.id) === state.assignment.size);
+    const latestSlot = latestNode === undefined ? undefined : state.assignment.get(latestNode.id);
+    const latestVolume = latestSlot === undefined ? undefined : slotVolume(latestSlot);
+    const latestConnections = latestNode === undefined
+      ? []
+      : [...state.connections.values()].filter((connection) =>
+        connection.placement.edge.from === latestNode.id || connection.placement.edge.to === latestNode.id);
+    const newNeighbour = latestNode !== undefined && (incident.get(node.id) as MissionEdge[])
+      .some((edge) => (edge.from === node.id ? edge.to : edge.from) === latestNode.id);
+    const needsRecheck = (slot: EmbedSlot): boolean => {
+      if (latestSlot === undefined || latestVolume === undefined || newNeighbour) return true;
+      if (slot.column === latestSlot.column && Math.abs(slot.tier - latestSlot.tier) <= tierWindow) return true;
+      const candidateVolume = slotVolume(slot);
+      if (latestConnections.some((connection) => boxesOverlap(connection.aabb, candidateVolume))) return true;
+      for (const other of assignedSlots) {
+        const envelope = templateEnvelope(slot, other);
+        if (boxesOverlap(latestVolume, envelope) ||
+          latestConnections.some((connection) => boxesOverlap(connection.aabb, envelope))) return true;
+      }
+      return false;
+    };
     for (const slot of nodeSlots) {
+      if (!needsRecheck(slot)) {
+        domain.push(slot);
+        if (stopAfter !== undefined && domain.length > stopAfter) {
+          complete = false;
+          break;
+        }
+        continue;
+      }
       const tiers = state.columnTiers.get(slot.column);
       let rejected = false;
       if (tiers !== undefined) {
