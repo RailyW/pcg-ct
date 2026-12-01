@@ -84,6 +84,27 @@ function shortcutWorld(longLeg: number): CoarseWorld {
 const SHORTCUT: MissionEdge = { id: 's', from: 'a', to: 'b', kind: 'shortcut', opensFrom: 'a' };
 const SHORTCUT_CTX: Pick<GenContext, 'mission'> = { mission: { nodes: [], edges: [SHORTCUT] } };
 
+function jumpEdges(world: CoarseWorld, from: string): string[] {
+  return world.edgesFrom(from)
+    .filter((edge) => edge.kind === 'jump')
+    .map((edge) => edge.to);
+}
+
+/** A courtyard standing face at x/z 10..16, plus one exterior source node. */
+function courtyard(source: CoarseNodeDraft, openings?: Array<{ x: number; z: number }>): CoarseWorld {
+  const world = new CoarseWorld(DIMS, [], AGENT);
+  world.addNode(face('zone:c', 1, 10, 10, 6, 6, {
+    kind: 'zone',
+    zoneId: 'c',
+    zoneStage: 0,
+    ...(openings === undefined
+      ? {}
+      : { wall: { top: 7, minX: 10, minZ: 10, maxX: 16, maxZ: 16, openings } }),
+  }));
+  world.addNode(source);
+  return world;
+}
+
 describe('coarse lock flood (R3-2)', () => {
   it('keeps a closed hall sealed from an exterior jump', () => {
     const world = worldWith(1);
@@ -164,6 +185,30 @@ describe('coarse lock flood (R3-2)', () => {
     expect(canCoarselyReach(floor, touching, AGENT)).toBe(true);
     expect(canCoarselyReach(floor, face('too-high', 4, 0, 0, 1, 1), AGENT)).toBe(false);
     expect(canCoarselyReach(face('too-far-down', 12, 0, 0, 1, 1), floor, AGENT)).toBe(false);
+  });
+
+  it('keeps a column below the courtyard wall top off the standing face', () => {
+    const column = { ...face('column', 1, 7, 12), kind: 'column' as const, yTop: 3 };
+    expect(jumpEdges(courtyard(column, []), 'column')).not.toContain('zone:c');
+    expect(jumpEdges(courtyard(column, undefined), 'column')).toContain('zone:c');
+  });
+
+  it('lets a column that clears the wall top jump onto the standing face', () => {
+    const column = { ...face('column', 1, 7, 12), kind: 'column' as const, yTop: 5 };
+    expect(jumpEdges(courtyard(column, []), 'column')).toContain('zone:c');
+  });
+
+  it('admits an exterior jump that coarsely reaches a perimeter opening', () => {
+    const ledge = face('ledge', 1, 17, 12);
+    expect(jumpEdges(courtyard(ledge, [{ x: 15, z: 12 }]), 'ledge')).toContain('zone:c');
+  });
+
+  it('keeps a locked-door column from acting as a courtyard opening', () => {
+    const ledge = face('ledge', 1, 17, 12);
+    // Generation removes a locked door's cells from `wall.openings`; the matching
+    // platform then has no perimeter cell it can reach.
+    expect(jumpEdges(courtyard(ledge, []), 'ledge')).not.toContain('zone:c');
+    expect(jumpEdges(courtyard(ledge, undefined), 'ledge')).toContain('zone:c');
   });
 });
 

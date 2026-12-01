@@ -82,7 +82,7 @@ function threatenedHeight(
     if (node === undefined) continue;
     if (node.ownerId === zone.id) continue;
     if (!canCoarselyReach(node, boundary, ctx.agent, DEFAULT_UNITS)) continue;
-    maximum = Math.max(maximum, node.y);
+    maximum = Math.max(maximum, node.yTop ?? node.y);
   }
   const wallHeight = Math.max(
     ctx.agent.jumpLayers + 1,

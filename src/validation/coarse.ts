@@ -40,6 +40,15 @@ export interface CoarseNodeDraft {
   enclosed?: boolean;
   /** The only horizontal side through which a covered drop source may be entered. */
   aperture?: { axis: 'x' | 'z'; sign: 1 | -1 };
+  /** Courtyard perimeter: an exterior jump may land on this face only over the wall or through an opening. */
+  wall?: {
+    /** Wall top standing layer = zone.floorY + wallHeight. */
+    top: number;
+    /** Zone AABB (outer edge of the perimeter ring). */
+    minX: number; minZ: number; maxX: number; maxZ: number;
+    /** Opening cells on the perimeter, excluding locked-door cells. */
+    openings: Array<{ x: number; z: number }>;
+  };
   zoneStage?: number;
   fromStage?: number;
   toStage?: number;
@@ -623,8 +632,8 @@ export class CoarseWorld {
         created.push(...this.addEdge(other.id, node.id, 1, 'walk', false));
       }
       const apertureAllowed = this.apertureAllows(node, other) && this.apertureAllows(other, node);
-      const forwardAllowed = apertureAllowed && !other.enclosed;
-      const backwardAllowed = apertureAllowed && !node.enclosed;
+      const forwardAllowed = apertureAllowed && !other.enclosed && this.wallAllows(node, other);
+      const backwardAllowed = apertureAllowed && !node.enclosed && this.wallAllows(other, node);
       if (!forwardAllowed && !backwardAllowed) return;
       const distance = coarseJumpDistance(node, other);
       if (distance < 2 || distance > this.maxJumpReach) return;
@@ -659,6 +668,25 @@ export class CoarseWorld {
 
   private apertureAllows(node: CoarseNode, other: CoarseNode): boolean {
     return apertureAllows(node, other);
+  }
+
+  /**
+   * A courtyard perimeter wall is solid except at its openings: an exterior jump
+   * may only land on the standing face from inside the ring, from a source tall
+   * enough to clear the wall top, or through one of the declared port openings.
+   */
+  private wallAllows(source: CoarseNode, target: CoarseNode): boolean {
+    const wall = target.wall;
+    if (wall === undefined) return true;
+    if (source.ownerId === target.ownerId) return true;
+    if (coarseHorizontalGap(source, wall) === 0) return true;
+    if ((source.yTop ?? source.y) + this.agent.jumpLayers >= wall.top) return true;
+    return wall.openings.some((cell) => canCoarselyReach(
+      source,
+      { y: target.y, minX: cell.x, minZ: cell.z, maxX: cell.x + 1, maxZ: cell.z + 1 },
+      this.agent,
+      this.units,
+    ));
   }
 
   private ensureEdge(

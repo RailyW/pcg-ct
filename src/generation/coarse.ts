@@ -214,6 +214,26 @@ function wallSegments(zone: Zone, openings: ReadonlySet<string>): WallSegment[] 
 
 export type EnclosureChoiceFor = (zone: Zone) => ZoneEnclosureChoice;
 
+/** Perimeter openings of a courtyard, excluding the columns a locked door fills. */
+function courtyardOpenings(ctx: GenContext, zone: Zone): Array<{ x: number; z: number }> {
+  const locked = new Set<string>();
+  for (const connection of ctx.connections.values()) {
+    if (connection.placement.edge.kind !== 'locked') continue;
+    for (const cell of connection.doorCells) locked.add(`${cell.x},${cell.z}`);
+  }
+  const openings: Array<{ x: number; z: number }> = [];
+  for (const connection of ctx.connections.values()) {
+    for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
+      if (port.zoneId !== zone.id) continue;
+      for (const cell of port.inside) {
+        if (locked.has(`${cell.x},${cell.z}`)) continue;
+        openings.push({ x: cell.x, z: cell.z });
+      }
+    }
+  }
+  return openings;
+}
+
 export function addCoarseZone(
   world: CoarseWorld,
   ctx: GenContext,
@@ -230,6 +250,18 @@ export function addCoarseZone(
     zoneStage: zone.stage,
     enclosed: choice.kind === 'hall',
     entrance: zone.role === 'entrance',
+    ...(choice.kind === 'courtyard'
+      ? {
+        wall: {
+          top: zone.floorY + choice.wallHeight,
+          minX: zone.aabb.min.x,
+          minZ: zone.aabb.min.z,
+          maxX: zone.aabb.max.x,
+          maxZ: zone.aabb.max.z,
+          openings: courtyardOpenings(ctx, zone),
+        },
+      }
+      : {}),
   });
   if (choice.kind === 'hall') {
     world.addNode({
