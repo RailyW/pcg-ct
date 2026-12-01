@@ -1,12 +1,12 @@
 import { Triangle, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { decodeVoxels, gridToWorld } from '../src/core';
-import type { DioramaLayout, Marker } from '../src/core';
-import { generateDiorama } from '../src/generation';
-import { buildDioramaMesh } from '../src/meshing';
-import type { MeshData } from '../src/meshing';
-import { buildTraversalGraph } from '../src/validation';
-import type { TraversalGraph } from '../src/validation';
+import { decodeVoxels, gridToWorld } from '../../src/core';
+import type { DioramaLayout, Marker } from '../../src/core';
+import { generateDiorama } from '../../src/generation';
+import { buildDioramaMesh } from '../../src/meshing';
+import type { MeshData } from '../../src/meshing';
+import { buildTraversalGraph } from '../../src/validation';
+import type { TraversalGraph } from '../../src/validation';
 
 function markerPoint(marker: Marker, layout: DioramaLayout): Vector3 {
   const point = gridToWorld(

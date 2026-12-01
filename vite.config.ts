@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
-    exclude: ['tests/scale/**', '**/node_modules/**'],
+    exclude: ['tests/scale/**', 'tests/acceptance/**', '**/node_modules/**'],
     // Keep the human-readable reporter and also record per-file durations, so
     // the slowest test files can be ranked instead of guessed (RIN-414 T4).
     reporters: ['default', 'json'],

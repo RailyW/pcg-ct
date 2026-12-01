@@ -42,6 +42,8 @@ npm run build           # 类型检查 + 生产构建
 npm run samples         # 更新 tests/godot/samples 中的 GLB 与 Layout 样例
 npm run test:godot      # 10 个通用 seed + 6 个窄楼梯 seed 的 Godot 验收
 npm run test:preview    # 真实浏览器交互、锁钥任务、资源稳定性与截图验收
+npm run test:acceptance # 多 seed 导出验收：碰撞导航、共享边导航、导航内缩
+npm run test:scale      # 大规模 seed 统计，输出 SCALE_REPORT
 ```
 
 如需查看批量种子统计和测试机器信息：
