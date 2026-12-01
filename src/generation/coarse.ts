@@ -62,33 +62,54 @@ export function enclosureVoxelWrites(
   occupied: (cell: GridPoint) => boolean = () => false,
 ): EnclosureVoxelWrite[] {
   const writes: EnclosureVoxelWrite[] = [];
-  const ports = new Set<string>();
+  // A port is a doorway, not a full-height hole: the wall above the declared
+  // opening must still be written. Skipping the whole column left a transom gap
+  // above locked doors whenever a hall's ceiling was raised to a covering zone.
+  const portOpenings = new Map<string, number>();
   for (const connection of ctx.connections.values()) {
+    const covered = connection.placement.covered === true;
     for (const port of [connection.placement.fromPort, connection.placement.toPort]) {
-      for (const cell of port.inside) ports.add(pointKey(cell));
+      const choice = decisions.get(port.zoneId) ??
+        { kind: port.zoneId === connection.placement.to.id ? connection.placement.to.enclosure : connection.placement.from.enclosure, wallHeight: 0 };
+      const opening = connectionOpeningHeight(ctx, choice, covered);
+      for (const cell of port.inside) {
+        const key = pointKey(cell);
+        portOpenings.set(key, Math.max(portOpenings.get(key) ?? 0, opening));
+      }
     }
   }
   const headroom = headroomLayers(ctx.agent);
   for (const zone of ctx.zones) {
     const decision = decisions.get(zone.id) ?? { kind: zone.enclosure, wallHeight: 0 };
     if (decision.kind === 'none') continue;
-    const wallHeight = decision.kind === 'hall' ? headroom : decision.wallHeight;
+    // A hall is a closed body in the coarse graph: walls plus roof. When an
+    // upper zone shares this footprint, its floor is the ceiling and no roof is
+    // written — but the ceiling sits at a different height, so the walls must
+    // reach it. Otherwise the exposed wall tops are standable and a player can
+    // drop into the sealed interior, which is exactly a coarse/voxel mismatch.
+    const ceiling = decision.kind === 'hall'
+      ? ctx.zones
+        .filter((other) => other.id !== zone.id &&
+          other.aabb.min.x === zone.aabb.min.x && other.aabb.min.z === zone.aabb.min.z &&
+          other.floorY > zone.floorY)
+        .reduce<number | undefined>((lowest, other) =>
+          lowest === undefined ? other.floorY : Math.min(lowest, other.floorY), undefined)
+      : undefined;
+    const wallHeight = decision.kind === 'hall'
+      ? ceiling === undefined ? headroom : Math.max(headroom, ceiling - 1 - zone.floorY)
+      : decision.wallHeight;
     for (const base of perimeterCells(zone)) {
-      if (ports.has(pointKey(base))) continue;
+      const opening = portOpenings.get(pointKey(base));
       for (let offset = 0; offset < wallHeight; offset += 1) {
+        if (opening !== undefined && offset < opening) continue;
         writes.push({ cell: { ...base, y: zone.floorY + offset }, kind: 'wall' });
       }
     }
-    if (decision.kind === 'hall') {
-      const covered = ctx.zones.some((other) => other.id !== zone.id &&
-        other.aabb.min.x === zone.aabb.min.x && other.aabb.min.z === zone.aabb.min.z &&
-        other.floorY > zone.floorY);
-      if (!covered) {
-        for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
-          for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
-            const cell = { x, y: zone.floorY + headroom, z };
-            if (!occupied(cell)) writes.push({ cell, kind: 'wall' });
-          }
+    if (decision.kind === 'hall' && ceiling === undefined) {
+      for (let z = zone.aabb.min.z; z < zone.aabb.max.z; z += 1) {
+        for (let x = zone.aabb.min.x; x < zone.aabb.max.x; x += 1) {
+          const cell = { x, y: zone.floorY + headroom, z };
+          if (!occupied(cell)) writes.push({ cell, kind: 'wall' });
         }
       }
     }
@@ -374,7 +395,11 @@ export function addCoarseConnection(
         maxZ: surface.aabb.max.z,
         fromStage,
         toStage,
-        enclosed: surface.kind === 'door' ? false : covered,
+        // A ladder/shaft column is a climbable volume that emerges from the
+        // covered body at its endpoints. Its exposed top/sides can be reached
+        // from an adjacent high surface, so it must not be marked as a closed
+        // body; doing so hid real voxel jumps onto shortcut ladders.
+        enclosed: false,
         ...(surface.kind === 'door' && gate !== undefined ? { gate } : {}),
       });
     }
