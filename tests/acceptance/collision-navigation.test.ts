@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { decodeVoxels, shortcutDoorCells } from '../src/core';
-import type { LayoutUnits } from '../src/core';
-import { generateDiorama } from '../src/generation';
-import { buildDioramaMesh } from '../src/meshing';
-import type { MeshData } from '../src/meshing';
-import type { WalkSurface } from '../src/meshing/types';
-import { buildNavigationQuads } from '../src/meshing/navigation';
-import { CollisionWorld } from '../src/app/collision-world';
-import { buildPreviewScene } from '../src/app/preview-scene';
+import { decodeVoxels, shortcutDoorCells } from '../../src/core';
+import type { LayoutUnits } from '../../src/core';
+import { generateDiorama } from '../../src/generation';
+import { buildDioramaMesh } from '../../src/meshing';
+import type { MeshData } from '../../src/meshing';
+import type { WalkSurface } from '../../src/meshing/types';
+import { buildNavigationQuads } from '../../src/meshing/navigation';
+import { CollisionWorld } from '../../src/app/collision-world';
+import { buildPreviewScene } from '../../src/app/preview-scene';
 
 interface Point3 {
   x: number;

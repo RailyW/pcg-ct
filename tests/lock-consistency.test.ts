@@ -1,65 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AGENT_SPEC } from '../src/core';
-import type { Zone } from '../src/core';
-import { generateDiorama } from '../src/generation';
-import type { CoarseReport } from '../src/generation/types';
-import { buildTraversalGraph, findLockBreaches, validationSceneFromLayout, zoneStandingFace } from '../src/validation';
+import type { DioramaParams, Zone } from '../src/core';
+import { zoneStandingFace } from '../src/validation';
 import { CoarseWorld } from '../src/validation/coarse';
+import { expectCoarseMatchesRelaxed } from './helpers/coarse-verdict';
 
-const SEEDS = ['exp-0', 'exp-2', 'exp-3', 'exp-4', 'exp-5'] as const;
+const CASES: Array<{ seed: string; overrides: Partial<DioramaParams> }> = [
+  ...['exp-0', 'exp-2', 'exp-3', 'exp-4', 'exp-5'].map((seed) => ({ seed, overrides: {} })),
+  // RIN-414 F1: these full-range seeds used to let the voxel G_max graph walk
+  // around a closed lock while the coarse flood missed the route. The
+  // regression keeps both verdicts in agreement on their exact parameters.
+  {
+    seed: 'full-range-d79bc51c-30',
+    overrides: { width: 48, depth: 41, heightLayers: 38, edgeRoughness: 0, cycleCount: 1, lockCount: 3, shortcutCount: 3, verticality: 0, tierCount: 6, heightStepLayers: 3, cliffInset: 1, connectorWidth: 1, poiCount: 3 },
+  },
+  {
+    seed: 'full-range-076c190c-96',
+    overrides: { width: 27, depth: 41, heightLayers: 33, edgeRoughness: 0, cycleCount: 5, lockCount: 2, shortcutCount: 3, verticality: 3, tierCount: 5, heightStepLayers: 3, cliffInset: 0, connectorWidth: 1, poiCount: 1 },
+  },
+  {
+    seed: 'full-range-2b2065ae-212',
+    overrides: { width: 43, depth: 48, heightLayers: 31, edgeRoughness: 1, cycleCount: 6, lockCount: 1, shortcutCount: 3, verticality: 3, tierCount: 6, heightStepLayers: 3, cliffInset: 1, connectorWidth: 1, poiCount: 2 },
+  },
+];
 
 describe('R4-3 voxel and CSG lock verdicts agree', () => {
-  it.each(SEEDS)('%s reports no bypass the CSG misses', (seed) => {
-    let coarse: CoarseReport | undefined;
-    let world: CoarseWorld | undefined;
-    const result = generateDiorama(seed, {}, {
-      onCoarseReport(report) {
-        coarse = report;
-      },
-      onCoarseWorld(candidate) {
-        world = candidate;
-      },
-    });
-    if (coarse === undefined || world === undefined) throw new Error('Generation did not report a coarse verdict.');
-    const scene = validationSceneFromLayout(result.layout);
+  it.each(CASES)('$seed reports no bypass the CSG misses', ({ seed, overrides }) => {
+    const result = expectCoarseMatchesRelaxed(seed, overrides);
     if (seed === 'exp-0') {
       expect(result.layout.connectors.some((connector) => connector.kind === 'drop' && connector.covered)).toBe(true);
     }
-    const relaxed = buildTraversalGraph(scene, 'relaxed');
-    const lockEdges = new Map(result.layout.locks.map((lock) => [
-      lock.id,
-      result.layout.connectors.find((connector) => connector.id === lock.connectorId)?.edgeId,
-    ]));
-    const connectorEdges = new Map(result.layout.connectors.map((connector) => [connector.id, connector.edgeId]));
-    const coarseNodes = [...world.nodes.values()];
-    const uncovered = [...relaxed.nodes.values()].filter((node) => !coarseNodes.some((candidate) => {
-      if (node.point.y < candidate.y || node.point.y > (candidate.yTop ?? candidate.y) ||
-        node.point.x < candidate.minX || node.point.x >= candidate.maxX ||
-        node.point.z < candidate.minZ || node.point.z >= candidate.maxZ) return false;
-      const lockMatch = node.closedLocks.length === 0 || (candidate.gate?.kind === 'lock' &&
-        node.closedLocks.every((id) => lockEdges.get(id) === candidate.gate?.edgeId));
-      const shortcutMatch = node.closedShortcuts.length === 0 || (candidate.gate?.kind === 'shortcut' &&
-        node.closedShortcuts.every((id) => connectorEdges.get(id) === candidate.gate?.edgeId));
-      return lockMatch && shortcutMatch;
-    }));
-    expect(uncovered.slice(0, 20).map((node) => ({
-      point: node.point,
-      zoneId: node.zoneId,
-      connectorIds: node.connectorIds,
-      closedLocks: node.closedLocks,
-      closedShortcuts: node.closedShortcuts,
-    })), `${seed} has ${uncovered.length} G_max cells missing from the CSG`).toEqual([]);
-    const breaches = findLockBreaches(scene, relaxed);
-    for (const breach of breaches) {
-      const lock = result.layout.locks.find((candidate) => candidate.id === breach.lockId);
-      const connector = lock === undefined
-        ? undefined
-        : result.layout.connectors.find((candidate) => candidate.id === lock.connectorId);
-      const verdict = coarse.locks.find((candidate) => candidate.edgeId === connector?.edgeId);
-      expect(verdict?.violated, `${seed} ${breach.lockId} at ${breach.to.x},${breach.to.y},${breach.to.z}`).toBe(true);
-    }
-    // The generator itself must never hand out a layout whose CSG is broken.
-    expect(coarse.isolated).toBe(true);
   }, 60_000);
 });
 

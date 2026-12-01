@@ -382,6 +382,11 @@ function stackLadderGeometry(plan: TemplatePlacement): Geometry {
     { length: high - low + 1 },
     (_, offset) => ({ x: cell.x, y: low + offset, z: cell.z }),
   ));
+  // The door column must not be written into the shaft it gates: overwriting
+  // ladder/shaft cells severed the vertical connector when the lock opened.
+  // When both stacked ports sit on the same side, the to-port's outside is the
+  // shaft column, so only the landing inside the Zone carries the door.
+  const ladderColumns = new Set(ladders.map((cell) => `${cell.x},${cell.z}`));
   const writes = supportWrite(ladders, visual);
   if (visual === 'shaft') {
     const vector = directionVector(plan.fromPort.side);
@@ -407,7 +412,7 @@ function stackLadderGeometry(plan: TemplatePlacement): Geometry {
       ...plan.fromPort.outside.map((cell) => ({ ...cell, y: low })),
       ...plan.toPort.outside.map((cell) => ({ ...cell, y: high })),
     ],
-    doorCells: doorCells(plan),
+    doorCells: doorCells(plan, plan.toPort.outside.filter((cell) => !ladderColumns.has(`${cell.x},${cell.z}`))),
   };
 }
 

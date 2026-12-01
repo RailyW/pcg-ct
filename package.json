@@ -14,7 +14,8 @@
     "test:godot": "node scripts/verify-godot.mjs",
     "test:preview": "node scripts/verify-preview.mjs",
     "typecheck": "tsc --noEmit",
-    "test:scale": "vitest run --config vitest.scale.config.ts"
+    "test:scale": "vitest run --config vitest.scale.config.ts",
+    "test:acceptance": "vitest run --config vitest.acceptance.config.ts"
   },
   "dependencies": {
     "lil-gui": "0.20.0",

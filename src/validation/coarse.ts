@@ -130,7 +130,12 @@ interface WalkingPlaneRuntime {
 class WalkingDistanceModel {
   private readonly planes: WalkingPlaneRuntime[];
   private readonly dimsX: number;
+  private readonly dimsZ: number;
   private readonly gridSize: number;
+  private readonly stepLayers: number;
+  /** Connector declarations merged across planes; they describe the same edge. */
+  private readonly connectors: ReadonlyMap<string, CoarsePlaneConnector>;
+  private readonly attachmentCount: number;
   private readonly attachmentPlanes = new Map<string, number>();
 
   public constructor(
@@ -139,9 +144,18 @@ class WalkingDistanceModel {
     headroom: number,
     dimsX: number,
     dimsZ: number,
+    stepLayers: number,
   ) {
     this.dimsX = dimsX;
+    this.dimsZ = dimsZ;
     this.gridSize = dimsX * dimsZ;
+    this.stepLayers = stepLayers;
+    const connectorRegistry = new Map<string, CoarsePlaneConnector>();
+    for (const plane of planes) {
+      for (const connector of plane.connectors ?? []) connectorRegistry.set(connector.id, connector);
+    }
+    this.connectors = connectorRegistry;
+    this.attachmentCount = planes.reduce((sum, plane) => sum + plane.attachments.length, 0);
     this.planes = planes.map((plane) => {
       const cells: Array<CoarseWalkingCell | undefined> = new Array(dimsX * dimsZ);
       for (const cell of plane.cells) cells[cell.x + dimsX * cell.z] = cell;
@@ -216,35 +230,59 @@ class WalkingDistanceModel {
     const cached = plane.cache.get(from);
     if (cached !== undefined) return cached;
     const source = plane.attachmentsById.get(from) as CoarsePlaneAttachment;
-    const distances = new Int32Array(this.gridSize);
+    // Walking distance spans height planes: the voxel graph lets a capsule step
+    // between horizontally adjacent standing cells up to `stepLayers` apart
+    // (base terrain to a raised Zone floor included), so the distance model must
+    // take the same steps. Flooding one plane at a time overestimated every
+    // route that steps down to the base and back up (RIN-414 F3).
+    const stride = this.gridSize;
+    const distances = new Int32Array(stride * this.planes.length);
     distances.fill(-1);
-    let remaining = plane.attachments.length - 1;
+    let remaining = this.attachmentCount - 1;
     const result = new Map<string, number>();
     const sourceCode = source.x + this.dimsX * source.z;
     if (plane.blocked[sourceCode] === 0) {
-      const queue = [sourceCode];
-      distances[sourceCode] = 0;
+      const startNode = index * stride + sourceCode;
+      const queue = [startNode];
+      distances[startNode] = 0;
       for (let cursor = 0; cursor < queue.length; cursor += 1) {
-        const code = queue[cursor] as number;
+        const node = queue[cursor] as number;
+        const planeIndex = Math.floor(node / stride);
+        const code = node % stride;
+        const currentPlane = this.planes[planeIndex] as WalkingPlaneRuntime;
         const x = code % this.dimsX;
         const z = Math.floor(code / this.dimsX);
-        const distance = distances[code] as number;
-        for (const attachment of plane.attachmentsByCode.get(code) ?? []) {
+        const distance = distances[node] as number;
+        for (const attachment of currentPlane.attachmentsByCode.get(code) ?? []) {
           if (attachment.id === from) continue;
           result.set(attachment.id, distance);
           remaining -= 1;
         }
         if (remaining === 0) break;
+        const currentCell = currentPlane.cells[code] as CoarseWalkingCell;
         for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
           const nextX = x + dx;
           const nextZ = z + dz;
+          if (nextX < 0 || nextZ < 0 || nextX >= this.dimsX || nextZ >= this.dimsZ) continue;
           const nextCode = nextX + this.dimsX * nextZ;
-          const currentCell = plane.cells[code] as CoarseWalkingCell;
-          const nextCell = plane.cells[nextCode];
-          if (nextCell === undefined || plane.blocked[nextCode] !== 0 || (distances[nextCode] as number) >= 0 ||
-            !this.joinable(currentCell, nextCell, plane.connectors)) continue;
-          distances[nextCode] = distance + 1;
-          queue.push(nextCode);
+          const nextCell = currentPlane.cells[nextCode];
+          if (nextCell !== undefined && currentPlane.blocked[nextCode] === 0 &&
+            (distances[planeIndex * stride + nextCode] as number) < 0 &&
+            this.joinable(currentCell, nextCell, currentPlane.connectors)) {
+            distances[planeIndex * stride + nextCode] = distance + 1;
+            queue.push(planeIndex * stride + nextCode);
+          }
+          for (let other = 0; other < this.planes.length; other += 1) {
+            if (other === planeIndex) continue;
+            const otherPlane = this.planes[other] as WalkingPlaneRuntime;
+            if (Math.abs(otherPlane.y - currentPlane.y) > this.stepLayers) continue;
+            const otherCell = otherPlane.cells[nextCode];
+            if (otherCell === undefined || otherPlane.blocked[nextCode] !== 0 ||
+              (distances[other * stride + nextCode] as number) >= 0 ||
+              !this.joinable(currentCell, otherCell, this.connectors)) continue;
+            distances[other * stride + nextCode] = distance + 1;
+            queue.push(other * stride + nextCode);
+          }
         }
       }
     }
@@ -389,6 +427,7 @@ export class CoarseWorld {
       headroomLayers(this.agent, this.units),
       this.dimsX,
       this.dimsZ,
+      Math.ceil(this.agent.stepHeight / this.units.layerHeight),
     );
   }
 

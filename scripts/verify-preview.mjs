@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -263,22 +263,26 @@ try {
   }
 
   const panelText = await evaluate("document.querySelector('.lil-gui')?.textContent ?? ''");
+  // Parameter labels are read from the source of truth rather than duplicated
+  // here, so a renamed/removed parameter cannot leave a stale expectation
+  // behind (the previous hand-maintained list still required the removed
+  // "最大补救连接数"). The TS module cannot be imported by plain Node, so the
+  // PARAMETER_LABELS object is extracted from its source text.
+  const labelsSource = readFileSync(resolve('src/app/ui/labels.zh-CN.ts'), 'utf8');
+  const parameterLabelsBlock = labelsSource.match(/export const PARAMETER_LABELS[^{]*\{([\s\S]*?)\};/);
+  if (parameterLabelsBlock === null) {
+    throw new Error('Could not locate PARAMETER_LABELS in src/app/ui/labels.zh-CN.ts.');
+  }
+  const parameterLabels = [...parameterLabelsBlock[1].matchAll(/:\s*'([^']+)'/g)].map((match) => match[1]);
+  if (parameterLabels.length === 0) {
+    throw new Error('PARAMETER_LABELS in src/app/ui/labels.zh-CN.ts parsed to an empty list.');
+  }
   const requiredLabels = [
     '预览控制',
     '中文风格预设',
     '随机种子',
     '地图参数',
-    '地图宽度（格）',
-    '地图深度（格）',
-    '高度层数',
-    '循环模式数量',
-    '钥匙门数量',
-    '近路数量',
-    '竖直叠放权重',
-    '最大高度档数',
-    '每档高差（层）',
-    '通道最大宽度（格）',
-    '最大补救连接数',
+    ...parameterLabels,
     '显示动线叠加层',
     '显示锁钥图',
     '随机换一个种子',

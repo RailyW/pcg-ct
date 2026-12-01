@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { gridToWorld } from '../src/core';
-import type { DioramaLayout, WorldPoint } from '../src/core';
-import { generateDiorama } from '../src/generation';
-import { buildDioramaMesh } from '../src/meshing';
-import type { MeshData, WalkSurface } from '../src/meshing';
-import { buildNavigationQuads } from '../src/meshing/navigation';
-import type { NavigationEdge } from '../src/meshing/navigation';
+import { gridToWorld } from '../../src/core';
+import type { DioramaLayout, WorldPoint } from '../../src/core';
+import { generateDiorama } from '../../src/generation';
+import { buildDioramaMesh } from '../../src/meshing';
+import type { MeshData, WalkSurface } from '../../src/meshing';
+import { buildNavigationQuads } from '../../src/meshing/navigation';
+import type { NavigationEdge } from '../../src/meshing/navigation';
 
 const CORNER_OFFSETS = [
   { x: 0, z: 0 },

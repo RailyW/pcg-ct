@@ -83,26 +83,21 @@ func zone_for_marker(layout: Dictionary, marker: Dictionary) -> Dictionary:
 				return zone
 	return {}
 
-func reachable_without_vertical(layout: Dictionary, entrance_zone: String, target_zone: String) -> bool:
-	var visited = {entrance_zone: true}
-	var queue = [entrance_zone]
-	var index = 0
-	while index < queue.size():
-		var current = queue[index]
-		index += 1
-		for connector in layout.connectors:
-			# Drops are vertical links and are intentionally absent from nav meshes.
-			if connector.kind == "ladder" or connector.kind == "shaft" or connector.kind == "drop":
-				continue
-			var next = ""
-			if connector.from == current:
-				next = connector.to
-			elif connector.to == current:
-				next = connector.from
-			if next != "" and not visited.has(next):
-				visited[next] = true
-				queue.append(next)
-	return visited.has(target_zone)
+# The nav mesh omits ladder/shaft/drop traversal, so only markers the capsule can
+# reach by walking are checked. The walk-only reachability is computed by the
+# Layout's own strict traversal graph and shipped next to each sample; deriving it
+# from connector kinds here was wrong, because a horizontal connector part need
+# not join both of its Zones and a bridge landing of a vertical shortcut is not a
+# walkable link between them.
+func load_walk_reachable_zones(base: String) -> Dictionary:
+	var path = "res://samples/" + base + ".navigation.json"
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary or not parsed.get("zones", null) is Array:
+		return {}
+	var zones = {}
+	for zone in parsed.zones:
+		zones[str(zone)] = true
+	return zones
 
 func walk_path(path: PackedVector3Array, radius: float, height: float) -> Dictionary:
 	var body = CharacterBody3D.new()
@@ -238,12 +233,13 @@ func verify_extras(instance: Node, layout: Dictionary) -> void:
 			if str(collision_extras.get("connectorId", "")) != str(lock.connectorId):
 				fail("Door collision connectorId differs " + collision_name)
 
-	# Horizontal shortcut doors derive from the realized connector entrance.
+	# Shortcut doors derive from the realized connector entrance. Vertical
+	# shortcuts can carry one too (their template declares doorCells), and the
+	# generated samples emit exactly one door per shortcut connector, so the index
+	# must not skip ladder/shaft/drop shortcuts.
 	var shortcut_index = 0
 	for connector in layout.connectors:
 		if not connector.has("shortcut"):
-			continue
-		if connector.kind == "ladder" or connector.kind == "shaft" or connector.kind == "drop":
 			continue
 		shortcut_index += 1
 		var door_name = "Door_Shortcut_%02d" % shortcut_index
@@ -315,6 +311,10 @@ func verify_navigation(instance: Node, layout: Dictionary, filename: String) -> 
 	if entrance_node == null or entrance_zone.is_empty():
 		fail("Cannot resolve entrance node or Zone")
 		return
+	var walk_reachable_zones = load_walk_reachable_zones(filename.trim_suffix(".glb"))
+	if walk_reachable_zones.is_empty():
+		fail("Missing walk reachability expectations " + filename)
+		return
 	var navigation_map = instance.get_world_3d().navigation_map
 	var waited = 0
 	while NavigationServer3D.map_get_iteration_id(navigation_map) == 0 and waited < 300:
@@ -331,7 +331,7 @@ func verify_navigation(instance: Node, layout: Dictionary, filename: String) -> 
 		if marker_node == null or zone.is_empty():
 			fail("Cannot resolve marker Zone " + marker.id)
 			continue
-		if not reachable_without_vertical(layout, entrance_zone.id, zone.id):
+		if not walk_reachable_zones.has(zone.id):
 			total_ladder_only += 1
 			print("LADDER_ONLY ", marker.id, " zone=", zone.id)
 			continue
