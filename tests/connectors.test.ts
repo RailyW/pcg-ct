@@ -21,11 +21,12 @@ function findConnector(kind: ConnectorKind): { layout: DioramaLayout; connector:
 }
 
 function findStackedLadder(): { layout: DioramaLayout; connector: Connector } {
-  // Fixed seed: `connector-stacked-1` was located once by scanning
-  // `connector-stacked-0..63`; its edge_002_open shaft joins zone_002 and
-  // zone_003 with identical footprints (overhang). The scan cost 20s+ per run,
-  // so the seed is pinned instead of re-scanned on every test run.
-  const layout = generateDiorama('connector-stacked-1').layout;
+  // Fixed seed: `connector-stacked-6` was located once by scanning
+  // `connector-stacked-0..23`; its edge_004_open shaft joins zone_003 (overhang)
+  // and zone_001 (ground) with identical footprints. The seed is pinned instead
+  // of re-scanned on every run; `connector-stacked-1` also qualified but took
+  // ~12s to generate, which broke the untouched 5s timeout.
+  const layout = generateDiorama('connector-stacked-6').layout;
   for (const connector of layout.connectors) {
     if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
     const from = layout.zones.find((zone) => zone.id === connector.from);
@@ -33,7 +34,7 @@ function findStackedLadder(): { layout: DioramaLayout; connector: Connector } {
     if (from !== undefined && to !== undefined &&
       from.aabb.min.x === to.aabb.min.x && from.aabb.min.z === to.aabb.min.z) return { layout, connector };
   }
-  throw new Error('Seed connector-stacked-1 no longer generates a stacked ladder.');
+  throw new Error('Seed connector-stacked-6 no longer generates a stacked ladder.');
 }
 
 function hasHeadroom(grid: VoxelGrid, point: GridPoint): boolean {
