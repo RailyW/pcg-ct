@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_AGENT_SPEC } from '../src/core';
-import type { MissionEdge } from '../src/core';
-import { enclosureRejection, shortcutsRemainEffective } from '../src/generation';
+import { DEFAULT_AGENT_SPEC, DEFAULT_UNITS, createRng } from '../src/core';
+import type { MissionEdge, Zone } from '../src/core';
+import {
+  buildCoarseWorld,
+  computeEnclosures,
+  createConnectionTemplates,
+  createGenerationContext,
+  createPort,
+  enclosureRejection,
+  placeTemplate,
+  shortcutsRemainEffective,
+  zoneCoarseId,
+} from '../src/generation';
 import type { GenContext } from '../src/generation';
 import type { CoarseGate, CoarseNodeDraft } from '../src/validation/coarse';
 import { CoarseWorld, canCoarselyReach } from '../src/validation/coarse';
@@ -222,4 +232,82 @@ describe('Q3-5 shortcut-aware enclosure minimization', () => {
     expect(enclosureRejection(shortcutWorld(10), SHORTCUT_CTX)).toBeUndefined();
     expect(enclosureRejection(shortcutWorld(3), SHORTCUT_CTX)).toBe('shortcut');
   });
+
+  it('prunes a shortcut whose coarse gain stays below two after enclose', () => {
+    const ctx = weakShortcutContext();
+    const edge = WEAK_SHORTCUT;
+    const before = coarseGain(ctx);
+    expect(before).toBeLessThan(2);
+
+    computeEnclosures(ctx);
+
+    expect(ctx.mission.edges.some((candidate) => candidate.id === edge.id)).toBe(false);
+    expect(ctx.connections.has(edge.id)).toBe(false);
+    expect(ctx.enclosureShortcutPruned).toBe(1);
+    const degradation = ctx.validation.degradations.find((candidate) => candidate.feature === 'shortcut');
+    expect(degradation).toMatchObject({ requested: 1, realized: 0 });
+    expect(degradation?.reason).toContain('removed 1 shortcut(s) whose coarse gain fell below 2');
+  });
 });
+
+const ZONE_A: Zone = {
+  id: 'a',
+  tier: 0,
+  role: 'entrance',
+  stage: 0,
+  support: 'ground',
+  enclosure: 'none',
+  floorY: 1,
+  aabb: { min: { x: 0, y: 0, z: 0 }, max: { x: 6, y: 1, z: 6 } },
+};
+const ZONE_B: Zone = {
+  id: 'b',
+  tier: 0,
+  role: 'goal',
+  stage: 0,
+  support: 'ground',
+  enclosure: 'none',
+  floorY: 1,
+  aabb: { min: { x: 9, y: 0, z: 0 }, max: { x: 15, y: 1, z: 6 } },
+};
+const WEAK_SHORTCUT: MissionEdge = { id: 'edge_shortcut_a_b', from: 'a', to: 'b', kind: 'shortcut', opensFrom: 'a' };
+
+/** Open ground between two adjacent Zones: the direct walk already beats the bridge. */
+function weakShortcutContext(): GenContext {
+  const ctx = createGenerationContext('r4-weak-shortcut', { shortcutCount: 1 });
+  ctx.zones = [ZONE_A, ZONE_B];
+  ctx.mission = { nodes: [], edges: [WEAK_SHORTCUT] };
+  ctx.missionStages = new Map([['a', 0], ['b', 0]]);
+  ctx.footprint.fill(1);
+  const template = createConnectionTemplates(AGENT).find((candidate) => candidate.id === 'bridge');
+  if (template === undefined) throw new Error('Missing bridge template.');
+  const placed = placeTemplate(template, {
+    edge: WEAK_SHORTCUT,
+    from: ZONE_A,
+    to: ZONE_B,
+    fromPort: createPort(ZONE_A, 'east', 0, 2),
+    toPort: createPort(ZONE_B, 'west', 0, 2),
+    relation: 'adjacent',
+    deltaLayers: 0,
+    direction: 'east',
+    connectorWidth: 2,
+    agent: AGENT,
+    units: DEFAULT_UNITS,
+    dims: ctx.dims,
+    rng: createRng('r4-weak-shortcut'),
+  });
+  ctx.connections.set(WEAK_SHORTCUT.id, placed);
+  return ctx;
+}
+
+function coarseGain(ctx: GenContext): number {
+  const world = buildCoarseWorld(ctx, {
+    enclosure: new Map(ctx.zones.map((zone) => [zone.id, { kind: zone.enclosure, wallHeight: 0 } as const])),
+    covered: new Set<string>(),
+  });
+  const from = zoneCoarseId('a');
+  const to = zoneCoarseId('b');
+  const before = world.walkDistance(from, to, new Set());
+  const after = world.walkDistance(from, to, new Set([WEAK_SHORTCUT.id]));
+  return after > 0 ? before / after : 0;
+}

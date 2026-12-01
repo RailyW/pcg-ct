@@ -65,6 +65,7 @@ export interface CoarseReport {
 
 export interface EnclosureReport {
   shortcutRetained: number;
+  shortcutPruned: number;
 }
 
 export interface EmbedRejectionCounts {
@@ -139,6 +140,8 @@ export interface GenContext {
   enclosureDecisions?: Map<string, { kind: Zone['enclosure']; wallHeight: number }>;
   /** Objects kept more enclosed solely to preserve every selected shortcut's gain. */
   enclosureShortcutRetained?: number;
+  /** Shortcuts dropped by `computeEnclosures` because their coarse gain fell below two. */
+  enclosureShortcutPruned?: number;
   hooks?: GenerationHooks;
   /** Node expansions used by the last embed search; observation only. */
   embedVisits: number;
