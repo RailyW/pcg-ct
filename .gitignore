@@ -4,3 +4,4 @@ dist/
 .godot/
 *.log
 .DS_Store
+test-results/
