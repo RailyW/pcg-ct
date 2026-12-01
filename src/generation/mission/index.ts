@@ -308,24 +308,22 @@ export function planMission(
   for (let step = 0; step < params.cycleCount; step += 1) {
     const requiredLocks = params.lockCount - appliedLocks;
     const budget = { lockCount: requiredLocks };
-    let candidates = [...CYCLE_PATTERNS].filter((pattern) => {
+    const candidates = [...CYCLE_PATTERNS].filter((pattern) => {
       if (pattern.id === 'lockKey') return true;
       const limit = params.patternLimits?.[pattern.id];
       return limit === undefined || appliedPatterns.filter((id) => id === pattern.id).length < limit;
     });
-    if (requiredLocks > 0) {
-      candidates = candidates.filter((pattern) => pattern.id === 'lockKey');
-    }
     const findViable = (available: readonly CyclePattern[], requireLockNext = false) => available.flatMap((pattern) => {
       const edges = graph.edges.filter((edge) => pattern.canApply(graph, edge, budget) &&
         (pattern.id !== 'lockKey' || lockCandidateSolvable(graph, edge, rng.fork(`probe_${step}_${edge.id}`))) &&
         (!requireLockNext || patternEnablesLockCandidate(graph, pattern, edge, rng.fork(`expand_${step}_${pattern.id}_${edge.id}`), params.tierCount)));
       return edges.length === 0 ? [] : [{ pattern, edges }];
     });
-    let viable = findViable(candidates);
+    let viable = findViable(
+      requiredLocks > 0 ? candidates.filter((pattern) => pattern.id === 'lockKey') : candidates,
+    );
     if (requiredLocks > 0 && viable.length === 0 && step + 1 + requiredLocks <= params.cycleCount) {
-      candidates = candidates.filter((pattern) => pattern.id !== 'lockKey');
-      viable = findViable(candidates, true);
+      viable = findViable(candidates.filter((pattern) => pattern.id !== 'lockKey'), true);
     }
     if (viable.length === 0) {
       diagnostics.push({

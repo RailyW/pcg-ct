@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { createRng, type MissionGraph } from '../src/core';
-import { CYCLE_PATTERNS, generateDiorama, planMission } from '../src/generation';
+import {
+  DEFAULT_AGENT_SPEC,
+  DEFAULT_UNITS,
+  createDioramaParams,
+  createRng,
+  type MissionGraph,
+} from '../src/core';
+import { CYCLE_PATTERNS, availableTierCount, generateDiorama, planMission } from '../src/generation';
+import { solveMissionStages } from '../src/validation';
 
 describe('Layout v2 mission smoke tests', () => {
   it('registers every required Dormans cycle pattern', () => {
@@ -15,6 +22,52 @@ describe('Layout v2 mission smoke tests', () => {
     expect(plan.graph.nodes.filter((node) => node.role === 'goal')).toHaveLength(1);
     expect(plan.graph.nodes.filter((node) => node.role === 'key')).toHaveLength(2);
     expect(new Set(plan.graph.edges.map((edge) => edge.id)).size).toBe(plan.graph.edges.length);
+  });
+
+  it('lets a non-lock pattern enable a second lock when no direct lock is solvable', () => {
+    const params = createDioramaParams();
+    const controls = {
+      cycleCount: params.cycleCount,
+      lockCount: params.lockCount,
+      tierCount: availableTierCount(params, DEFAULT_AGENT_SPEC, DEFAULT_UNITS),
+    };
+    for (const seed of ['default-6', 'default-15', 'default-16', 'default-22', 'default-26']) {
+      const plan = planMission(createRng(seed), controls);
+      const locked = plan.graph.edges.filter((edge) => edge.kind === 'locked');
+      expect(locked).toHaveLength(2);
+      expect(plan.degradations, seed).toEqual([]);
+      expect(solveMissionStages(plan.graph).reachable, seed).toBe(true);
+      expect(new Set(plan.graph.nodes.map((node) => node.id)).size, seed).toBe(plan.graph.nodes.length);
+      expect(new Set(plan.graph.edges.map((edge) => edge.id)).size, seed).toBe(plan.graph.edges.length);
+    }
+  });
+
+  it('applies no lockKey pattern when no lock is requested', () => {
+    const plan = planMission(createRng('mission-no-locks'), { cycleCount: 3, lockCount: 0, tierCount: 4 });
+    expect(plan.graph.edges.filter((edge) => edge.kind === 'locked')).toEqual([]);
+    expect(plan.appliedPatterns).not.toContain('lockKey');
+    expect(plan.diagnostics.map((diagnostic) => diagnostic.code)).not.toContain('mission-lock-budget-unmet');
+    expect(plan.degradations).toEqual([]);
+  });
+
+  it('reports an explicit shortfall when the cycle budget cannot host every lock', () => {
+    const plan = planMission(createRng('mission-short-budget'), { cycleCount: 1, lockCount: 2, tierCount: 4 });
+    expect(plan.graph.edges.filter((edge) => edge.kind === 'locked')).toHaveLength(1);
+    expect(plan.diagnostics.map((diagnostic) => diagnostic.code)).toContain('mission-lock-budget-unmet');
+    expect(plan.degradations).toEqual([expect.objectContaining({ feature: 'lock', requested: 2, realized: 1 })]);
+    expect(solveMissionStages(plan.graph).reachable).toBe(true);
+  });
+
+  it('does not apply a lock candidate that makes progression unsolvable', () => {
+    const plan = planMission(createRng('default-6'), {
+      cycleCount: 3,
+      lockCount: 2,
+      tierCount: 4,
+      patternLimits: { vista: 0, altRoute: 0, shortcutLoop: 0 },
+    });
+    expect(plan.graph.edges.filter((edge) => edge.kind === 'locked')).toHaveLength(1);
+    expect(plan.diagnostics.map((diagnostic) => diagnostic.code)).toContain('mission-lock-budget-unmet');
+    expect(solveMissionStages(plan.graph).reachable).toBe(true);
   });
 
   it('applies shortcutLoop as a three-edge arc with an independent return shortcut', () => {
