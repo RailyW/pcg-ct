@@ -679,7 +679,12 @@ export class CoarseWorld {
     const wall = target.wall;
     if (wall === undefined) return true;
     if (source.ownerId === target.ownerId) return true;
-    if (coarseHorizontalGap(source, wall) === 0) return true;
+    // Touching the ring from outside is not being inside it: only a face with
+    // positive-area overlap with the Zone footprint counts as inside or on an
+    // opening. A connector body standing against the wall must still use the
+    // opening test below.
+    if (source.minX < wall.maxX && source.maxX > wall.minX &&
+      source.minZ < wall.maxZ && source.maxZ > wall.minZ) return true;
     if ((source.yTop ?? source.y) + this.agent.jumpLayers >= wall.top) return true;
     return wall.openings.some((cell) => canCoarselyReach(
       source,

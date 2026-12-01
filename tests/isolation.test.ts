@@ -220,6 +220,17 @@ describe('coarse lock flood (R3-2)', () => {
     expect(jumpEdges(courtyard(ledge, []), 'ledge')).not.toContain('zone:c');
     expect(jumpEdges(courtyard(ledge, undefined), 'ledge')).toContain('zone:c');
   });
+
+  it('counts only a face overlapping the courtyard ring as inside it', () => {
+    // Touching the ring at x = 10 from outside is not "inside the yard".
+    const touching = face('touch', 1, 9, 12);
+    expect(jumpEdges(courtyard(touching, []), 'touch')).not.toContain('zone:c');
+    const corner = face('corner', 1, 9, 9);
+    expect(jumpEdges(courtyard(corner, []), 'corner')).not.toContain('zone:c');
+    // A face that overlaps the ring spans the wall column and is treated as inside.
+    const overlapping = face('overlap', 1, 9, 12, 2, 1);
+    expect(jumpEdges(courtyard(overlapping, []), 'overlap')).toContain('zone:c');
+  });
 });
 
 describe('Q3-5 shortcut-aware enclosure minimization', () => {
@@ -311,3 +322,88 @@ function coarseGain(ctx: GenContext): number {
   const after = world.walkDistance(from, to, new Set([WEAK_SHORTCUT.id]));
   return after > 0 ? before / after : 0;
 }
+
+function flatZone(id: string, stage: number, minX: number, minZ: number): Zone {
+  return {
+    id,
+    tier: stage,
+    role: 'normal',
+    stage,
+    support: 'ground',
+    enclosure: 'none',
+    floorY: 1,
+    aabb: { min: { x: minX, y: 0, z: minZ }, max: { x: minX + 6, y: 1, z: minZ + 6 } },
+  };
+}
+
+const COURT = flatZone('court', 1, 9, 9);
+const WEST = flatZone('west', 0, 0, 9);
+const EAST = flatZone('east', 0, 18, 9);
+const NORTH = flatZone('north', 0, 9, 0);
+const SOUTH = flatZone('south', 0, 9, 18);
+const EDGES: MissionEdge[] = [
+  { id: 'edge_in_lock', from: 'west', to: 'court', kind: 'locked', keyId: 'k1' },
+  { id: 'edge_court_east_shortcut', from: 'court', to: 'east', kind: 'shortcut', opensFrom: 'court' },
+  { id: 'edge_court_north_open', from: 'court', to: 'north', kind: 'open' },
+  { id: 'edge_court_south_oneWay', from: 'court', to: 'south', kind: 'oneWay' },
+];
+
+/** Four connections into one Zone, each punching its port through the same perimeter. */
+function courtyardContext(): GenContext {
+  const ctx = createGenerationContext('r4-courtyard-openings');
+  ctx.zones = [COURT, WEST, EAST, NORTH, SOUTH];
+  ctx.mission = { nodes: [], edges: EDGES };
+  ctx.missionStages = new Map([['court', 1], ['west', 0], ['east', 0], ['north', 0], ['south', 0]]);
+  const template = createConnectionTemplates(AGENT).find((candidate) => candidate.id === 'bridge');
+  if (template === undefined) throw new Error('Missing bridge template.');
+  const place = (
+    edge: MissionEdge,
+    from: Zone,
+    to: Zone,
+    fromSide: 'north' | 'east' | 'south' | 'west',
+    toSide: 'north' | 'east' | 'south' | 'west',
+    direction: 'north' | 'east' | 'south' | 'west',
+  ): void => {
+    ctx.connections.set(edge.id, placeTemplate(template, {
+      edge,
+      from,
+      to,
+      fromPort: createPort(from, fromSide, 0, 1),
+      toPort: createPort(to, toSide, 0, 1),
+      relation: 'adjacent',
+      deltaLayers: 0,
+      direction,
+      connectorWidth: 1,
+      agent: AGENT,
+      units: DEFAULT_UNITS,
+      dims: ctx.dims,
+      rng: createRng(`r4-courtyard-openings:${edge.id}`),
+    }));
+  };
+  place(EDGES[0] as MissionEdge, WEST, COURT, 'east', 'west', 'east');
+  place(EDGES[1] as MissionEdge, COURT, EAST, 'east', 'west', 'east');
+  place(EDGES[2] as MissionEdge, COURT, NORTH, 'north', 'south', 'north');
+  place(EDGES[3] as MissionEdge, COURT, SOUTH, 'south', 'north', 'south');
+  return ctx;
+}
+
+describe('R4-A courtyard openings', () => {
+  it('keeps every real port except the gated door column on the `to` end', () => {
+    const ctx = courtyardContext();
+    const world = buildCoarseWorld(ctx, {
+      enclosure: new Map([[COURT.id, { kind: 'courtyard', wallHeight: 3 } as const]]),
+      covered: new Set<string>(),
+    });
+    const node = world.nodes.get(zoneCoarseId(COURT.id));
+    expect(node?.wall?.top).toBe(COURT.floorY + 3);
+    const openings = (node?.wall?.openings ?? []).map((cell) => `${cell.x},${cell.z}`).sort();
+    // Locked door column at the west port, and the shortcut's `to` door, are gone;
+    // the shortcut's `from` port and the open / oneWay ports survive.
+    expect(openings).toEqual(['10,14', '10,9', '14,10']);
+    const lockedDoor = ctx.connections.get('edge_in_lock');
+    expect(lockedDoor?.doorCells.some((cell) => cell.x === 9 && cell.z === 10)).toBe(true);
+    const shortcutDoor = ctx.connections.get('edge_court_east_shortcut');
+    expect(shortcutDoor?.doorCells.some((cell) => cell.x === 18 && cell.z === 10)).toBe(true);
+    expect(shortcutDoor?.doorCells.some((cell) => cell.x === 14 && cell.z === 10)).toBe(false);
+  });
+});

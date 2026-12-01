@@ -214,11 +214,16 @@ function wallSegments(zone: Zone, openings: ReadonlySet<string>): WallSegment[] 
 
 export type EnclosureChoiceFor = (zone: Zone) => ZoneEnclosureChoice;
 
-/** Perimeter openings of a courtyard, excluding the columns a locked door fills. */
+/**
+ * Perimeter openings of a courtyard, excluding the columns a gated door fills.
+ * Both locked and shortcut doors sit only on the `to` port, so a shortcut's
+ * `from` port stays a real opening.
+ */
 function courtyardOpenings(ctx: GenContext, zone: Zone): Array<{ x: number; z: number }> {
   const locked = new Set<string>();
   for (const connection of ctx.connections.values()) {
-    if (connection.placement.edge.kind !== 'locked') continue;
+    const kind = connection.placement.edge.kind;
+    if (kind !== 'locked' && kind !== 'shortcut') continue;
     for (const cell of connection.doorCells) locked.add(`${cell.x},${cell.z}`);
   }
   const openings: Array<{ x: number; z: number }> = [];
