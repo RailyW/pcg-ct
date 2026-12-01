@@ -450,6 +450,70 @@ try {
     }
     throw new Error(`${layout.seed} has no floor cell with ${need} layers of jump clearance.`);
   };
+  // The driven route must visit every key before the goal. `criticalPath` is a
+  // post-progression entrance -> goal path and may skip the keys entirely, so
+  // rebuild the route from the strict traversal graph the game itself walks.
+  const missionRoute = async () => evaluate(`(async () => {
+    const validation = await import('/src/validation/index.ts');
+    const layout = JSON.parse(window.__DIORAMA_DEBUG__.layoutJson());
+    const cellKey = (point) => point.x + ',' + point.y + ',' + point.z;
+    const graph = validation.buildTraversalGraph(validation.validationSceneFromLayout(layout), 'strict');
+    if (graph.entranceKey === undefined) throw new Error(layout.seed + ' has no entrance node.');
+    const openLocks = new Set();
+    const segments = [];
+    let current = graph.entranceKey;
+    for (const keyId of layout.validation.progression.keyOrder) {
+      const marker = layout.markers.find((candidate) => candidate.kind === 'key' && candidate.keyId === keyId);
+      if (marker === undefined) throw new Error(layout.seed + ' has no marker for key ' + keyId + '.');
+      const target = cellKey(marker.position);
+      const path = validation.shortestPath(graph, current, target, openLocks);
+      if (path.length === 0) {
+        throw new Error(layout.seed + ' has no strict route to key ' + keyId + ' from ' + current + ' to ' + target + ' with openLocks [' + [...openLocks].join(',') + '].');
+      }
+      segments.push({ kind: 'key', keyId, to: target, path });
+      current = target;
+      const lock = layout.locks.find((candidate) => candidate.keyId === keyId);
+      if (lock === undefined) throw new Error(layout.seed + ' has no lock for key ' + keyId + '.');
+      openLocks.add(lock.id);
+    }
+    const goalMarker = layout.markers.find((candidate) => candidate.kind === 'goal');
+    if (goalMarker === undefined) throw new Error(layout.seed + ' has no goal marker.');
+    const goal = cellKey(goalMarker.position);
+    const goalPath = validation.shortestPath(graph, current, goal, openLocks);
+    if (goalPath.length === 0) {
+      throw new Error(layout.seed + ' has no strict route to goal from ' + current + ' to ' + goal + ' with openLocks [' + [...openLocks].join(',') + '].');
+    }
+    segments.push({ kind: 'goal', keyId: null, to: goal, path: goalPath });
+    const routeKeys = [];
+    const keyKeys = [];
+    for (const segment of segments) {
+      routeKeys.push(...(routeKeys.length === 0 ? segment.path : segment.path.slice(1)));
+      if (segment.kind === 'key') keyKeys.push(segment.to);
+    }
+    const points = routeKeys.map((key) => {
+      const node = graph.nodes.get(key);
+      if (node === undefined) throw new Error(layout.seed + ' route references unknown node ' + key + '.');
+      return node.point;
+    });
+    const last = points[points.length - 1];
+    if (last === undefined || cellKey(last) !== goal) {
+      throw new Error(layout.seed + ' route ends at ' + (last === undefined ? 'nothing' : cellKey(last)) + ' instead of the goal ' + goal + '.');
+    }
+    let previous = -1;
+    for (const key of keyKeys) {
+      const index = routeKeys.indexOf(key);
+      if (index <= previous) throw new Error(layout.seed + ' route visits key ' + key + ' out of order (at ' + index + ').');
+      previous = index;
+    }
+    return {
+      entranceKey: graph.entranceKey,
+      goal,
+      keys: keyKeys,
+      openLocks: [...openLocks],
+      points,
+      walkable: [...graph.nodes.keys()],
+    };
+  })()`);
   const primaryPath = (connector) => {
     const cells = connector.cells;
     const half = cells.length / 2;
@@ -734,13 +798,15 @@ try {
     if (!missionLayout.validation.reachable) {
       throw new Error(`${missionSeed} is unreachable: ${JSON.stringify(missionLayout.validation.issues)}`);
     }
-    const path = missionLayout.validation.progression.criticalPath;
-    if (path.length === 0) throw new Error(`${missionSeed} has no G_min critical path.`);
+    const route = await missionRoute();
     console.log(JSON.stringify({
       missionSeed,
       locks: missionLayout.locks.length,
       keyOrder: missionLayout.validation.progression.keyOrder,
-      criticalPath: path.length,
+      routeCells: route.points.length,
+      keys: route.keys,
+      goal: route.goal,
+      openLocks: route.openLocks,
       verticals: missionLayout.connectors
         .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft')
         .map((connector) => connector.id),
@@ -752,13 +818,84 @@ try {
     z: (cell.z + 0.5) * missionLayout.units.cellSize,
   });
   const verticalCells = new Set();
-  for (const connector of missionLayout.connectors) {
-    if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
+  const climbConnectors = missionLayout.connectors.filter(
+    (connector) => connector.kind === 'ladder' || connector.kind === 'shaft',
+  );
+  for (const connector of climbConnectors) {
     for (const cell of connector.cells) verticalCells.add(cellKey(cell));
   }
+  const walkable = new Set(route.walkable);
+  const kindAt = decodeVoxels(missionLayout);
+  const solid = (kind) => kind !== 'empty' && kind !== 'ladder';
+  const headLayers = Math.ceil(missionLayout.agent.height / missionLayout.units.layerHeight);
+  // The walker grabs a ladder as soon as the capsule centre crosses into the
+  // ladder cell, so an approach along the climbing face can pin the capsule
+  // half a cell under the floor above and stall the ascent. When that overhang
+  // is there, walk to the side lane first and start the climb at cell centre.
+  const climbBlocked = (entry, exit, attach) => {
+    const size = missionLayout.units.cellSize;
+    const radius = missionLayout.agent.radius;
+    const centerX = (entry.x + 0.5) * size - attach.x * size / 2;
+    const centerZ = (entry.z + 0.5) * size - attach.z * size / 2;
+    for (let y = entry.y; y <= exit.y + headLayers; y += 1) {
+      for (let x = Math.floor((centerX - radius) / size); x <= Math.floor((centerX + radius) / size); x += 1) {
+        for (let z = Math.floor((centerZ - radius) / size); z <= Math.floor((centerZ + radius) / size); z += 1) {
+          if (solid(kindAt(x, y, z))) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const climbFace = (connector, cell) => {
+    const lower = connector.endpoints?.lower;
+    if (lower === undefined) return undefined;
+    const dx = cell.x - lower.x;
+    const dz = cell.z - lower.z;
+    if (dx === 0 && dz === 0) return undefined;
+    return Math.abs(dx) >= Math.abs(dz)
+      ? { x: Math.sign(dx), z: 0 }
+      : { x: 0, z: Math.sign(dz) };
+  };
+  const climbAt = (cell) => climbConnectors.find((connector) =>
+    connector.cells.some((candidate) => candidate.x === cell.x && candidate.z === cell.z));
+  // A ladder or shaft shows up as one route cell per layer. Keep only the cell
+  // where the route leaves the column, so the capsule climbs or descends the
+  // shaft in one move instead of targeting rungs it is not standing on. The
+  // run's direction decides when that waypoint counts as reached.
   const waypoints = [];
-  for (const cell of missionLayout.validation.progression.criticalPath) {
-    const target = { ...worldTarget(cell), vertical: verticalCells.has(cellKey(cell)) };
+  for (let index = 0; index < route.points.length; index += 1) {
+    const start = route.points[index];
+    let end = index;
+    while (end + 1 < route.points.length &&
+      route.points[end + 1].x === start.x && route.points[end + 1].z === start.z) end += 1;
+    const exit = route.points[end];
+    const target = {
+      ...worldTarget(exit),
+      vertical: exit.y !== start.y && verticalCells.has(cellKey(exit)),
+      descending: exit.y < start.y,
+    };
+    if (exit.y > start.y && verticalCells.has(cellKey(exit))) {
+      const path = route.points[index - 1];
+      const connector = climbAt(start);
+      target.attach = connector === undefined ? undefined : climbFace(connector, start);
+      target.column = { x: start.x, z: start.z };
+      if (target.attach !== undefined && path !== undefined &&
+        path.x === start.x - target.attach.x && path.y === start.y &&
+        path.z === start.z - target.attach.z && climbBlocked(start, exit, target.attach)) {
+        const sides = target.attach.x !== 0
+          ? [{ x: 0, z: 1 }, { x: 0, z: -1 }]
+          : [{ x: 1, z: 0 }, { x: -1, z: 0 }];
+        for (const side of sides) {
+          const lane = { x: start.x + side.x, y: start.y, z: start.z + side.z };
+          const behind = { x: path.x + side.x, y: path.y, z: path.z + side.z };
+          if (!walkable.has(cellKey(lane)) || !walkable.has(cellKey(behind))) continue;
+          if (verticalCells.has(cellKey(lane))) continue;
+          waypoints.push({ ...worldTarget(behind), vertical: false, descending: false });
+          waypoints.push({ ...worldTarget(lane), vertical: false, descending: false });
+          break;
+        }
+      }
+    }
     const previous = waypoints.at(-1);
     if (
       previous === undefined ||
@@ -767,6 +904,7 @@ try {
     ) {
       waypoints.push(target);
     }
+    index = end;
   }
 
   await clickWalkButton();
@@ -792,9 +930,14 @@ try {
       const horizontal = Math.hypot(dx, dz);
       const vertical = target.y - missionState.feet.y;
       const reached = target.vertical
-        // A ladder/shaft waypoint is cleared once the capsule climbed to its level;
-        // it stays inside the shaft column, so horizontal distance never reaches 0.5.
-        ? horizontal < 1.5 && missionState.feet.y >= target.y - 0.25
+        // A ladder/shaft waypoint is cleared once the capsule reached the level
+        // where the route leaves the column. It stays inside the shaft column,
+        // so horizontal distance never reaches 0.5. Climbing and descending need
+        // opposite inequalities: counting a descent from the lip strands the
+        // walk above the floor it was meant to reach.
+        ? horizontal < 1.5 && (target.descending
+          ? missionState.feet.y <= target.y + 0.25
+          : missionState.feet.y >= target.y - 0.25)
         : !missionState.climbing && horizontal < 0.5 && Math.abs(vertical) < 0.6;
       if (reached) {
         if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
@@ -814,8 +957,18 @@ try {
         holdingBack = descend;
       }
       await dispatchKey('keyDown', holdingBack ? 'KeyS' : 'KeyW');
-      if (!missionState.climbing && horizontal > 0.28) {
-        const desiredYaw = Math.atan2(-dx, -dz);
+      let desiredYaw;
+      if (!missionState.climbing && missionState.onFloor && target.attach !== undefined &&
+        target.column !== undefined &&
+        Math.floor(missionState.feet.x) === target.column.x &&
+        Math.floor(missionState.feet.z) === target.column.z) {
+        // Standing inside the shaft cell: face the climbing face so the capsule
+        // grabs the ladder at cell centre, clear of the floor on the near side.
+        desiredYaw = Math.atan2(-target.attach.x, -target.attach.z);
+      } else if (!missionState.climbing && missionState.onFloor && horizontal > 0.28) {
+        desiredYaw = Math.atan2(-dx, -dz);
+      }
+      if (desiredYaw !== undefined) {
         let yawDelta = desiredYaw - missionState.yaw;
         while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
         while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
