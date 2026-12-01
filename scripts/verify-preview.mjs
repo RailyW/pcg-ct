@@ -404,6 +404,52 @@ try {
     await nextRenderedFrame();
     return JSON.parse(await evaluate('window.__DIORAMA_DEBUG__.layoutJson()'));
   };
+  // `voxels.data` runs x-fastest, then y, then z, so a cell's flat index is
+  // x + dims.x * (y + dims.y * z); decode it once instead of scanning runs.
+  const decodeVoxels = (layout) => {
+    const { dims, voxels } = layout;
+    const palette = new Uint8Array(dims.x * dims.y * dims.z);
+    let cursor = 0;
+    for (const run of voxels.data.split(',')) {
+      const [index, length] = run.split('*').map(Number);
+      palette.fill(index, cursor, cursor + length);
+      cursor += length;
+    }
+    return (x, y, z) => {
+      if (x < 0 || y < 0 || z < 0 || x >= dims.x || y >= dims.y || z >= dims.z) return 'empty';
+      return voxels.kinds[palette[x + dims.x * (y + dims.y * z)]];
+    };
+  };
+  const jumpClearanceLayers = (layout) => Math.ceil(
+    (layout.agent.height + layout.agent.jumpHeight + 0.1) / layout.units.layerHeight,
+  );
+  // The capsule has to rise by agent.height through a full jump, so probe a
+  // Zone floor cell that is empty from floorY up for that many layers.
+  const jumpProbe = (layout) => {
+    const kindAt = decodeVoxels(layout);
+    const need = jumpClearanceLayers(layout);
+    const clears = (x, z, floorY) => {
+      if (kindAt(x, floorY - 1, z) === 'empty') return false;
+      for (let y = floorY; y < floorY + need; y += 1) {
+        if (kindAt(x, y, z) !== 'empty') return false;
+        if (kindAt(x + 1, y, z) !== 'empty' || kindAt(x - 1, y, z) !== 'empty' ||
+          kindAt(x, y, z + 1) !== 'empty' || kindAt(x, y, z - 1) !== 'empty') return false;
+      }
+      return true;
+    };
+    for (const zone of [...layout.zones].sort((left, right) => left.id.localeCompare(right.id))) {
+      for (let x = zone.aabb.min.x + 1; x < zone.aabb.max.x - 1; x += 1) {
+        for (let z = zone.aabb.min.z + 1; z < zone.aabb.max.z - 1; z += 1) {
+          if (!clears(x, z, zone.floorY)) continue;
+          return {
+            feet: { x: x + 0.5, y: zone.floorY * layout.units.layerHeight, z: z + 0.5 },
+            zoneId: zone.id,
+          };
+        }
+      }
+    }
+    throw new Error(`${layout.seed} has no floor cell with ${need} layers of jump clearance.`);
+  };
   const primaryPath = (connector) => {
     const cells = connector.cells;
     const half = cells.length / 2;
@@ -579,9 +625,7 @@ try {
   await setNumberParameter('钥匙门数量', 1);
   await setNumberParameter('近路数量', 1);
   await setNumberParameter('循环模式数量', 3);
-  // Use an entrance with enough clearance for the full jump capsule, rather
-  // than garden-001's valid standing clearance beneath an overhead floor.
-  await setSeed('garden-003');
+  const gardenLayout = await setSeed('garden-003');
 
   // ---- basic roaming: real drag look, pitch, WASD movement, jump, orbit restore ----
   const initialWalkState = await clickWalkButton();
@@ -603,52 +647,68 @@ try {
   screenshotPaths.push('docs/images/walk-look-up.png');
   await dragMouse(0, 180);
 
-  const jumpStart = await readWalkState();
-  await dispatchKey('keyDown', 'Space');
-  let jumpHeldState = jumpStart;
-  let jumpMaximum = jumpStart.cameraPosition.y;
-  const jumpStarted = Date.now();
-  // Software-rendered Chromium can deliver only one frame in 80 ms. Hold Space
-  // until the real camera reaches the required height instead of releasing it
-  // before the next physics frame has had a chance to run.
-  while (Date.now() - jumpStarted < 1500 && jumpMaximum - jumpStart.cameraPosition.y < 0.8) {
-    jumpHeldState = await readWalkState();
-    if (jumpHeldState.cameraPosition.y > jumpMaximum) {
-      jumpMaximum = jumpHeldState.cameraPosition.y;
-      if (jumpMaximum - jumpStart.cameraPosition.y >= 0.75) {
-        await captureScreenshot(resolve('docs/images/walk-jump.png'));
-      }
-    }
-    await delay(20);
-  }
-  await dispatchKey('keyUp', 'Space');
-  let jumpLanded = false;
+  const jumpProbePoint = jumpProbe(gardenLayout);
+  console.log(JSON.stringify({
+    jumpProbe: jumpProbePoint,
+    jumpClearanceLayers: jumpClearanceLayers(gardenLayout),
+  }));
+  const origin = await readWalkState();
+  let jumpRise = 0;
   let jumpLandingMs = 0;
-  const landingStarted = Date.now();
-  while (Date.now() - landingStarted < 1500) {
-    const state = await readWalkState();
-    if (state.cameraPosition.y > jumpMaximum) {
-      jumpMaximum = state.cameraPosition.y;
-      if (jumpMaximum - jumpStart.cameraPosition.y >= 0.75) {
-        await captureScreenshot(resolve('docs/images/walk-jump.png'));
+  try {
+    await placeWalker(jumpProbePoint.feet, origin.yaw);
+    await nextRenderedFrame();
+    await nextRenderedFrame();
+    const jumpOrigin = await readWalkState();
+    await dispatchKey('keyDown', 'Space');
+    let jumpHeldState = jumpOrigin;
+    let jumpMaximum = jumpOrigin.cameraPosition.y;
+    const jumpStarted = Date.now();
+    // Software-rendered Chromium can deliver only one frame in 80 ms. Hold Space
+    // until the real camera reaches the required height instead of releasing it
+    // before the next physics frame has had a chance to run.
+    while (Date.now() - jumpStarted < 1500 && jumpMaximum - jumpOrigin.cameraPosition.y < 0.8) {
+      jumpHeldState = await readWalkState();
+      if (jumpHeldState.cameraPosition.y > jumpMaximum) {
+        jumpMaximum = jumpHeldState.cameraPosition.y;
+        if (jumpMaximum - jumpOrigin.cameraPosition.y >= 0.75) {
+          await captureScreenshot(resolve('docs/images/walk-jump.png'));
+        }
       }
+      await delay(20);
     }
-    if (
-      jumpMaximum - jumpStart.cameraPosition.y >= 0.8 &&
-      state.onFloor &&
-      Math.abs(state.feet.y - jumpStart.feet.y) < 0.15 &&
-      Date.now() - landingStarted > 100
-    ) {
-      jumpLanded = true;
-      jumpLandingMs = Date.now() - jumpStarted;
-      break;
+    await dispatchKey('keyUp', 'Space');
+    let jumpLanded = false;
+    const landingStarted = Date.now();
+    while (Date.now() - landingStarted < 1500) {
+      const state = await readWalkState();
+      if (state.cameraPosition.y > jumpMaximum) {
+        jumpMaximum = state.cameraPosition.y;
+        if (jumpMaximum - jumpOrigin.cameraPosition.y >= 0.75) {
+          await captureScreenshot(resolve('docs/images/walk-jump.png'));
+        }
+      }
+      if (
+        jumpMaximum - jumpOrigin.cameraPosition.y >= 0.8 &&
+        state.onFloor &&
+        Math.abs(state.feet.y - jumpOrigin.feet.y) < 0.15 &&
+        Date.now() - landingStarted > 100
+      ) {
+        jumpLanded = true;
+        jumpLandingMs = Date.now() - jumpStarted;
+        break;
+      }
+      await delay(20);
     }
-    await delay(20);
+    jumpRise = jumpMaximum - jumpOrigin.cameraPosition.y;
+    if (jumpRise < 0.8) throw new Error(`Camera rose only ${jumpRise.toFixed(3)}m during jump: ${JSON.stringify({ jumpOrigin, jumpHeldState })}`);
+    if (!jumpLanded) throw new Error('Capsule did not land within 1.5 seconds after jumping.');
+    screenshotPaths.push('docs/images/walk-jump.png');
+  } finally {
+    await placeWalker(origin.feet, origin.yaw);
+    await nextRenderedFrame();
+    await nextRenderedFrame();
   }
-  const jumpRise = jumpMaximum - jumpStart.cameraPosition.y;
-  if (jumpRise < 0.8) throw new Error(`Camera rose only ${jumpRise.toFixed(3)}m during jump: ${JSON.stringify({ jumpStart, jumpHeldState })}`);
-  if (!jumpLanded) throw new Error('Capsule did not land within 1.5 seconds after jumping.');
-  screenshotPaths.push('docs/images/walk-jump.png');
 
   const movement = await walkForwardFor();
   await leaveRoaming();
