@@ -913,10 +913,10 @@ try {
   const missionTimeoutMs = Number(process.env.PREVIEW_MISSION_TIMEOUT_MS ?? 300000);
   const traceMission = process.env.PREVIEW_TRACE === '1';
   let lastMissionTrace = 0;
+  let lastWaitLanding = 0;
   let missionState = await readWalkState();
   let targetIndex = 0;
   let holdingBack = false;
-  await dispatchKey('keyDown', 'KeyW');
   try {
     while (targetIndex < waypoints.length && Date.now() - missionStarted < missionTimeoutMs) {
       missionState = await readWalkState();
@@ -929,34 +929,36 @@ try {
       const dz = target.z - missionState.feet.z;
       const horizontal = Math.hypot(dx, dz);
       const vertical = target.y - missionState.feet.y;
+      const verticalAtLevel = target.vertical && horizontal < 1.5 && (target.descending
+        ? missionState.feet.y <= target.y + 0.25
+        : missionState.feet.y >= target.y - 0.25);
       const reached = target.vertical
         // A ladder/shaft waypoint is cleared once the capsule reached the level
-        // where the route leaves the column. It stays inside the shaft column,
-        // so horizontal distance never reaches 0.5. Climbing and descending need
-        // opposite inequalities: counting a descent from the lip strands the
-        // walk above the floor it was meant to reach.
-        ? horizontal < 1.5 && (target.descending
-          ? missionState.feet.y <= target.y + 0.25
-          : missionState.feet.y >= target.y - 0.25)
+        // where the route leaves the column AND settled on the floor there. It
+        // stays inside the shaft column, so horizontal distance never reaches
+        // 0.5. Climbing and descending need opposite inequalities: counting a
+        // descent from the lip strands the walk above the floor it was meant to
+        // reach. Advancing while still climbing or airborne would re-aim the
+        // capsule mid-air and send it off the upper landing.
+        ? !missionState.climbing && missionState.onFloor && verticalAtLevel
         : !missionState.climbing && horizontal < 0.5 && Math.abs(vertical) < 0.6;
+      if (traceMission && verticalAtLevel && (missionState.climbing || !missionState.onFloor) &&
+        Date.now() - lastWaitLanding > 1000) {
+        console.log('MISSION_WAIT_LANDING', JSON.stringify({ targetIndex, feet: missionState.feet, climbing: missionState.climbing, onFloor: missionState.onFloor }));
+        lastWaitLanding = Date.now();
+      }
       if (reached) {
         if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
+        // Never let the previous waypoint's movement input leak into the next
+        // one: stop moving first, then advance. The next iteration re-aims
+        // before it presses a movement key again.
+        await dispatchKey('keyUp', 'KeyW');
+        await dispatchKey('keyUp', 'KeyS');
+        holdingBack = false;
         targetIndex += 1;
+        if (traceMission) console.log('MISSION_SWITCH', JSON.stringify({ targetIndex, feet: missionState.feet, yaw: missionState.yaw }));
         continue;
       }
-      // At an upper shaft lip W ascends; S backs down when the next target is lower.
-      const descend = target.vertical && missionState.climbing && vertical < -0.6;
-      if (descend !== holdingBack) {
-        if (descend) {
-          await dispatchKey('keyUp', 'KeyW');
-          await dispatchKey('keyDown', 'KeyS');
-        } else {
-          await dispatchKey('keyUp', 'KeyS');
-          await dispatchKey('keyDown', 'KeyW');
-        }
-        holdingBack = descend;
-      }
-      await dispatchKey('keyDown', holdingBack ? 'KeyS' : 'KeyW');
       let desiredYaw;
       if (!missionState.climbing && missionState.onFloor && target.attach !== undefined &&
         target.column !== undefined &&
@@ -974,7 +976,11 @@ try {
         while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
         if (Math.abs(yawDelta) > 0.07) {
           const pixels = Math.max(-600, Math.min(600, -yawDelta / 0.002));
-          await dispatchKey('keyUp', holdingBack ? 'KeyS' : 'KeyW');
+          // A turn frame never moves: release both keys before dragging. Moving
+          // with the old heading is what walked the capsule off the upper lip.
+          await dispatchKey('keyUp', 'KeyW');
+          await dispatchKey('keyUp', 'KeyS');
+          if (traceMission) console.log('MISSION_TURN', JSON.stringify({ targetIndex, feet: missionState.feet, yaw: missionState.yaw, desiredYaw, yawDelta }));
           await dragMouse(pixels, 0);
           // Do not move with a partially corrected heading on small platforms.
           // The next iteration either continues turning or re-engages W/S.
@@ -982,6 +988,20 @@ try {
           continue;
         }
       }
+      // Movement resumes only once the heading is aligned (or no re-aim is due).
+      // At an upper shaft lip W ascends; S backs down when the next target is lower.
+      const descend = target.vertical && missionState.climbing && vertical < -0.6;
+      if (descend !== holdingBack) {
+        if (descend) {
+          await dispatchKey('keyUp', 'KeyW');
+          await dispatchKey('keyDown', 'KeyS');
+        } else {
+          await dispatchKey('keyUp', 'KeyS');
+          await dispatchKey('keyDown', 'KeyW');
+        }
+        holdingBack = descend;
+      }
+      await dispatchKey('keyDown', holdingBack ? 'KeyS' : 'KeyW');
       await delay(55);
     }
   } finally {
