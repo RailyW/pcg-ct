@@ -151,6 +151,46 @@ function applyPlan(ctx: GenContext, rng: Rng, controls: MissionPlanParams): void
   ctx.diagnostics.push(...plan.diagnostics);
 }
 
+const TERMINAL_FALLBACK_REASON =
+  'Terminal fallback: no requested mission plan was embeddable; emitted a minimal entrance-to-goal layout.';
+
+/**
+ * The last-resort plan: two Zones and one open edge. It carries no patterns
+ * and no locks, but it is always recorded as an explicit degradation rather
+ * than pretending the requested structure was realized.
+ */
+function applyTerminalPlan(ctx: GenContext): void {
+  ctx.mission = {
+    nodes: [
+      { id: 'zone_000', role: 'entrance', progress: 0, tier: 0 },
+      { id: 'zone_001', role: 'goal', progress: 0, tier: 0 },
+    ],
+    edges: [{ id: 'edge_001_open', from: 'zone_000', to: 'zone_001', kind: 'open' }],
+  };
+  ctx.appliedPatterns = [];
+  ctx.planDegradations = [];
+  ctx.missionStages = new Map(solveMissionStages(ctx.mission).stages);
+  ctx.validation.degradations.push({
+    feature: 'cycle',
+    requested: ctx.params.cycleCount,
+    realized: 0,
+    reason: TERMINAL_FALLBACK_REASON,
+  });
+  if (ctx.params.lockCount > 0) {
+    ctx.validation.degradations.push({
+      feature: 'lock',
+      requested: ctx.params.lockCount,
+      realized: 0,
+      reason: TERMINAL_FALLBACK_REASON,
+    });
+  }
+  ctx.diagnostics.push({
+    code: 'embed-terminal-fallback',
+    severity: 'warning',
+    message: 'Requested mission patterns could not be embedded; generated a minimal entrance-to-goal layout.',
+  });
+}
+
 interface CoarsePlanResult {
   plan: string;
   embed: string;
@@ -171,9 +211,10 @@ function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): C
     tierCount: availableTierCount(ctx.params, ctx.agent),
   };
   let attemptIndex = 0;
-  const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation): PlanAttempt => {
+  const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation, terminal = false): PlanAttempt => {
     const index = (attemptIndex += 1);
-    applyPlan(ctx, rng, controls);
+    if (terminal) applyTerminalPlan(ctx);
+    else applyPlan(ctx, rng, controls);
     const plan = snapshot(ctx);
     const planDegradations = [...(ctx.planDegradations ?? [])];
     const attemptTrace = {
@@ -287,7 +328,24 @@ function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): C
       return { plan: result.plan, embed: result.embed as string, shortcuts: result.shortcuts as string };
     }
   }
-  throw new Error(`Unable to embed mission and select shortcuts after explicit degradations within the node budget; params=${JSON.stringify(ctx.params)}.`);
+  const terminal = attempt(
+    ctx.rng.fork('degrade').fork('terminal'),
+    {
+      cycleCount: 0,
+      lockCount: 0,
+      tierCount: initial.tierCount,
+      patternLimits: { vista: 0, altRoute: 0, shortcutLoop: 0 },
+    },
+    undefined,
+    true,
+  );
+  if (terminal.status === 'ok') {
+    return { plan: terminal.plan, embed: terminal.embed as string, shortcuts: terminal.shortcuts as string };
+  }
+  const preflight = ctx.embedPreflightRejection === undefined
+    ? ''
+    : `; the terminal preflight rejected even the minimal layout: ${ctx.embedPreflightRejection}`;
+  throw new Error(`Unable to embed mission and select shortcuts after explicit degradations within the node budget${preflight}; params=${JSON.stringify(ctx.params)}.`);
 }
 
 export function generateDiorama(
