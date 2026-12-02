@@ -12,6 +12,8 @@ interface Fixture {
   seed: string;
   graph: MissionGraph;
   solved: boolean;
+  /** Necessary-check verdict that stops the graph before any search. */
+  preflight?: 'capacity' | 'odd-cycle';
 }
 
 const FIXTURES: Fixture[] = [
@@ -51,9 +53,10 @@ const FIXTURES: Fixture[] = [
     },
   },
   {
-    name: 'two-branch geometric dead end',
+    name: 'two-branch odd cycle',
     seed: 'cbj-fixture-37',
     solved: false,
+    preflight: 'odd-cycle',
     graph: {
       nodes: [
         { id: 'zone_000', role: 'entrance', progress: 0, tier: 0 },
@@ -77,9 +80,10 @@ const FIXTURES: Fixture[] = [
     },
   },
   {
-    name: 'hub-and-normal geometric dead end',
+    name: 'hub-and-normal odd cycle',
     seed: 'cbj-fixture-47',
     solved: false,
+    preflight: 'odd-cycle',
     graph: {
       nodes: [
         { id: 'zone_000', role: 'entrance', progress: 0, tier: 0 },
@@ -138,6 +142,15 @@ describe('embed conflict-directed backjumping (B-4b)', () => {
     expect(backjumping.solved).toBe(fixture.solved);
     expect(backjumping.solution).toEqual(chronological.solution);
     expect(backjumping.visits).toBeLessThanOrEqual(chronological.visits);
+    if (fixture.preflight !== undefined) {
+      // RIN-424: an odd mission cycle is infeasible before search when only
+      // adjacent-column templates exist, so both modes stop at zero visits.
+      expect(chronological.visits).toBe(0);
+      expect(backjumping.visits).toBe(0);
+      expect(chronological.report?.preflightRejection).toBe(fixture.preflight);
+      expect(backjumping.report?.preflightRejection).toBe(fixture.preflight);
+      return;
+    }
     if (!fixture.solved) {
       expect(backjumping.visits).toBeLessThan(chronological.visits);
       expect(backjumping.report?.backjumps).toBeGreaterThan(0);

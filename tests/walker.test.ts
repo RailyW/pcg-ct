@@ -27,6 +27,7 @@ import {
   settle,
   spawnOnSurface,
   templateWalkKind,
+  verticalZoneEndpoint,
 } from './helpers/walker';
 
 function createStepLayout(
@@ -299,6 +300,7 @@ function runClimbApproach(
   upperFeetY: number,
   maxFrames: number,
   overlap: (controller: CapsuleController) => boolean = () => false,
+  stallCeilingY = Number.POSITIVE_INFINITY,
 ): ClimbApproachRun {
   const controller = new CapsuleController(layout, buildWorld(layout, true));
   controller.spawn(start);
@@ -322,8 +324,13 @@ function runClimbApproach(
     if (controller.climbing) {
       everClimbed = true;
       if (overlap(controller)) climbedWhileOverlapping = true;
-      climbStall = Math.abs(feet.y - lastY) < 1e-4 ? climbStall + 1 : 0;
-      longestClimbStall = Math.max(longestClimbStall, climbStall);
+      // Above the landing the controller translates horizontally to its upper
+      // standing cell with velocity.y held at zero by design, so only frames
+      // still below the landing can count as an ascent stall.
+      if (feet.y < stallCeilingY) {
+        climbStall = Math.abs(feet.y - lastY) < 1e-4 ? climbStall + 1 : 0;
+        longestClimbStall = Math.max(longestClimbStall, climbStall);
+      }
     } else {
       if (everClimbed && exitClimbFrame < 0) exitClimbFrame = frame;
       climbStall = 0;
@@ -710,7 +717,7 @@ describe('capsule roaming on exported collision data', () => {
     }
   }, 60_000);
 
-  it('climbs exp-1 edge_009_open from the reported bad starts at both frame sizes', () => {
+  it('climbs exp-1 edge_009_open from the Zone beside its lower endpoint at both frame sizes', () => {
     const params = createDioramaParams({ lockCount: 1, shortcutCount: 1, cycleCount: 3 });
     const { layout } = generateDiorama('exp-1', params);
     const connector = layout.connectors.find((candidate) => candidate.id === 'edge_009_open');
@@ -719,25 +726,36 @@ describe('capsule roaming on exported collision data', () => {
     if (endpoints === undefined) throw new Error('edge_009_open has no vertical endpoints.');
     const upperFeetY = endpoints.upper.y * layout.units.layerHeight;
     const upperFeet = markerFeetPosition(endpoints.upper, layout);
+    // RIN-424: keeping the initial mission cycle even moves this seed's ladder
+    // to a side-ladder between adjacent columns. Approach it from the Zone
+    // beside its lower endpoint instead of pinning the old world coordinates.
+    const lower = verticalZoneEndpoint(layout, connector as Connector, endpoints.lower);
+    const startFeet = markerFeetPosition({ x: lower.support.x, y: lower.support.y + 1, z: lower.support.z }, layout);
+    const approach = markerFeetPosition(endpoints.lower, layout).sub(startFeet);
+    approach.y = 0;
+    approach.normalize();
     for (const dt of [1 / 60, 1 / 15]) {
-      for (const startZ of [26.5, 26.575]) {
+      for (const offset of [0, 0.075]) {
+        const start = startFeet.clone().addScaledVector(approach, offset);
         const run = runClimbApproach(
           layout,
-          new Vector3(14.5, 0.5, startZ),
-          new Vector3(0, 0, 1),
+          start,
+          approach,
           dt,
           upperFeetY,
           dt === 1 / 60 ? 1800 : 900,
+          undefined,
+          upperFeetY,
         );
-        console.log(`EXP1_CLIMB ${JSON.stringify({ dt, startZ, ...run })}`);
-        expect(run.reachedUpper, `dt=${dt} z0=${startZ} never summited; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
-        expect(run.longestClimbStall, `dt=${dt} z0=${startZ} stalled while climbing`).toBeLessThan(30);
-        expect(run.respawns, `dt=${dt} z0=${startZ} respawned`).toBe(0);
+        console.log(`EXP1_CLIMB ${JSON.stringify({ dt, start, ...run })}`);
+        expect(run.reachedUpper, `dt=${dt} start=${JSON.stringify(start)} never summited; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
+        expect(run.longestClimbStall, `dt=${dt} start=${JSON.stringify(start)} stalled while climbing`).toBeLessThan(30);
+        expect(run.respawns, `dt=${dt} start=${JSON.stringify(start)} respawned`).toBe(0);
         expect(run.maxFeetY).toBeLessThanOrEqual(upperFeetY + 0.15);
         expect(run.maxEyeY).toBeLessThanOrEqual(upperFeetY + layout.agent.height + 0.2);
         expect(
           Math.hypot(run.finalFeet.x - upperFeet.x, run.finalFeet.z - upperFeet.z),
-          `dt=${dt} z0=${startZ} landed away from the upper endpoint`,
+          `dt=${dt} start=${JSON.stringify(start)} landed away from the upper endpoint`,
         ).toBeLessThan(1);
       }
     }
