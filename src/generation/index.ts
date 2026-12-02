@@ -14,7 +14,7 @@ export type {
 export { buildCoarseWorld, addCoarseConnection, addCoarseZone, coarseLocks, zoneCoarseId } from './coarse';
 export type { CoarseDecisions, EnclosureChoiceFor, ZoneEnclosureChoice } from './coarse';
 export { createMissionMarkers, markersPass } from './markers';
-export { CYCLE_PATTERNS, planMission } from './mission';
+export { CYCLE_PATTERNS, planInitialMission, planMission } from './mission';
 export { availableTierCount, planPass } from './plan';
 export {
   GENERATION_PASSES,
@@ -44,6 +44,7 @@ export { validatePass } from './validate';
 export type {
   ConnectionCandidate,
   EmbedAttemptRecord,
+  EmbedPreflightRejection,
   EmbedRejectionCounts,
   EmbedSearchReport,
   EnclosureReport,

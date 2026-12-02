@@ -74,6 +74,8 @@ export interface EmbedRejectionCounts {
   noTemplate: number;
 }
 
+export type EmbedPreflightRejection = 'capacity' | 'odd-cycle';
+
 export interface EmbedSearchReport {
   visits: number;
   frontierDomainEmpty: number;
@@ -92,6 +94,8 @@ export interface EmbedSearchReport {
   r3ConflictSets: number;
   r3ConflictSetSize: number;
   r3PathFallbacks: number;
+  /** Set when a necessary feasibility check rejected the mission before search. */
+  preflightRejection?: EmbedPreflightRejection;
 }
 
 export interface StageTimingRecord {
@@ -145,6 +149,8 @@ export interface GenContext {
   hooks?: GenerationHooks;
   /** Node expansions used by the last embed search; observation only. */
   embedVisits: number;
+  /** Preflight rejection of the last embed attempt; observation only. */
+  embedPreflightRejection?: EmbedPreflightRejection;
 }
 
 export interface GenerationPass {

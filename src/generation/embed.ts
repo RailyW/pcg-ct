@@ -20,7 +20,7 @@ import {
 } from './templates';
 import type { PlacedConnection, PortSide, TemplatePlacement } from './templates';
 import { headroomLayers, stackGapLayers } from '../validation/physics';
-import type { EmbedRejectionCounts, EmbedSearchReport, GenContext, GenerationPass } from './types';
+import type { EmbedPreflightRejection, EmbedRejectionCounts, EmbedSearchReport, GenContext, GenerationPass } from './types';
 
 // B-2: the largest successful default attempt uses 3859 visits; 5000 leaves
 // headroom while bounding failed-attempt cost before explicit degradation.
@@ -465,6 +465,28 @@ function emptyRejectionCounts(): EmbedRejectionCounts {
   return { isolation: 0, occupied: 0, noTemplate: 0 };
 }
 
+function emptySearchReport(): EmbedSearchReport {
+  return {
+    visits: 0,
+    frontierDomainEmpty: 0,
+    completeCandidatesEmpty: 0,
+    rejections: emptyRejectionCounts(),
+    backjumps: 0,
+    backjumpLevels: 0,
+    conflictSets: 0,
+    conservativeConflictSets: 0,
+    coveredDropIsolation: 0,
+    coveredDropSources: {},
+    coveredDropLocations: {},
+    coveredDropStages: {},
+    coveredDropEqualSolidOwners: {},
+    f2StructuralRejections: 0,
+    r3ConflictSets: 0,
+    r3ConflictSetSize: 0,
+    r3PathFallbacks: 0,
+  };
+}
+
 /** Exact CBJ conflict from one monotone R3-2 violation path. */
 export function coarseViolationConflict(
   world: CoarseWorld,
@@ -534,6 +556,50 @@ function bfsDepths(graph: MissionGraph): Map<string, number> {
   return depths;
 }
 
+/**
+ * Necessary feasibility checks that no search order can avoid: the total
+ * per-column stacking capacity, and — when same-column templates cannot span
+ * the required gap — bipartiteness of the mission graph, because every usable
+ * template can then only connect adjacent columns.
+ */
+function embedPreflight(ctx: GenContext): EmbedPreflightRejection | undefined {
+  const columnCount = columns(ctx).length;
+  const tiers = availableTierCount(ctx.params, ctx.agent);
+  const stackGap = stackGapLayers(ctx.agent);
+  const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
+  const capacity = columnCount * Math.ceil(tiers / (tierWindow + 1));
+  if (ctx.mission.nodes.length > capacity) return 'capacity';
+  if ((tiers - 1) * ctx.params.heightStepLayers >= stackGap) return undefined;
+
+  const adjacency = new Map<string, string[]>(ctx.mission.nodes.map((node) => [node.id, []]));
+  for (const edge of ctx.mission.edges) {
+    if (edge.from === edge.to) return 'odd-cycle';
+    adjacency.get(edge.from)?.push(edge.to);
+    adjacency.get(edge.to)?.push(edge.from);
+  }
+  const colors = new Map<string, number>();
+  for (const node of ctx.mission.nodes) {
+    if (colors.has(node.id)) continue;
+    colors.set(node.id, 0);
+    const queue = [node.id];
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const current = queue[cursor] as string;
+      const currentColor = colors.get(current) as number;
+      const nextColor = 1 - currentColor;
+      for (const target of adjacency.get(current) ?? []) {
+        const existing = colors.get(target);
+        if (existing === undefined) {
+          colors.set(target, nextColor);
+          queue.push(target);
+        } else if (existing === currentColor) {
+          return 'odd-cycle';
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   const allColumns = columns(ctx);
   const tierCount = availableTierCount(ctx.params, ctx.agent);
@@ -574,25 +640,7 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   }
   let visits = 0;
   const trackRejections = ctx.hooks?.onEmbedSearch !== undefined;
-  const searchReport: EmbedSearchReport = {
-    visits: 0,
-    frontierDomainEmpty: 0,
-    completeCandidatesEmpty: 0,
-    rejections: emptyRejectionCounts(),
-    backjumps: 0,
-    backjumpLevels: 0,
-    conflictSets: 0,
-    conservativeConflictSets: 0,
-    coveredDropIsolation: 0,
-    coveredDropSources: {},
-    coveredDropLocations: {},
-    coveredDropStages: {},
-    coveredDropEqualSolidOwners: {},
-    f2StructuralRejections: 0,
-    r3ConflictSets: 0,
-    r3ConflictSetSize: 0,
-    r3PathFallbacks: 0,
-  };
+  const searchReport: EmbedSearchReport = emptySearchReport();
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
 
   const addTier = (slot: EmbedSlot): void => {
@@ -1401,6 +1449,14 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
 }
 
 export function embedMission(ctx: GenContext, rng: Rng, backjump = true): boolean {
+  const preflightRejection = embedPreflight(ctx);
+  ctx.embedPreflightRejection = preflightRejection;
+  if (preflightRejection !== undefined) {
+    ctx.embedVisits = 0;
+    // The zero counts stay accurate; the reason is what the trace needs.
+    ctx.hooks?.onEmbedSearch?.({ ...emptySearchReport(), preflightRejection });
+    return false;
+  }
   if (!searchEmbed(ctx, rng, backjump)) return false;
   ctx.placements.clear();
   for (const zone of ctx.zones) {

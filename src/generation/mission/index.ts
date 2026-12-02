@@ -282,17 +282,23 @@ export function assertShortcutEdgesIndependent(graph: MissionGraph): void {
   }
 }
 
-export function planMission(
-  rootRng: Rng,
-  params: MissionPlanParams,
-): MissionPlan {
+/**
+ * The two entrance-goal arcs that seed every mission graph. Both lengths are
+ * drawn in their original order; when their sum is odd the second arc is
+ * nudged by one so the initial entrance-goal cycle stays even. An even cycle
+ * keeps the mission graph bipartite when same-column connections are
+ * unavailable and every mission edge can only span adjacent columns.
+ */
+export function planInitialMission(rootRng: Rng): MissionGraph {
   const rng = rootRng.fork('plan');
   const graph: MissionGraph = { nodes: [], edges: [] };
   const entrance = addNode(graph, 'entrance');
   const goal = addNode(graph, 'goal');
-  for (let arc = 0; arc < 2; arc += 1) {
+  const first = rng.fork('initial_arc_0').int(1, 4);
+  let second = rng.fork('initial_arc_1').int(1, 4);
+  if ((first + second) % 2 !== 0) second = second < 4 ? second + 1 : second - 1;
+  for (const count of [first, second]) {
     let previous = entrance;
-    const count = rng.fork(`initial_arc_${arc}`).int(1, 4);
     for (let index = 0; index < count; index += 1) {
       const next = addNode(graph, index === 0 ? 'hub' : 'normal');
       addEdge(graph, previous, next);
@@ -300,6 +306,15 @@ export function planMission(
     }
     addEdge(graph, previous, goal);
   }
+  return graph;
+}
+
+export function planMission(
+  rootRng: Rng,
+  params: MissionPlanParams,
+): MissionPlan {
+  const rng = rootRng.fork('plan');
+  const graph = planInitialMission(rootRng);
 
   const diagnostics: Diagnostic[] = [];
   const appliedPatterns: string[] = [];
