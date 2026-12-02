@@ -199,6 +199,157 @@ function createStairProfileLayout(delta: number, covered: boolean): DioramaLayou
   };
 }
 
+/**
+ * Minimal exp-1 relative geometry: a flat lower floor, a vertical ladder cell,
+ * and an upper slab whose side face is flush with the ladder cell's entry face.
+ * The slab underside sits at world y=3.0 (feet 0.5 + agent height 1.8 + the
+ * 0.7 m the capsule can rise before its top reaches the slab).
+ */
+function createLadderSlabLayout(seed: string): DioramaLayout {
+  const params = createDioramaParams();
+  const dims = { x: 16, y: 16, z: 16 };
+  const grid = new VoxelGrid(dims);
+  for (let z = 1; z <= 12; z += 1) {
+    for (let x = 1; x <= 12; x += 1) grid.set({ x, y: 0, z }, 'base');
+  }
+  for (let z = 2; z <= 6; z += 1) {
+    for (let x = 2; x <= 7; x += 1) grid.set({ x, y: 0, z }, 'platform');
+  }
+  const cells: GridPoint[] = [];
+  for (let y = 1; y <= 7; y += 1) {
+    grid.set({ x: 4, y, z: 7 }, 'ladder');
+    cells.push({ x: 4, y, z: 7 });
+  }
+  // Upper slab at voxel y=6: top world 3.5 (upper feet), underside world 3.0.
+  // It covers z < 7, so its +z side plane is the ladder's -z entry face.
+  for (let z = 2; z <= 6; z += 1) {
+    for (let x = 2; x <= 7; x += 1) grid.set({ x, y: 6, z }, 'platform');
+  }
+  const zones: Zone[] = [
+    {
+      id: 'zone_low', role: 'normal', stage: 0, tier: 0, support: 'ground', enclosure: 'none',
+      aabb: { min: { x: 2, y: 0, z: 2 }, max: { x: 8, y: 1, z: 7 } }, floorY: 1,
+    },
+    {
+      id: 'zone_high', role: 'normal', stage: 1, tier: 1, support: 'overhang', enclosure: 'none',
+      aabb: { min: { x: 2, y: 6, z: 2 }, max: { x: 8, y: 8, z: 8 } }, floorY: 7,
+    },
+  ];
+  const connectors: Connector[] = [{
+    id: 'ladder_clearance', edgeId: 'ladder_clearance', kind: 'ladder',
+    from: 'zone_low', to: 'zone_high', cells, dir: 'up', traversal: 'both', covered: false,
+    endpoints: { lower: { x: 4, y: 1, z: 6 }, upper: { x: 4, y: 7, z: 6 } },
+  }];
+  return {
+    version: LAYOUT_VERSION,
+    seed,
+    params,
+    units: { ...DEFAULT_UNITS },
+    dims,
+    voxels: encodeVoxels(grid),
+    zones,
+    connectors,
+    locks: [],
+    markers: [{ id: 'marker_entrance', kind: 'entrance', position: { x: 4, y: 1, z: 4 } }],
+    agent: {
+      height: 1.8,
+      radius: 0.3,
+      stepHeight: 0.5,
+      jumpLayers: 2,
+      maxDropLayers: 8,
+      jumpHeight: 1.25,
+      moveSpeed: 4.5,
+      gravity: 30,
+    },
+    mission: { nodes: zones.map((zone) => ({ id: zone.id, role: zone.role, progress: zone.stage, tier: zone.tier })), edges: [] },
+    validation: {
+      reachable: true,
+      deadZones: [],
+      progression: {
+        cellStages: [],
+        keyOrder: [],
+        criticalPath: [],
+        zoneStages: Object.fromEntries(zones.map((zone) => [zone.id, zone.stage])),
+        metrics: { cyclomaticNumber: 0, verticalOverlap: 0, shortcutGain: 0, criticalPathRatio: 0 },
+      },
+      degradations: [],
+      issues: [],
+    },
+  };
+}
+
+interface ClimbApproachRun {
+  reachedUpper: boolean;
+  everClimbed: boolean;
+  exitClimbFrame: number;
+  longestClimbStall: number;
+  climbedWhileOverlapping: boolean;
+  maxFeetY: number;
+  maxEyeY: number;
+  respawns: number;
+  finalFeet: { x: number; y: number; z: number };
+}
+
+/** Holds one horizontal input until the capsule reaches the upper floor. */
+function runClimbApproach(
+  layout: DioramaLayout,
+  start: Vector3,
+  direction: Vector3,
+  dt: number,
+  upperFeetY: number,
+  maxFrames: number,
+  overlap: (controller: CapsuleController) => boolean = () => false,
+): ClimbApproachRun {
+  const controller = new CapsuleController(layout, buildWorld(layout, true));
+  controller.spawn(start);
+  for (let frame = 0; frame < 30; frame += 1) {
+    controller.update(dt, { direction: new Vector3(), jump: false });
+  }
+  let longestClimbStall = 0;
+  let climbStall = 0;
+  let lastY = controller.feet.y;
+  let exitClimbFrame = -1;
+  let everClimbed = false;
+  let climbedWhileOverlapping = false;
+  let maxFeetY = controller.feet.y;
+  let maxEyeY = controller.eye.y;
+  let reachedUpper = false;
+  for (let frame = 0; frame < maxFrames; frame += 1) {
+    controller.update(dt, { direction, jump: false });
+    const feet = controller.feet;
+    maxFeetY = Math.max(maxFeetY, feet.y);
+    maxEyeY = Math.max(maxEyeY, controller.eye.y);
+    if (controller.climbing) {
+      everClimbed = true;
+      if (overlap(controller)) climbedWhileOverlapping = true;
+      climbStall = Math.abs(feet.y - lastY) < 1e-4 ? climbStall + 1 : 0;
+      longestClimbStall = Math.max(longestClimbStall, climbStall);
+    } else {
+      if (everClimbed && exitClimbFrame < 0) exitClimbFrame = frame;
+      climbStall = 0;
+      if (controller.grounded && Math.abs(feet.y - upperFeetY) < 0.12) {
+        reachedUpper = true;
+        break;
+      }
+    }
+    lastY = feet.y;
+  }
+  const final = controller.feet;
+  const result: ClimbApproachRun = {
+    reachedUpper,
+    everClimbed,
+    exitClimbFrame,
+    longestClimbStall,
+    climbedWhileOverlapping,
+    maxFeetY,
+    maxEyeY,
+    respawns: controller.respawns,
+    finalFeet: { x: final.x, y: final.y, z: final.z },
+  };
+  controller.dispose();
+  return result;
+}
+
 describe('capsule roaming on exported collision data', () => {
   it('lands at the entrance without tunnelling or falling', () => {
     const { layout } = generateDiorama('garden-001');
@@ -488,6 +639,109 @@ describe('capsule roaming on exported collision data', () => {
     expect(controller.respawns).toBe(0);
     controller.dispose();
   });
+
+  it.each([1 / 60, 1 / 15])(
+    'clears a slab flush with the ladder face instead of pinning (dt=%s)',
+    (dt) => {
+      const layout = createLadderSlabLayout(`walker-climb-clearance-${dt}`);
+      const upperFeetY = 7 * layout.units.layerHeight;
+      const run = runClimbApproach(
+        layout,
+        new Vector3(4.5, 0.5, 7.0),
+        new Vector3(0, 0, 1),
+        dt,
+        upperFeetY,
+        dt === 1 / 60 ? 1800 : 900,
+        (controller) => controller.feet.y < 3.0 &&
+          controller.feet.z < 7 + layout.agent.radius - 1e-6,
+      );
+      console.log(`CLIMB_CLEARANCE ${JSON.stringify({ seed: layout.seed, dt, ...run })}`);
+      expect(run.climbedWhileOverlapping, 'grabbed while the capsule still overlapped the slab').toBe(false);
+      // Grazing the slab's side plane may still cost a few frames of side-ejection,
+      // but the ascent must never hold climbing for 30 frames without rising.
+      expect(run.longestClimbStall, 'climbing stalled with no vertical progress').toBeLessThan(30);
+      expect(run.reachedUpper, `never reached the upper floor; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
+      expect(run.exitClimbFrame).toBeGreaterThanOrEqual(0);
+      expect(run.maxFeetY).toBeLessThanOrEqual(upperFeetY + 0.15);
+      expect(run.maxEyeY).toBeLessThanOrEqual(upperFeetY + layout.agent.height + 0.2);
+      expect(run.respawns).toBe(0);
+      expect(Math.hypot(run.finalFeet.x - 4.5, run.finalFeet.z - 6.5)).toBeLessThan(1);
+    },
+    30_000,
+  );
+
+  it('does not stall on the slab-covered ladder from any of four approaches', () => {
+    const layout = createLadderSlabLayout('walker-climb-clearance-four-ways');
+    const upperFeetY = 7 * layout.units.layerHeight;
+    const approaches = [
+      // The slab side: the capsule starts under the slab and must walk past the
+      // slab footprint before the upward grab is legal.
+      { name: 'north-under-slab', start: new Vector3(4.5, 0.5, 3.0), direction: new Vector3(0, 0, 1), expectsClimb: true },
+      { name: 'south-open', start: new Vector3(4.5, 0.5, 11.0), direction: new Vector3(0, 0, -1), expectsClimb: false },
+      { name: 'west-open', start: new Vector3(1.5, 0.5, 7.5), direction: new Vector3(1, 0, 0), expectsClimb: false },
+      { name: 'east-open', start: new Vector3(8.5, 0.5, 7.5), direction: new Vector3(-1, 0, 0), expectsClimb: false },
+    ];
+    for (const approach of approaches) {
+      const run = runClimbApproach(
+        layout,
+        approach.start,
+        approach.direction,
+        1 / 60,
+        upperFeetY,
+        // The open approaches only need to cross the ladder cell and prove they
+        // never grabbed; a long run would walk off the far edge of the floor.
+        approach.expectsClimb ? 900 : 90,
+        (controller) => controller.feet.y < 3.0 &&
+          controller.feet.z < 7 + layout.agent.radius - 1e-6,
+      );
+      console.log(`CLIMB_CLEARANCE_FOUR ${JSON.stringify({ name: approach.name, ...run })}`);
+      expect(run.longestClimbStall, `${approach.name} held climbing without rising`).toBeLessThan(30);
+      if (approach.expectsClimb) {
+        expect(run.reachedUpper, `${approach.name} could not summit; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
+        expect(run.longestClimbStall, `${approach.name} stalled while climbing`).toBeLessThan(30);
+        expect(run.climbedWhileOverlapping, `${approach.name} grabbed inside the slab footprint`).toBe(false);
+        expect(run.maxFeetY).toBeLessThanOrEqual(upperFeetY + 0.15);
+        expect(run.maxEyeY).toBeLessThanOrEqual(upperFeetY + layout.agent.height + 0.2);
+        expect(run.respawns).toBe(0);
+      } else {
+        expect(run.everClimbed, `${approach.name} must not enter climbing`).toBe(false);
+        expect(run.respawns).toBe(0);
+      }
+    }
+  }, 60_000);
+
+  it('climbs exp-1 edge_009_open from the reported bad starts at both frame sizes', () => {
+    const params = createDioramaParams({ lockCount: 1, shortcutCount: 1, cycleCount: 3 });
+    const { layout } = generateDiorama('exp-1', params);
+    const connector = layout.connectors.find((candidate) => candidate.id === 'edge_009_open');
+    expect(connector).toBeDefined();
+    const endpoints = verticalEndpoints(connector as Connector);
+    if (endpoints === undefined) throw new Error('edge_009_open has no vertical endpoints.');
+    const upperFeetY = endpoints.upper.y * layout.units.layerHeight;
+    const upperFeet = markerFeetPosition(endpoints.upper, layout);
+    for (const dt of [1 / 60, 1 / 15]) {
+      for (const startZ of [26.5, 26.575]) {
+        const run = runClimbApproach(
+          layout,
+          new Vector3(14.5, 0.5, startZ),
+          new Vector3(0, 0, 1),
+          dt,
+          upperFeetY,
+          dt === 1 / 60 ? 1800 : 900,
+        );
+        console.log(`EXP1_CLIMB ${JSON.stringify({ dt, startZ, ...run })}`);
+        expect(run.reachedUpper, `dt=${dt} z0=${startZ} never summited; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
+        expect(run.longestClimbStall, `dt=${dt} z0=${startZ} stalled while climbing`).toBeLessThan(30);
+        expect(run.respawns, `dt=${dt} z0=${startZ} respawned`).toBe(0);
+        expect(run.maxFeetY).toBeLessThanOrEqual(upperFeetY + 0.15);
+        expect(run.maxEyeY).toBeLessThanOrEqual(upperFeetY + layout.agent.height + 0.2);
+        expect(
+          Math.hypot(run.finalFeet.x - upperFeet.x, run.finalFeet.z - upperFeet.z),
+          `dt=${dt} z0=${startZ} landed away from the upper endpoint`,
+        ).toBeLessThan(1);
+      }
+    }
+  }, 120_000);
 
   it('respawns at the last safe point near a fall instead of the entrance', () => {
     const layout = createStepLayout('walker-last-safe-point');

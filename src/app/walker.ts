@@ -387,6 +387,30 @@ export class CapsuleController {
     }
   }
 
+  /**
+   * A ladder only admits an upward grab when the whole capsule column clears
+   * every collision triangle from the current feet to the top exit. The
+   * endpoint alone is not enough: a floor slab can block the middle of the
+   * sweep even though the top of the climb is open.
+   */
+  private hasVerticalClimbClearance(route: ClimbRoute): boolean {
+    const rise = route.topHeight + CLIMB_TUNING.verticalTolerance - this.feet.y;
+    if (rise <= 0) return true;
+    const probe = this.capsule.clone();
+    const segmentLength = this.layout.agent.radius / 2;
+    let remaining = rise;
+    while (remaining > 1e-10) {
+      const segment = Math.min(remaining, segmentLength);
+      probe.translate(new Vector3(0, segment, 0));
+      for (const triangle of this.triangles) {
+        const result = this.triangleTester.triangleCapsuleIntersect(probe, triangle) as Contact | false;
+        if (result !== false && result.depth > 1e-10) return false;
+      }
+      remaining -= segment;
+    }
+    return true;
+  }
+
   private findClimbRoute(direction: Vector3): ClimbRoute | undefined {
     if (direction.lengthSq() <= 1e-10) return undefined;
     const feet = this.feet;
@@ -412,6 +436,9 @@ export class CapsuleController {
         if (!insideCell) continue;
         const ladderFacing = nearUpper ? route.upperFacing : route.lowerFacing;
         if (direction.dot(ladderFacing) <= CLIMB_TUNING.attachmentDot) continue;
+        // Downward grabs already start above the obstruction; only an upward
+        // grab needs the full climb column to be clear.
+        if (!nearUpper && !this.hasVerticalClimbClearance(route)) continue;
         if (best === undefined || distance < best.distance) best = { route, distance };
       }
     }
