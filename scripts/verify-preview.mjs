@@ -404,6 +404,116 @@ try {
     await nextRenderedFrame();
     return JSON.parse(await evaluate('window.__DIORAMA_DEBUG__.layoutJson()'));
   };
+  // `voxels.data` runs x-fastest, then y, then z, so a cell's flat index is
+  // x + dims.x * (y + dims.y * z); decode it once instead of scanning runs.
+  const decodeVoxels = (layout) => {
+    const { dims, voxels } = layout;
+    const palette = new Uint8Array(dims.x * dims.y * dims.z);
+    let cursor = 0;
+    for (const run of voxels.data.split(',')) {
+      const [index, length] = run.split('*').map(Number);
+      palette.fill(index, cursor, cursor + length);
+      cursor += length;
+    }
+    return (x, y, z) => {
+      if (x < 0 || y < 0 || z < 0 || x >= dims.x || y >= dims.y || z >= dims.z) return 'empty';
+      return voxels.kinds[palette[x + dims.x * (y + dims.y * z)]];
+    };
+  };
+  const jumpClearanceLayers = (layout) => Math.ceil(
+    (layout.agent.height + layout.agent.jumpHeight + 0.1) / layout.units.layerHeight,
+  );
+  // The capsule has to rise by agent.height through a full jump, so probe a
+  // Zone floor cell that is empty from floorY up for that many layers.
+  const jumpProbe = (layout) => {
+    const kindAt = decodeVoxels(layout);
+    const need = jumpClearanceLayers(layout);
+    const clears = (x, z, floorY) => {
+      if (kindAt(x, floorY - 1, z) === 'empty') return false;
+      for (let y = floorY; y < floorY + need; y += 1) {
+        if (kindAt(x, y, z) !== 'empty') return false;
+        if (kindAt(x + 1, y, z) !== 'empty' || kindAt(x - 1, y, z) !== 'empty' ||
+          kindAt(x, y, z + 1) !== 'empty' || kindAt(x, y, z - 1) !== 'empty') return false;
+      }
+      return true;
+    };
+    for (const zone of [...layout.zones].sort((left, right) => left.id.localeCompare(right.id))) {
+      for (let x = zone.aabb.min.x + 1; x < zone.aabb.max.x - 1; x += 1) {
+        for (let z = zone.aabb.min.z + 1; z < zone.aabb.max.z - 1; z += 1) {
+          if (!clears(x, z, zone.floorY)) continue;
+          return {
+            feet: { x: x + 0.5, y: zone.floorY * layout.units.layerHeight, z: z + 0.5 },
+            zoneId: zone.id,
+          };
+        }
+      }
+    }
+    throw new Error(`${layout.seed} has no floor cell with ${need} layers of jump clearance.`);
+  };
+  // The driven route must visit every key before the goal. `criticalPath` is a
+  // post-progression entrance -> goal path and may skip the keys entirely, so
+  // rebuild the route from the strict traversal graph the game itself walks.
+  const missionRoute = async () => evaluate(`(async () => {
+    const validation = await import('/src/validation/index.ts');
+    const layout = JSON.parse(window.__DIORAMA_DEBUG__.layoutJson());
+    const cellKey = (point) => point.x + ',' + point.y + ',' + point.z;
+    const graph = validation.buildTraversalGraph(validation.validationSceneFromLayout(layout), 'strict');
+    if (graph.entranceKey === undefined) throw new Error(layout.seed + ' has no entrance node.');
+    const openLocks = new Set();
+    const segments = [];
+    let current = graph.entranceKey;
+    for (const keyId of layout.validation.progression.keyOrder) {
+      const marker = layout.markers.find((candidate) => candidate.kind === 'key' && candidate.keyId === keyId);
+      if (marker === undefined) throw new Error(layout.seed + ' has no marker for key ' + keyId + '.');
+      const target = cellKey(marker.position);
+      const path = validation.shortestPath(graph, current, target, openLocks);
+      if (path.length === 0) {
+        throw new Error(layout.seed + ' has no strict route to key ' + keyId + ' from ' + current + ' to ' + target + ' with openLocks [' + [...openLocks].join(',') + '].');
+      }
+      segments.push({ kind: 'key', keyId, to: target, path });
+      current = target;
+      const lock = layout.locks.find((candidate) => candidate.keyId === keyId);
+      if (lock === undefined) throw new Error(layout.seed + ' has no lock for key ' + keyId + '.');
+      openLocks.add(lock.id);
+    }
+    const goalMarker = layout.markers.find((candidate) => candidate.kind === 'goal');
+    if (goalMarker === undefined) throw new Error(layout.seed + ' has no goal marker.');
+    const goal = cellKey(goalMarker.position);
+    const goalPath = validation.shortestPath(graph, current, goal, openLocks);
+    if (goalPath.length === 0) {
+      throw new Error(layout.seed + ' has no strict route to goal from ' + current + ' to ' + goal + ' with openLocks [' + [...openLocks].join(',') + '].');
+    }
+    segments.push({ kind: 'goal', keyId: null, to: goal, path: goalPath });
+    const routeKeys = [];
+    const keyKeys = [];
+    for (const segment of segments) {
+      routeKeys.push(...(routeKeys.length === 0 ? segment.path : segment.path.slice(1)));
+      if (segment.kind === 'key') keyKeys.push(segment.to);
+    }
+    const points = routeKeys.map((key) => {
+      const node = graph.nodes.get(key);
+      if (node === undefined) throw new Error(layout.seed + ' route references unknown node ' + key + '.');
+      return node.point;
+    });
+    const last = points[points.length - 1];
+    if (last === undefined || cellKey(last) !== goal) {
+      throw new Error(layout.seed + ' route ends at ' + (last === undefined ? 'nothing' : cellKey(last)) + ' instead of the goal ' + goal + '.');
+    }
+    let previous = -1;
+    for (const key of keyKeys) {
+      const index = routeKeys.indexOf(key);
+      if (index <= previous) throw new Error(layout.seed + ' route visits key ' + key + ' out of order (at ' + index + ').');
+      previous = index;
+    }
+    return {
+      entranceKey: graph.entranceKey,
+      goal,
+      keys: keyKeys,
+      openLocks: [...openLocks],
+      points,
+      walkable: [...graph.nodes.keys()],
+    };
+  })()`);
   const primaryPath = (connector) => {
     const cells = connector.cells;
     const half = cells.length / 2;
@@ -579,9 +689,7 @@ try {
   await setNumberParameter('钥匙门数量', 1);
   await setNumberParameter('近路数量', 1);
   await setNumberParameter('循环模式数量', 3);
-  // Use an entrance with enough clearance for the full jump capsule, rather
-  // than garden-001's valid standing clearance beneath an overhead floor.
-  await setSeed('garden-003');
+  const gardenLayout = await setSeed('garden-003');
 
   // ---- basic roaming: real drag look, pitch, WASD movement, jump, orbit restore ----
   const initialWalkState = await clickWalkButton();
@@ -603,52 +711,68 @@ try {
   screenshotPaths.push('docs/images/walk-look-up.png');
   await dragMouse(0, 180);
 
-  const jumpStart = await readWalkState();
-  await dispatchKey('keyDown', 'Space');
-  let jumpHeldState = jumpStart;
-  let jumpMaximum = jumpStart.cameraPosition.y;
-  const jumpStarted = Date.now();
-  // Software-rendered Chromium can deliver only one frame in 80 ms. Hold Space
-  // until the real camera reaches the required height instead of releasing it
-  // before the next physics frame has had a chance to run.
-  while (Date.now() - jumpStarted < 1500 && jumpMaximum - jumpStart.cameraPosition.y < 0.8) {
-    jumpHeldState = await readWalkState();
-    if (jumpHeldState.cameraPosition.y > jumpMaximum) {
-      jumpMaximum = jumpHeldState.cameraPosition.y;
-      if (jumpMaximum - jumpStart.cameraPosition.y >= 0.75) {
-        await captureScreenshot(resolve('docs/images/walk-jump.png'));
-      }
-    }
-    await delay(20);
-  }
-  await dispatchKey('keyUp', 'Space');
-  let jumpLanded = false;
+  const jumpProbePoint = jumpProbe(gardenLayout);
+  console.log(JSON.stringify({
+    jumpProbe: jumpProbePoint,
+    jumpClearanceLayers: jumpClearanceLayers(gardenLayout),
+  }));
+  const origin = await readWalkState();
+  let jumpRise = 0;
   let jumpLandingMs = 0;
-  const landingStarted = Date.now();
-  while (Date.now() - landingStarted < 1500) {
-    const state = await readWalkState();
-    if (state.cameraPosition.y > jumpMaximum) {
-      jumpMaximum = state.cameraPosition.y;
-      if (jumpMaximum - jumpStart.cameraPosition.y >= 0.75) {
-        await captureScreenshot(resolve('docs/images/walk-jump.png'));
+  try {
+    await placeWalker(jumpProbePoint.feet, origin.yaw);
+    await nextRenderedFrame();
+    await nextRenderedFrame();
+    const jumpOrigin = await readWalkState();
+    await dispatchKey('keyDown', 'Space');
+    let jumpHeldState = jumpOrigin;
+    let jumpMaximum = jumpOrigin.cameraPosition.y;
+    const jumpStarted = Date.now();
+    // Software-rendered Chromium can deliver only one frame in 80 ms. Hold Space
+    // until the real camera reaches the required height instead of releasing it
+    // before the next physics frame has had a chance to run.
+    while (Date.now() - jumpStarted < 1500 && jumpMaximum - jumpOrigin.cameraPosition.y < 0.8) {
+      jumpHeldState = await readWalkState();
+      if (jumpHeldState.cameraPosition.y > jumpMaximum) {
+        jumpMaximum = jumpHeldState.cameraPosition.y;
+        if (jumpMaximum - jumpOrigin.cameraPosition.y >= 0.75) {
+          await captureScreenshot(resolve('docs/images/walk-jump.png'));
+        }
       }
+      await delay(20);
     }
-    if (
-      jumpMaximum - jumpStart.cameraPosition.y >= 0.8 &&
-      state.onFloor &&
-      Math.abs(state.feet.y - jumpStart.feet.y) < 0.15 &&
-      Date.now() - landingStarted > 100
-    ) {
-      jumpLanded = true;
-      jumpLandingMs = Date.now() - jumpStarted;
-      break;
+    await dispatchKey('keyUp', 'Space');
+    let jumpLanded = false;
+    const landingStarted = Date.now();
+    while (Date.now() - landingStarted < 1500) {
+      const state = await readWalkState();
+      if (state.cameraPosition.y > jumpMaximum) {
+        jumpMaximum = state.cameraPosition.y;
+        if (jumpMaximum - jumpOrigin.cameraPosition.y >= 0.75) {
+          await captureScreenshot(resolve('docs/images/walk-jump.png'));
+        }
+      }
+      if (
+        jumpMaximum - jumpOrigin.cameraPosition.y >= 0.8 &&
+        state.onFloor &&
+        Math.abs(state.feet.y - jumpOrigin.feet.y) < 0.15 &&
+        Date.now() - landingStarted > 100
+      ) {
+        jumpLanded = true;
+        jumpLandingMs = Date.now() - jumpStarted;
+        break;
+      }
+      await delay(20);
     }
-    await delay(20);
+    jumpRise = jumpMaximum - jumpOrigin.cameraPosition.y;
+    if (jumpRise < 0.8) throw new Error(`Camera rose only ${jumpRise.toFixed(3)}m during jump: ${JSON.stringify({ jumpOrigin, jumpHeldState })}`);
+    if (!jumpLanded) throw new Error('Capsule did not land within 1.5 seconds after jumping.');
+    screenshotPaths.push('docs/images/walk-jump.png');
+  } finally {
+    await placeWalker(origin.feet, origin.yaw);
+    await nextRenderedFrame();
+    await nextRenderedFrame();
   }
-  const jumpRise = jumpMaximum - jumpStart.cameraPosition.y;
-  if (jumpRise < 0.8) throw new Error(`Camera rose only ${jumpRise.toFixed(3)}m during jump: ${JSON.stringify({ jumpStart, jumpHeldState })}`);
-  if (!jumpLanded) throw new Error('Capsule did not land within 1.5 seconds after jumping.');
-  screenshotPaths.push('docs/images/walk-jump.png');
 
   const movement = await walkForwardFor();
   await leaveRoaming();
@@ -674,13 +798,15 @@ try {
     if (!missionLayout.validation.reachable) {
       throw new Error(`${missionSeed} is unreachable: ${JSON.stringify(missionLayout.validation.issues)}`);
     }
-    const path = missionLayout.validation.progression.criticalPath;
-    if (path.length === 0) throw new Error(`${missionSeed} has no G_min critical path.`);
+    const route = await missionRoute();
     console.log(JSON.stringify({
       missionSeed,
       locks: missionLayout.locks.length,
       keyOrder: missionLayout.validation.progression.keyOrder,
-      criticalPath: path.length,
+      routeCells: route.points.length,
+      keys: route.keys,
+      goal: route.goal,
+      openLocks: route.openLocks,
       verticals: missionLayout.connectors
         .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft')
         .map((connector) => connector.id),
@@ -692,13 +818,84 @@ try {
     z: (cell.z + 0.5) * missionLayout.units.cellSize,
   });
   const verticalCells = new Set();
-  for (const connector of missionLayout.connectors) {
-    if (connector.kind !== 'ladder' && connector.kind !== 'shaft') continue;
+  const climbConnectors = missionLayout.connectors.filter(
+    (connector) => connector.kind === 'ladder' || connector.kind === 'shaft',
+  );
+  for (const connector of climbConnectors) {
     for (const cell of connector.cells) verticalCells.add(cellKey(cell));
   }
+  const walkable = new Set(route.walkable);
+  const kindAt = decodeVoxels(missionLayout);
+  const solid = (kind) => kind !== 'empty' && kind !== 'ladder';
+  const headLayers = Math.ceil(missionLayout.agent.height / missionLayout.units.layerHeight);
+  // The walker grabs a ladder as soon as the capsule centre crosses into the
+  // ladder cell, so an approach along the climbing face can pin the capsule
+  // half a cell under the floor above and stall the ascent. When that overhang
+  // is there, walk to the side lane first and start the climb at cell centre.
+  const climbBlocked = (entry, exit, attach) => {
+    const size = missionLayout.units.cellSize;
+    const radius = missionLayout.agent.radius;
+    const centerX = (entry.x + 0.5) * size - attach.x * size / 2;
+    const centerZ = (entry.z + 0.5) * size - attach.z * size / 2;
+    for (let y = entry.y; y <= exit.y + headLayers; y += 1) {
+      for (let x = Math.floor((centerX - radius) / size); x <= Math.floor((centerX + radius) / size); x += 1) {
+        for (let z = Math.floor((centerZ - radius) / size); z <= Math.floor((centerZ + radius) / size); z += 1) {
+          if (solid(kindAt(x, y, z))) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const climbFace = (connector, cell) => {
+    const lower = connector.endpoints?.lower;
+    if (lower === undefined) return undefined;
+    const dx = cell.x - lower.x;
+    const dz = cell.z - lower.z;
+    if (dx === 0 && dz === 0) return undefined;
+    return Math.abs(dx) >= Math.abs(dz)
+      ? { x: Math.sign(dx), z: 0 }
+      : { x: 0, z: Math.sign(dz) };
+  };
+  const climbAt = (cell) => climbConnectors.find((connector) =>
+    connector.cells.some((candidate) => candidate.x === cell.x && candidate.z === cell.z));
+  // A ladder or shaft shows up as one route cell per layer. Keep only the cell
+  // where the route leaves the column, so the capsule climbs or descends the
+  // shaft in one move instead of targeting rungs it is not standing on. The
+  // run's direction decides when that waypoint counts as reached.
   const waypoints = [];
-  for (const cell of missionLayout.validation.progression.criticalPath) {
-    const target = { ...worldTarget(cell), vertical: verticalCells.has(cellKey(cell)) };
+  for (let index = 0; index < route.points.length; index += 1) {
+    const start = route.points[index];
+    let end = index;
+    while (end + 1 < route.points.length &&
+      route.points[end + 1].x === start.x && route.points[end + 1].z === start.z) end += 1;
+    const exit = route.points[end];
+    const target = {
+      ...worldTarget(exit),
+      vertical: exit.y !== start.y && verticalCells.has(cellKey(exit)),
+      descending: exit.y < start.y,
+    };
+    if (exit.y > start.y && verticalCells.has(cellKey(exit))) {
+      const path = route.points[index - 1];
+      const connector = climbAt(start);
+      target.attach = connector === undefined ? undefined : climbFace(connector, start);
+      target.column = { x: start.x, z: start.z };
+      if (target.attach !== undefined && path !== undefined &&
+        path.x === start.x - target.attach.x && path.y === start.y &&
+        path.z === start.z - target.attach.z && climbBlocked(start, exit, target.attach)) {
+        const sides = target.attach.x !== 0
+          ? [{ x: 0, z: 1 }, { x: 0, z: -1 }]
+          : [{ x: 1, z: 0 }, { x: -1, z: 0 }];
+        for (const side of sides) {
+          const lane = { x: start.x + side.x, y: start.y, z: start.z + side.z };
+          const behind = { x: path.x + side.x, y: path.y, z: path.z + side.z };
+          if (!walkable.has(cellKey(lane)) || !walkable.has(cellKey(behind))) continue;
+          if (verticalCells.has(cellKey(lane))) continue;
+          waypoints.push({ ...worldTarget(behind), vertical: false, descending: false });
+          waypoints.push({ ...worldTarget(lane), vertical: false, descending: false });
+          break;
+        }
+      }
+    }
     const previous = waypoints.at(-1);
     if (
       previous === undefined ||
@@ -707,6 +904,7 @@ try {
     ) {
       waypoints.push(target);
     }
+    index = end;
   }
 
   await clickWalkButton();
@@ -732,9 +930,14 @@ try {
       const horizontal = Math.hypot(dx, dz);
       const vertical = target.y - missionState.feet.y;
       const reached = target.vertical
-        // A ladder/shaft waypoint is cleared once the capsule climbed to its level;
-        // it stays inside the shaft column, so horizontal distance never reaches 0.5.
-        ? horizontal < 1.5 && missionState.feet.y >= target.y - 0.25
+        // A ladder/shaft waypoint is cleared once the capsule reached the level
+        // where the route leaves the column. It stays inside the shaft column,
+        // so horizontal distance never reaches 0.5. Climbing and descending need
+        // opposite inequalities: counting a descent from the lip strands the
+        // walk above the floor it was meant to reach.
+        ? horizontal < 1.5 && (target.descending
+          ? missionState.feet.y <= target.y + 0.25
+          : missionState.feet.y >= target.y - 0.25)
         : !missionState.climbing && horizontal < 0.5 && Math.abs(vertical) < 0.6;
       if (reached) {
         if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
@@ -754,8 +957,18 @@ try {
         holdingBack = descend;
       }
       await dispatchKey('keyDown', holdingBack ? 'KeyS' : 'KeyW');
-      if (!missionState.climbing && horizontal > 0.28) {
-        const desiredYaw = Math.atan2(-dx, -dz);
+      let desiredYaw;
+      if (!missionState.climbing && missionState.onFloor && target.attach !== undefined &&
+        target.column !== undefined &&
+        Math.floor(missionState.feet.x) === target.column.x &&
+        Math.floor(missionState.feet.z) === target.column.z) {
+        // Standing inside the shaft cell: face the climbing face so the capsule
+        // grabs the ladder at cell centre, clear of the floor on the near side.
+        desiredYaw = Math.atan2(-target.attach.x, -target.attach.z);
+      } else if (!missionState.climbing && missionState.onFloor && horizontal > 0.28) {
+        desiredYaw = Math.atan2(-dx, -dz);
+      }
+      if (desiredYaw !== undefined) {
         let yawDelta = desiredYaw - missionState.yaw;
         while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
         while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;

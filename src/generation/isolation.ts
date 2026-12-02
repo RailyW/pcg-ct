@@ -61,6 +61,87 @@ export function enclosureRejection(world: CoarseWorld, ctx: Pick<GenContext, 'mi
   return undefined;
 }
 
+/** Extra shortcuts are named after the zone pair they join; pattern shortcuts are not. */
+function isExtraShortcut(edge: MissionEdge): boolean {
+  return edge.id.startsWith('edge_shortcut_');
+}
+
+/**
+ * R4-5: enclose can leave a shortcut worth less than the factor of two it was
+ * selected for. Drop the weakest such shortcut instead of searching for a
+ * replacement; each removal is reported as a degradation by `computeEnclosures`.
+ */
+export function pruneIneffectiveShortcuts(
+  ctx: GenContext,
+  enclosure: Map<string, ZoneEnclosureChoice>,
+  covered: Set<string>,
+): number {
+  let removed = 0;
+  for (;;) {
+    const shortcuts = ctx.mission.edges.filter((edge) => edge.kind === 'shortcut');
+    if (shortcuts.length === 0) return removed;
+    const world = worldFor(ctx, decisionsFor(enclosure, covered));
+    const open = new Set(shortcuts.map((edge) => edge.id));
+    let weakest: { edge: MissionEdge; gain: number } | undefined;
+    for (const edge of shortcuts) {
+      const gain = shortcutGain(world, edge, open);
+      if (weakest === undefined || gain < weakest.gain ||
+        (gain === weakest.gain && edge.id.localeCompare(weakest.edge.id) < 0)) {
+        weakest = { edge, gain };
+      }
+    }
+    if (weakest === undefined || weakest.gain >= 2) return removed;
+    ctx.mission.edges.splice(ctx.mission.edges.indexOf(weakest.edge), 1);
+    ctx.connections.delete(weakest.edge.id);
+    covered.delete(weakest.edge.id);
+    removed += 1;
+  }
+}
+
+function shortcutCounts(ctx: GenContext): { extra: number; pattern: number } {
+  let extra = 0;
+  let pattern = 0;
+  for (const edge of ctx.mission.edges) {
+    if (edge.kind !== 'shortcut') continue;
+    if (isExtraShortcut(edge)) extra += 1;
+    else pattern += 1;
+  }
+  return { extra, pattern };
+}
+
+function recordShortcutPruning(
+  ctx: GenContext,
+  before: { extra: number; pattern: number },
+  after: { extra: number; pattern: number },
+): void {
+  const extra = before.extra - after.extra;
+  const pattern = before.pattern - after.pattern;
+  if (extra > 0) {
+    const reason = `Enclose: removed ${extra} shortcut(s) whose coarse gain fell below 2.`;
+    const existing = ctx.validation.degradations.find((degradation) => degradation.feature === 'shortcut');
+    if (existing === undefined) {
+      ctx.validation.degradations.push({
+        feature: 'shortcut',
+        requested: ctx.params.shortcutCount,
+        realized: after.extra,
+        reason,
+      });
+    } else {
+      existing.realized = after.extra;
+      existing.reason = `${existing.reason} ${reason}`;
+    }
+  }
+  if (pattern > 0) {
+    const requested = ctx.appliedPatterns.filter((id) => id === 'shortcutLoop').length;
+    ctx.validation.degradations.push({
+      feature: 'shortcutLoop',
+      requested,
+      realized: requested - pattern,
+      reason: 'Enclose: removed pattern shortcut(s) whose coarse gain fell below 2.',
+    });
+  }
+}
+
 function threatenedHeight(
   ctx: GenContext,
   decisions: CoarseDecisions,
@@ -82,7 +163,7 @@ function threatenedHeight(
     if (node === undefined) continue;
     if (node.ownerId === zone.id) continue;
     if (!canCoarselyReach(node, boundary, ctx.agent, DEFAULT_UNITS)) continue;
-    maximum = Math.max(maximum, node.y);
+    maximum = Math.max(maximum, node.yTop ?? node.y);
   }
   const wallHeight = Math.max(
     ctx.agent.jumpLayers + 1,
@@ -104,6 +185,10 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     ctx.zones.map((zone) => [zone.id, maximumEnclosureChoice(zone, headroom)]),
   );
   const covered = coveredByDefault(ctx);
+  // A shortcut the initial maximum enclosure already weakens cannot survive the
+  // relaxation below, so drop it before the minimization items are collected.
+  const shortcutsBefore = shortcutCounts(ctx);
+  const prunedBefore = pruneIneffectiveShortcuts(ctx, enclosure, covered);
   const items: Array<{ stage: number; id: string; zone?: Zone; edgeId?: string }> = [
     ...ctx.zones.filter((zone) => zone.stage > 0)
       .map((zone) => ({ stage: zone.stage, id: zone.id, zone })),
@@ -152,6 +237,13 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     if (retainedForShortcut) ctx.enclosureShortcutRetained += 1;
   }
 
+  // The relaxed enclosure is the one that ships, so measure gains once more on
+  // it; the loop above already refused any step that lowered a gain below two.
+  const prunedAfter = pruneIneffectiveShortcuts(ctx, enclosure, covered);
+  const shortcutsAfter = shortcutCounts(ctx);
+  ctx.enclosureShortcutPruned = prunedBefore + prunedAfter;
+  recordShortcutPruning(ctx, shortcutsBefore, shortcutsAfter);
+
   for (const connection of [...ctx.connections.values()]) {
     const coveredEdge = covered.has(connection.placement.edge.id);
     const choice = enclosure.get(connection.placement.to.id) as ZoneEnclosureChoice;
@@ -167,7 +259,10 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     result.set(zone.id, { kind: choice.kind, wallHeight: choice.wallHeight });
   }
   ctx.enclosureDecisions = result;
-  ctx.hooks?.onEnclosureReport?.({ shortcutRetained: ctx.enclosureShortcutRetained ?? 0 });
+  ctx.hooks?.onEnclosureReport?.({
+    shortcutRetained: ctx.enclosureShortcutRetained ?? 0,
+    shortcutPruned: ctx.enclosureShortcutPruned ?? 0,
+  });
   return result;
 }
 

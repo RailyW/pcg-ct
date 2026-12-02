@@ -1,6 +1,6 @@
 export { embedMission, embedPass, embedScore, EMBED_NODE_BUDGET, EMBED_WEIGHTS } from './embed';
 export { footprintPass } from './footprint';
-export { enclosePass, computeEnclosures, coveredByDefault, enclosureRejection, maximumEnclosureChoice, shortcutsRemainEffective } from './isolation';
+export { enclosePass, computeEnclosures, coveredByDefault, enclosureRejection, maximumEnclosureChoice, pruneIneffectiveShortcuts, shortcutsRemainEffective } from './isolation';
 export { canCoarselyReach, coarseHorizontalGap, coarseJumpDistance, CoarseWorld } from '../validation/coarse';
 export type {
   CoarseCheckpoint,
