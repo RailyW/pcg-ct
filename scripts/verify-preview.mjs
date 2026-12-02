@@ -913,6 +913,7 @@ try {
   const missionTimeoutMs = Number(process.env.PREVIEW_MISSION_TIMEOUT_MS ?? 300000);
   const traceMission = process.env.PREVIEW_TRACE === '1';
   let lastMissionTrace = 0;
+  let lastWaitLanding = 0;
   let missionState = await readWalkState();
   let targetIndex = 0;
   let holdingBack = false;
@@ -929,16 +930,24 @@ try {
       const dz = target.z - missionState.feet.z;
       const horizontal = Math.hypot(dx, dz);
       const vertical = target.y - missionState.feet.y;
+      const verticalAtLevel = target.vertical && horizontal < 1.5 && (target.descending
+        ? missionState.feet.y <= target.y + 0.25
+        : missionState.feet.y >= target.y - 0.25);
       const reached = target.vertical
         // A ladder/shaft waypoint is cleared once the capsule reached the level
-        // where the route leaves the column. It stays inside the shaft column,
-        // so horizontal distance never reaches 0.5. Climbing and descending need
-        // opposite inequalities: counting a descent from the lip strands the
-        // walk above the floor it was meant to reach.
-        ? horizontal < 1.5 && (target.descending
-          ? missionState.feet.y <= target.y + 0.25
-          : missionState.feet.y >= target.y - 0.25)
+        // where the route leaves the column AND settled on the floor there. It
+        // stays inside the shaft column, so horizontal distance never reaches
+        // 0.5. Climbing and descending need opposite inequalities: counting a
+        // descent from the lip strands the walk above the floor it was meant to
+        // reach. Advancing while still climbing or airborne would re-aim the
+        // capsule mid-air and send it off the upper landing.
+        ? !missionState.climbing && missionState.onFloor && verticalAtLevel
         : !missionState.climbing && horizontal < 0.5 && Math.abs(vertical) < 0.6;
+      if (traceMission && verticalAtLevel && (missionState.climbing || !missionState.onFloor) &&
+        Date.now() - lastWaitLanding > 1000) {
+        console.log('MISSION_WAIT_LANDING', JSON.stringify({ targetIndex, feet: missionState.feet, climbing: missionState.climbing, onFloor: missionState.onFloor }));
+        lastWaitLanding = Date.now();
+      }
       if (reached) {
         if (traceMission) console.log('MISSION_REACHED', JSON.stringify({ targetIndex, target, feet: missionState.feet, climbing: missionState.climbing, respawns: missionState.respawns }));
         targetIndex += 1;
