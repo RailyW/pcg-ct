@@ -17,7 +17,7 @@ import { enclosePass } from './isolation';
 import { footprintPass } from './footprint';
 import { markersPass } from './markers';
 import { planMission, type MissionPlanParams } from './mission';
-import { availableTierCount, planPass } from './plan';
+import { missionPlanControls, planPass } from './plan';
 import { realizePass } from './realize';
 import { selectShortcuts, shortcutsPass, type ShortcutSelectionStatus } from './shortcuts';
 import { solidifyPass } from './solidify';
@@ -165,11 +165,7 @@ interface PlanAttempt {
 }
 
 function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): CoarsePlanResult {
-  const initial: MissionPlanParams = {
-    cycleCount: ctx.params.cycleCount,
-    lockCount: ctx.params.lockCount,
-    tierCount: availableTierCount(ctx.params, ctx.agent),
-  };
+  const initial: MissionPlanParams = missionPlanControls(ctx);
   let attemptIndex = 0;
   const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation): PlanAttempt => {
     const index = (attemptIndex += 1);

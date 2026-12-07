@@ -10,6 +10,12 @@ import type {
 
 export interface MissionPlanParams extends Pick<DioramaParams, 'cycleCount' | 'lockCount' | 'tierCount'> {
   patternLimits?: Partial<Record<'vista' | 'altRoute' | 'shortcutLoop', number>>;
+  /** Required when embedding cannot place two zones in the same column. */
+  requireBipartite?: boolean;
+  /** Largest connected column component available to the mission. */
+  maxNodeCount?: number;
+  /** Required when the column grid has no 2x2 block for the initial cycle. */
+  requireAcyclic?: boolean;
 }
 
 export interface CycleBudget {
@@ -258,6 +264,49 @@ export const CYCLE_PATTERNS: readonly CyclePattern[] = [
   altRoutePattern,
 ];
 
+function isBipartite(graph: MissionGraph): boolean {
+  const color = new Map<string, number>();
+  for (const missionNode of graph.nodes) {
+    if (color.has(missionNode.id)) continue;
+    color.set(missionNode.id, 0);
+    const queue = [missionNode.id];
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const current = queue[cursor] as string;
+      const currentColor = color.get(current) as number;
+      for (const edge of graph.edges) {
+        const next = edge.from === current ? edge.to : edge.to === current ? edge.from : undefined;
+        if (next === undefined) continue;
+        const nextColor = color.get(next);
+        if (nextColor === currentColor) return false;
+        if (nextColor === undefined) {
+          color.set(next, currentColor ^ 1);
+          queue.push(next);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function patternKeepsConstraints(
+  graph: MissionGraph,
+  pattern: CyclePattern,
+  edge: MissionEdge,
+  rng: Rng,
+  params: MissionPlanParams,
+): boolean {
+  const candidate: MissionGraph = {
+    nodes: graph.nodes.map((missionNode) => ({ ...missionNode })),
+    edges: graph.edges.map((missionEdge) => ({ ...missionEdge })),
+  };
+  const candidateEdge = candidate.edges.find((missionEdge) => missionEdge.id === edge.id);
+  if (candidateEdge === undefined) return false;
+  pattern.apply(candidate, candidateEdge, rng);
+  if (params.maxNodeCount !== undefined && candidate.nodes.length > params.maxNodeCount) return false;
+  if (params.requireAcyclic === true && candidate.edges.length >= candidate.nodes.length) return false;
+  return params.requireBipartite !== true || isBipartite(candidate);
+}
+
 function weightedPattern(
   patterns: readonly CyclePattern[],
   rng: Rng,
@@ -287,12 +336,19 @@ export function planMission(
   params: MissionPlanParams,
 ): MissionPlan {
   const rng = rootRng.fork('plan');
+  const constrained = params.requireBipartite === true || params.requireAcyclic === true ||
+    params.maxNodeCount !== undefined;
   const graph: MissionGraph = { nodes: [], edges: [] };
   const entrance = addNode(graph, 'entrance');
   const goal = addNode(graph, 'goal');
-  for (let arc = 0; arc < 2; arc += 1) {
+  const arcCount = params.requireAcyclic === true ? 1 : 2;
+  const maxIntermediates = Math.max(0, (params.maxNodeCount ?? Number.MAX_SAFE_INTEGER) - 2);
+  for (let arc = 0; arc < arcCount; arc += 1) {
     let previous = entrance;
-    const count = rng.fork(`initial_arc_${arc}`).int(1, 4);
+    const sampledCount = rng.fork(`initial_arc_${arc}`).int(1, 4);
+    const count = params.requireAcyclic === true
+      ? Math.min(sampledCount, maxIntermediates)
+      : params.requireBipartite === true ? 1 : sampledCount;
     for (let index = 0; index < count; index += 1) {
       const next = addNode(graph, index === 0 ? 'hub' : 'normal');
       addEdge(graph, previous, next);
@@ -315,6 +371,8 @@ export function planMission(
     });
     const findViable = (available: readonly CyclePattern[], requireLockNext = false) => available.flatMap((pattern) => {
       const edges = graph.edges.filter((edge) => pattern.canApply(graph, edge, budget) &&
+        (!constrained ||
+          patternKeepsConstraints(graph, pattern, edge, rng.fork(`geometry_${step}_${pattern.id}_${edge.id}`), params)) &&
         (pattern.id !== 'lockKey' || lockCandidateSolvable(graph, edge, rng.fork(`probe_${step}_${edge.id}`))) &&
         (!requireLockNext || patternEnablesLockCandidate(graph, pattern, edge, rng.fork(`expand_${step}_${pattern.id}_${edge.id}`), params.tierCount)));
       return edges.length === 0 ? [] : [{ pattern, edges }];

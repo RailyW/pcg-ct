@@ -1,7 +1,8 @@
 import { hashInts, hashIntsToUnit } from '../core';
 import type { GridPoint, MissionEdge, MissionGraph, MissionNode, Rng, Zone } from '../core';
 import { searchCovered } from './coverage';
-import { availableTierCount } from './plan';
+import { availableTierCount, columns, maxColumnZones } from './plan';
+import type { Column } from './plan';
 import { addCoarseConnection, addCoarseZone, coarseLocks } from './coarse';
 import type { CoarseConnectionCache, EnclosureChoiceFor } from './coarse';
 import { CoarseWorld, canCoarselyReach, zoneStandingFace } from '../validation/coarse';
@@ -49,14 +50,6 @@ const TEMPLATE_INT: Record<ConnectionTemplate['id'], number> = {
   straightStair: 5,
 };
 
-interface Column {
-  index: number;
-  plotX: number;
-  plotZ: number;
-  minX: number;
-  minZ: number;
-}
-
 export interface EmbedSlot {
   column: Column;
   tier: number;
@@ -64,49 +57,6 @@ export interface EmbedSlot {
 }
 
 export type EmbedAssignment = ReadonlyMap<string, EmbedSlot>;
-
-function columns(ctx: GenContext): Column[] {
-  let minX = ctx.dims.x;
-  let minZ = ctx.dims.z;
-  let maxX = 0;
-  let maxZ = 0;
-  for (let z = 0; z < ctx.dims.z; z += 1) {
-    const row = ctx.dims.x * z;
-    for (let x = 0; x < ctx.dims.x; x += 1) {
-      if (ctx.footprint[x + row] === 0) continue;
-      if (x < minX) minX = x;
-      if (z < minZ) minZ = z;
-      if (x + 1 > maxX) maxX = x + 1;
-      if (z + 1 > maxZ) maxZ = z + 1;
-    }
-  }
-  const countX = Math.floor((maxX - minX - PLOT_SIZE) / PLOT_STRIDE) + 1;
-  const countZ = Math.floor((maxZ - minZ - PLOT_SIZE) / PLOT_STRIDE) + 1;
-  if (countX <= 0 || countZ <= 0) return [];
-  const startX = minX + Math.floor((maxX - minX - ((countX - 1) * PLOT_STRIDE + PLOT_SIZE)) / 2);
-  const startZ = minZ + Math.floor((maxZ - minZ - ((countZ - 1) * PLOT_STRIDE + PLOT_SIZE)) / 2);
-  const result: Column[] = [];
-  for (let plotZ = 0; plotZ < countZ; plotZ += 1) {
-    for (let plotX = 0; plotX < countX; plotX += 1) {
-      const colMinX = startX + plotX * PLOT_STRIDE;
-      const colMinZ = startZ + plotZ * PLOT_STRIDE;
-      let valid = true;
-      for (let z = colMinZ; z < colMinZ + PLOT_SIZE && valid; z += 1) {
-        const row = ctx.dims.x * z;
-        for (let x = colMinX; x < colMinX + PLOT_SIZE; x += 1) {
-          if (ctx.footprint[x + row] === 0) {
-            valid = false;
-            break;
-          }
-        }
-      }
-      if (valid) {
-        result.push({ index: result.length, plotX, plotZ, minX: colMinX, minZ: colMinZ });
-      }
-    }
-  }
-  return result;
-}
 
 function sameColumn(left: EmbedSlot, right: EmbedSlot): boolean {
   return left.column === right.column;
@@ -820,11 +770,10 @@ function preflightPossible(
   mission: MissionGraph,
   allColumns: readonly Column[],
   tierCount: number,
-  tierWindow: number,
+  maxPerColumn: number,
   backjump: boolean,
 ): boolean {
   if (allColumns.length === 0 || tierCount <= 0) return false;
-  const maxPerColumn = Math.ceil(tierCount / (tierWindow + 1));
   if (mission.nodes.length > allColumns.length * maxPerColumn) return false;
 
   const degree = new Map<string, number>();
@@ -950,8 +899,9 @@ function searchEmbed(ctx: GenContext, rng: Rng, backjump: boolean): boolean {
   const tierCount = availableTierCount(ctx.params, ctx.agent);
   const stackGap = stackGapLayers(ctx.agent);
   const tierWindow = Math.max(0, Math.ceil(stackGap / ctx.params.heightStepLayers) - 1);
+  const maxPerColumn = maxColumnZones(tierCount, ctx.params.heightStepLayers, ctx.agent);
 
-  if (!preflightPossible(ctx.mission, allColumns, tierCount, tierWindow, backjump)) {
+  if (!preflightPossible(ctx.mission, allColumns, tierCount, maxPerColumn, backjump)) {
     ctx.embedVisits = 0;
     return false;
   }
