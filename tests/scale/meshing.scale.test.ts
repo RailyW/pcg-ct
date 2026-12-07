@@ -3,6 +3,7 @@ import { gridToWorld } from '../../src/core';
 import type { DioramaLayout } from '../../src/core';
 import { generateDiorama } from '../../src/generation';
 import { buildDioramaMesh } from '../../src/meshing';
+import { expectConnectorContinuity } from '../helpers/meshing';
 import type { DioramaMesh, MeshData, MeshNode } from '../../src/meshing';
 
 function visualMeshes(node: MeshNode): MeshData[] {
@@ -87,6 +88,12 @@ function expectConnectorSlopes(bundle: DioramaMesh, layout: DioramaLayout): void
 }
 
 describe('mesh health seed sweep (scale)', () => {
+  it('keeps every adjacent non-vertical connector edge continuous across 20 seeds', () => {
+    for (let seedIndex = 0; seedIndex < 20; seedIndex += 1) {
+      expectConnectorContinuity(generateDiorama(`mesh-continuity-${seedIndex}`).layout);
+    }
+  }, 300_000);
+
   // Moved from tests/meshing.test.ts to keep the fast suite inside its budget;
   // assertions and the 1800s timeout are unchanged.
   it('has no degenerate or inward-wound visual triangles across 200 seeds', () => {

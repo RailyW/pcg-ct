@@ -1,23 +1,26 @@
-import { describe, expect, it } from 'vitest';
-import { decodeVoxels, type Connector, type ConnectorKind, type DioramaLayout, type GridPoint, type VoxelGrid, type Zone } from '../src/core';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { decodeVoxels, type Connector, type DioramaLayout, type GridPoint, type VoxelGrid, type Zone } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import { validateAccessibility } from '../src/validation';
 
-const connectorCache = new Map<ConnectorKind, { layout: DioramaLayout; connector: Connector }>();
+const testedKinds = ['ramp', 'stair', 'bridge', 'ladder', 'shaft'] as const;
+type TestedConnectorKind = (typeof testedKinds)[number];
+type ConnectorCase = { layout: DioramaLayout; connector: Connector };
 
-function findConnector(kind: ConnectorKind): { layout: DioramaLayout; connector: Connector } {
-  const cached = connectorCache.get(kind);
-  if (cached !== undefined) return cached;
-  for (let index = 0; index < 64; index += 1) {
-    const layout = generateDiorama(`connector-${kind}-${index}`).layout;
-    const connector = layout.connectors.find((candidate) => candidate.kind === kind);
-    if (connector !== undefined) {
-      const found = { layout, connector };
-      connectorCache.set(kind, found);
-      return found;
-    }
-  }
-  throw new Error(`No ${kind} connector was generated in 64 seeds.`);
+// First verified match for each kind, pinned to avoid rescanning rejected seeds.
+const connectorSeeds: Record<TestedConnectorKind, string> = {
+  ramp: 'connector-ramp-1',
+  stair: 'connector-stair-0',
+  bridge: 'connector-bridge-0',
+  ladder: 'connector-ladder-0',
+  shaft: 'connector-shaft-0',
+};
+const connectorCases = new Map<TestedConnectorKind, ConnectorCase>();
+
+function findConnector(kind: TestedConnectorKind): ConnectorCase {
+  const found = connectorCases.get(kind);
+  if (found === undefined) throw new Error(`Missing initialized ${kind} fixture.`);
+  return found;
 }
 
 function findStackedLadder(): { layout: DioramaLayout; connector: Connector } {
@@ -96,7 +99,20 @@ function expectNoZoneBodyIntersection(layout: DioramaLayout, connector: Connecto
 }
 
 describe('connector realization', () => {
-  it.each(['ramp', 'stair', 'bridge', 'ladder', 'shaft'] as const)(
+  let stackedLadder: ConnectorCase;
+
+  beforeAll(() => {
+    connectorCases.clear();
+    for (const kind of testedKinds) {
+      const layout = generateDiorama(connectorSeeds[kind]).layout;
+      const connector = layout.connectors.find((candidate) => candidate.kind === kind);
+      if (connector === undefined) throw new Error(`${layout.seed} no longer generates a ${kind} connector.`);
+      connectorCases.set(kind, { layout, connector });
+    }
+    stackedLadder = findStackedLadder();
+  }, 120_000);
+
+  it.each(testedKinds)(
     'grounds both %s endpoints, preserves clearance and avoids zone bodies',
     (kind) => {
       const { layout, connector } = findConnector(kind);
@@ -128,7 +144,7 @@ describe('connector realization', () => {
   );
 
   it('keeps every lower stacked floor cell clear beneath the overhang', () => {
-    const { layout, connector } = findStackedLadder();
+    const { layout, connector } = stackedLadder;
     const grid = decodeVoxels(layout.voxels, layout.dims);
     const from = layout.zones.find((zone) => zone.id === connector.from) as Zone;
     const to = layout.zones.find((zone) => zone.id === connector.to) as Zone;

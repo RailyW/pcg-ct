@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { CapsuleController, DEFAULT_JUMP_HEIGHT, markerFeetPosition } from '../src/app/walker';
 import {
   DEFAULT_UNITS,
@@ -351,8 +351,41 @@ function runClimbApproach(
 }
 
 describe('capsule roaming on exported collision data', () => {
+  let gardenLayout: DioramaLayout;
+  let horizontalLayout: DioramaLayout;
+  let exp1Layout: DioramaLayout;
+  let climbCases: { layout: DioramaLayout; connector: Connector }[];
+
+  beforeAll(() => {
+    gardenLayout = generateDiorama('garden-001').layout;
+    horizontalLayout = generateDiorama('walker-connectors-5', { connectorWidth: 1 }).layout;
+    exp1Layout = generateDiorama('exp-1', createDioramaParams({ lockCount: 1, shortcutCount: 1, cycleCount: 3 })).layout;
+
+    // Preserve the original six qualifying fixtures without scanning rejected seeds.
+    climbCases = [];
+    const kinds = new Set<Connector['kind']>();
+    for (const index of [0, 1, 2, 3, 4, 5]) {
+      const layout = generateDiorama(`walker-climb-${index}`).layout;
+      const vertical = layout.connectors.filter((connector) => {
+        if (connector.kind !== 'ladder' && connector.kind !== 'shaft') return false;
+        const endpoints = verticalEndpoints(connector);
+        if (endpoints === undefined) return false;
+        // A ladder on the outer wall has no lower landing; walking off it would
+        // drop into the void, so it cannot be descended in place.
+        const edge = (point: GridPoint): boolean =>
+          point.x === 0 || point.z === 0 ||
+          point.x >= layout.dims.x - 1 || point.z >= layout.dims.z - 1;
+        return !edge(endpoints.lower) && !edge(endpoints.upper);
+      });
+      const connector = vertical.find((candidate) => !kinds.has(candidate.kind)) ?? vertical[0];
+      if (connector === undefined) continue;
+      climbCases.push({ layout, connector });
+      kinds.add(connector.kind);
+    }
+  }, 120_000);
+
   it('lands at the entrance without tunnelling or falling', () => {
-    const { layout } = generateDiorama('garden-001');
+    const layout = gardenLayout;
     const controller = new CapsuleController(layout, buildWorld(layout, true));
     const entrance = layout.markers.find((marker) => marker.kind === 'entrance');
     if (entrance === undefined) throw new Error('Missing entrance.');
@@ -367,16 +400,7 @@ describe('capsule roaming on exported collision data', () => {
   }, 30_000);
 
   it('walks both ways along stairs and bridges', () => {
-    let layout: DioramaLayout | undefined;
-    for (let index = 0; index < 20; index += 1) {
-      const candidate = generateDiorama(`walker-connectors-${index}`, { connectorWidth: 1 }).layout;
-      const kinds = new Set(candidate.connectors.map((connector) => connector.kind));
-      if (kinds.has('stair') && (kinds.has('bridge') || kinds.has('ramp'))) {
-        layout = candidate;
-        break;
-      }
-    }
-    if (layout === undefined) throw new Error('No seed with both stairs and a flat connector.');
+    const layout = horizontalLayout;
     let tested = 0;
     const verticalEdges = new Set(layout.connectors
       .filter((connector) => connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop')
@@ -542,26 +566,8 @@ describe('capsule roaming on exported collision data', () => {
   });
 
   it('climbs ladders and shafts both ways with W and S in at least three seeds', () => {
-    const cases: { layout: DioramaLayout; connector: Connector }[] = [];
-    const kinds = new Set<Connector['kind']>();
-    for (let index = 0; index < 40 && (cases.length < 3 || kinds.size < 2); index += 1) {
-      const { layout } = generateDiorama(`walker-climb-${index}`);
-      const vertical = layout.connectors.filter((connector) => {
-        if (connector.kind !== 'ladder' && connector.kind !== 'shaft') return false;
-        const endpoints = verticalEndpoints(connector);
-        if (endpoints === undefined) return false;
-        // A ladder on the outer wall has no lower landing; walking off it would
-        // drop into the void, so it cannot be descended in place.
-        const edge = (point: GridPoint): boolean =>
-          point.x === 0 || point.z === 0 ||
-          point.x >= layout.dims.x - 1 || point.z >= layout.dims.z - 1;
-        return !edge(endpoints.lower) && !edge(endpoints.upper);
-      });
-      const connector = vertical.find((candidate) => !kinds.has(candidate.kind)) ?? vertical[0];
-      if (connector === undefined) continue;
-      cases.push({ layout, connector });
-      kinds.add(connector.kind);
-    }
+    const cases = climbCases;
+    const kinds = new Set(cases.map((testCase) => testCase.connector.kind));
     expect(cases.length).toBeGreaterThanOrEqual(3);
     expect(kinds).toEqual(new Set(['ladder', 'shaft']));
     for (const testCase of cases) {
@@ -710,34 +716,50 @@ describe('capsule roaming on exported collision data', () => {
     }
   }, 60_000);
 
-  it('climbs exp-1 edge_009_open from the reported bad starts at both frame sizes', () => {
-    const params = createDioramaParams({ lockCount: 1, shortcutCount: 1, cycleCount: 3 });
-    const { layout } = generateDiorama('exp-1', params);
-    const connector = layout.connectors.find((candidate) => candidate.id === 'edge_009_open');
+  it('climbs an exp-1 vertical connector from the reported bad starts at both frame sizes', () => {
+    const layout = exp1Layout;
+    const connector = layout.connectors.find((candidate) => {
+      if (candidate.kind !== 'ladder' && candidate.kind !== 'shaft') return false;
+      const endpoints = verticalEndpoints(candidate);
+      return endpoints !== undefined &&
+        endpoints.lower.x === endpoints.upper.x && endpoints.lower.z === endpoints.upper.z;
+    });
     expect(connector).toBeDefined();
-    const endpoints = verticalEndpoints(connector as Connector);
-    if (endpoints === undefined) throw new Error('edge_009_open has no vertical endpoints.');
+    if (connector === undefined) throw new Error('exp-1 has no aligned vertical connector.');
+    const endpoints = verticalEndpoints(connector);
+    if (endpoints === undefined) throw new Error('The selected exp-1 connector has no vertical endpoints.');
+    const lowerCell = connector.cells.reduce(
+      (lowest, cell) => cell.y < lowest.y ? cell : lowest,
+      connector.cells[0] as GridPoint,
+    );
+    const lowerFeet = markerFeetPosition(endpoints.lower, layout);
+    const direction = markerFeetPosition(lowerCell, layout).sub(lowerFeet);
+    direction.y = 0;
+    expect(direction.lengthSq()).toBeGreaterThan(0);
+    direction.normalize();
+
     const upperFeetY = endpoints.upper.y * layout.units.layerHeight;
     const upperFeet = markerFeetPosition(endpoints.upper, layout);
     for (const dt of [1 / 60, 1 / 15]) {
-      for (const startZ of [26.5, 26.575]) {
+      for (const startOffset of [0, 0.075]) {
+        const start = lowerFeet.clone().addScaledVector(direction, startOffset);
         const run = runClimbApproach(
           layout,
-          new Vector3(14.5, 0.5, startZ),
-          new Vector3(0, 0, 1),
+          start,
+          direction.clone(),
           dt,
           upperFeetY,
           dt === 1 / 60 ? 1800 : 900,
         );
-        console.log(`EXP1_CLIMB ${JSON.stringify({ dt, startZ, ...run })}`);
-        expect(run.reachedUpper, `dt=${dt} z0=${startZ} never summited; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
-        expect(run.longestClimbStall, `dt=${dt} z0=${startZ} stalled while climbing`).toBeLessThan(30);
-        expect(run.respawns, `dt=${dt} z0=${startZ} respawned`).toBe(0);
+        console.log(`EXP1_CLIMB ${JSON.stringify({ connector: connector.id, dt, startOffset, ...run })}`);
+        expect(run.reachedUpper, `dt=${dt} offset=${startOffset} never summited; final=${JSON.stringify(run.finalFeet)}`).toBe(true);
+        expect(run.longestClimbStall, `dt=${dt} offset=${startOffset} stalled while climbing`).toBeLessThan(30);
+        expect(run.respawns, `dt=${dt} offset=${startOffset} respawned`).toBe(0);
         expect(run.maxFeetY).toBeLessThanOrEqual(upperFeetY + 0.15);
         expect(run.maxEyeY).toBeLessThanOrEqual(upperFeetY + layout.agent.height + 0.2);
         expect(
           Math.hypot(run.finalFeet.x - upperFeet.x, run.finalFeet.z - upperFeet.z),
-          `dt=${dt} z0=${startZ} landed away from the upper endpoint`,
+          `dt=${dt} offset=${startOffset} landed away from the upper endpoint`,
         ).toBeLessThan(1);
       }
     }

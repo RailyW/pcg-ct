@@ -7,6 +7,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    isolate: false,
     include: ['tests/**/*.test.ts'],
     exclude: ['tests/scale/**', 'tests/acceptance/**', '**/node_modules/**'],
     // Keep the human-readable reporter and also record per-file durations, so
