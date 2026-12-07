@@ -1,7 +1,6 @@
 import {
   VoxelGrid,
   decodeVoxels,
-  encodeVoxels,
 } from '../core';
 import type { Connector, DioramaLayout, GridPoint, LayoutLock } from '../core';
 import { buildDioramaMesh } from '../meshing';
@@ -10,10 +9,9 @@ import type { DoorOwner } from './collision-world';
 
 export interface PreviewSceneModel {
   bundle: DioramaMesh;
-  /** True when doors/walls had to be split out of the mesh locally. */
-  synthesized: boolean;
   doors: DoorOwner[];
   wallCells: GridPoint[];
+  solidVoxels: number;
 }
 
 function insideGrid(point: GridPoint, layout: DioramaLayout): boolean {
@@ -40,8 +38,10 @@ function shortcutCells(
   return cells.filter((cell) => insideGrid(cell, layout) && grid.get(cell) === 'door');
 }
 
-export function collectDoorOwners(layout: DioramaLayout): DoorOwner[] {
-  const grid = decodeVoxels(layout.voxels, layout.dims);
+export function collectDoorOwners(
+  layout: DioramaLayout,
+  grid: VoxelGrid = decodeVoxels(layout.voxels, layout.dims),
+): DoorOwner[] {
   const doors: DoorOwner[] = [];
   for (const lock of layout.locks) {
     const cells = lockCells(layout, lock, grid);
@@ -70,8 +70,10 @@ export function collectDoorOwners(layout: DioramaLayout): DoorOwner[] {
   return doors;
 }
 
-export function collectWallCells(layout: DioramaLayout): GridPoint[] {
-  const grid = decodeVoxels(layout.voxels, layout.dims);
+export function collectWallCells(
+  layout: DioramaLayout,
+  grid: VoxelGrid = decodeVoxels(layout.voxels, layout.dims),
+): GridPoint[] {
   const cells: GridPoint[] = [];
   for (let z = 0; z < layout.dims.z; z += 1) {
     for (let y = 0; y < layout.dims.y; y += 1) {
@@ -83,42 +85,12 @@ export function collectWallCells(layout: DioramaLayout): GridPoint[] {
   return cells;
 }
 
-function sanitizeVoxels(layout: DioramaLayout): DioramaLayout {
-  const grid = decodeVoxels(layout.voxels, layout.dims);
-  const copy = new VoxelGrid(layout.dims, grid.toUint8Array());
-  for (let z = 0; z < layout.dims.z; z += 1) {
-    for (let y = 0; y < layout.dims.y; y += 1) {
-      for (let x = 0; x < layout.dims.x; x += 1) {
-        const kind = copy.get({ x, y, z });
-        if (kind === 'door' || kind === 'wall') copy.set({ x, y, z }, 'empty');
-      }
-    }
-  }
-  return { ...layout, voxels: encodeVoxels(copy) };
-}
-
-/**
- * Builds the mesh used by the preview. Mesh contracts that already emit door/wall
- * nodes are used as-is; otherwise doors/walls are removed from the mesh input and
- * re-added locally so the app can still exercise key/door collision and overlays.
- */
 export function buildPreviewScene(layout: DioramaLayout): PreviewSceneModel {
-  const doors = collectDoorOwners(layout);
-  const wallCells = collectWallCells(layout);
-  try {
-    return { bundle: buildDioramaMesh(layout), synthesized: false, doors, wallCells };
-  } catch (error) {
-    if (doors.length === 0 && wallCells.length === 0) throw error;
-    const sanitized = sanitizeVoxels(layout);
-    try {
-      return {
-        bundle: buildDioramaMesh(sanitized),
-        synthesized: true,
-        doors,
-        wallCells,
-      };
-    } catch {
-      throw error;
-    }
-  }
+  const grid = decodeVoxels(layout.voxels, layout.dims);
+  return {
+    bundle: buildDioramaMesh(layout),
+    doors: collectDoorOwners(layout, grid),
+    wallCells: collectWallCells(layout, grid),
+    solidVoxels: grid.countNonEmpty(),
+  };
 }

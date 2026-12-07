@@ -1,5 +1,5 @@
-import type { MissionGraph } from '../core';
-import { canOpenShortcut, DEFAULT_UNITS, isKeyPickupCell } from '../core';
+import type { Connector, MissionGraph } from '../core';
+import { DEFAULT_UNITS, shortcutOpeningCells } from '../core';
 import { computeMetrics } from './metrics';
 import { flood, shortestPath } from './search';
 import type { ProgressionSolve, TraversalGraph, ValidationScene } from './types';
@@ -73,6 +73,39 @@ export function solveProgression(graph: TraversalGraph, scene: ValidationScene):
   const cellStages = new Map<string, number>();
   const zoneStages = new Map<string, number>();
   const keyOrder: string[] = [];
+  const acquiredKeys = new Set<string>();
+  const stepLayers = Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight);
+
+  const connectorsByEdgeId = new Map<string, Connector[]>();
+  for (const connector of scene.connectors) {
+    const parts = connectorsByEdgeId.get(connector.edgeId);
+    if (parts === undefined) connectorsByEdgeId.set(connector.edgeId, [connector]);
+    else parts.push(connector);
+  }
+  const shortcutOpenTargets = new Map<string, string[]>();
+  for (const connector of scene.connectors) {
+    if (connector.shortcut === undefined) continue;
+    const parts = connectorsByEdgeId.get(connector.edgeId) ?? [];
+    for (const cell of shortcutOpeningCells(connector, scene.zones, stepLayers, parts)) {
+      const key = `${cell.x},${cell.y},${cell.z}`;
+      const list = shortcutOpenTargets.get(key);
+      if (list === undefined) shortcutOpenTargets.set(key, [connector.id]);
+      else list.push(connector.id);
+    }
+  }
+  const locksByKeyId = new Map<string, string[]>();
+  for (const lock of scene.locks) {
+    const list = locksByKeyId.get(lock.keyId);
+    if (list === undefined) locksByKeyId.set(lock.keyId, [lock.id]);
+    else list.push(lock.id);
+  }
+  const keyMarkers = scene.markers
+    .filter((marker) => marker.kind === 'key' && marker.keyId !== undefined)
+    .map((marker) => ({
+      keyId: marker.keyId as string,
+      cellKey: `${marker.position.x},${marker.position.y},${marker.position.z}`,
+    }));
+
   let reached = new Set<string>();
   // A stage counts the keys acquired so far: opening a shortcut needs no key, so
   // shortcut propagation reaches its fixed point before the stage is recorded and
@@ -83,37 +116,35 @@ export function solveProgression(graph: TraversalGraph, scene: ValidationScene):
     while (shortcutChanged) {
       shortcutChanged = false;
       reached = flood(graph, graph.entranceKey, { openLocks, openShortcuts });
-      for (const connector of scene.connectors) {
-        if (connector.shortcut === undefined || openShortcuts.has(connector.id)) continue;
-        const canOpen = [...reached].some((key) => {
-          const point = graph.nodes.get(key)?.point;
-          return point !== undefined && canOpenShortcut(
-            point,
-            connector,
-            scene.zones,
-            Math.ceil(scene.agent.stepHeight / DEFAULT_UNITS.layerHeight),
-            scene.connectors.filter((part) => part.edgeId === connector.edgeId),
-          );
-        });
-        if (canOpen) {
-          openShortcuts.add(connector.id);
-          shortcutChanged = true;
+      if (shortcutOpenTargets.size > 0) {
+        for (const key of reached) {
+          const targets = shortcutOpenTargets.get(key);
+          if (targets === undefined) continue;
+          for (let i = 0; i < targets.length; i += 1) {
+            const id = targets[i] as string;
+            if (!openShortcuts.has(id)) {
+              openShortcuts.add(id);
+              shortcutChanged = true;
+            }
+          }
         }
       }
     }
-    reached = flood(graph, graph.entranceKey, { openLocks, openShortcuts });
     for (const key of reached) {
       if (!cellStages.has(key)) cellStages.set(key, stage);
       const zoneId = graph.nodes.get(key)?.zoneId;
       if (zoneId !== undefined && !zoneStages.has(zoneId)) zoneStages.set(zoneId, stage);
     }
     let keyPicked = false;
-    for (const marker of scene.markers) {
-      if (marker.kind !== 'key' || marker.keyId === undefined || keyOrder.includes(marker.keyId)) continue;
-      const picked = [...reached].some((key) => isKeyPickupCell(graph.nodes.get(key)?.point ?? { x: -1, y: -1, z: -1 }, marker));
-      if (!picked) continue;
+    for (let i = 0; i < keyMarkers.length; i += 1) {
+      const marker = keyMarkers[i]!;
+      if (acquiredKeys.has(marker.keyId) || !reached.has(marker.cellKey)) continue;
+      acquiredKeys.add(marker.keyId);
       keyOrder.push(marker.keyId);
-      for (const lock of scene.locks) if (lock.keyId === marker.keyId) openLocks.add(lock.id);
+      const lockList = locksByKeyId.get(marker.keyId);
+      if (lockList !== undefined) {
+        for (let k = 0; k < lockList.length; k += 1) openLocks.add(lockList[k] as string);
+      }
       keyPicked = true;
     }
     if (!keyPicked) break;
@@ -124,12 +155,14 @@ export function solveProgression(graph: TraversalGraph, scene: ValidationScene):
   const criticalKeys = shortestPath(graph, graph.entranceKey, goalKey, openLocks, openShortcuts);
   const criticalPath = criticalKeys.map((key) => graph.nodes.get(key)?.point).filter((point) => point !== undefined);
   for (const zone of scene.zones) if (!zoneStages.has(zone.id)) zoneStages.set(zone.id, Number.MAX_SAFE_INTEGER);
+  const cellStageEntries: Array<{ cell: (typeof criticalPath)[number]; stage: number }> = [];
+  for (const [key, cellStage] of cellStages.entries()) {
+    const point = graph.nodes.get(key)?.point;
+    if (point === undefined) throw new Error(`Progression references unknown node ${key}.`);
+    cellStageEntries.push({ cell: point, stage: cellStage });
+  }
   const report = {
-    cellStages: [...cellStages.entries()].map(([key, stage]) => {
-      const point = graph.nodes.get(key)?.point;
-      if (point === undefined) throw new Error(`Progression references unknown node ${key}.`);
-      return { cell: point, stage };
-    }),
+    cellStages: cellStageEntries,
     keyOrder,
     criticalPath,
     zoneStages: Object.fromEntries(zoneStages),

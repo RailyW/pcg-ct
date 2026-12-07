@@ -3,7 +3,6 @@ import './styles.css';
 import {
   PARAMETER_DEFINITIONS,
   createDioramaParams,
-  decodeVoxels,
   deserializeLayout,
 } from '../core';
 import type { DioramaLayout, ParameterGroup, WorldPoint } from '../core';
@@ -63,9 +62,9 @@ function updateStatus(message?: string): void {
     statusElement.textContent = message;
     return;
   }
-  if (currentResult === undefined || currentBundle === undefined) return;
+  if (currentResult === undefined || currentBundle === undefined || currentScene === undefined) return;
   const { layout, report } = currentResult;
-  const solidVoxels = decodeVoxels(layout.voxels, layout.dims).countNonEmpty();
+  const solidVoxels = currentScene.solidVoxels;
   const reachability = report.reachable
     ? '全部可达'
     : `${report.deadZones.length} 个死区：${report.deadZones.join('、')}`;
@@ -259,7 +258,6 @@ if (import.meta.env.DEV) {
         shortcuts: currentResult.layout.connectors.filter((connector) => connector.shortcut !== undefined).length,
         overlay: preview.getOverlayState(),
         panelVisible: lockPanel.isVisible(),
-        synthesizedDoors: currentScene.synthesized,
       };
     },
     startWalk,

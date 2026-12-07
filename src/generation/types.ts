@@ -63,11 +63,6 @@ export interface CoarseReport {
   locks: CoarseLockReport[];
 }
 
-export interface EnclosureReport {
-  shortcutRetained: number;
-  shortcutPruned: number;
-}
-
 export interface EmbedRejectionCounts {
   isolation: number;
   occupied: number;
@@ -83,15 +78,6 @@ export interface EmbedSearchReport {
   backjumpLevels: number;
   conflictSets: number;
   conservativeConflictSets: number;
-  coveredDropIsolation: number;
-  coveredDropSources: Record<string, number>;
-  coveredDropLocations: Record<string, number>;
-  coveredDropStages: Record<string, number>;
-  coveredDropEqualSolidOwners: Record<string, number>;
-  f2StructuralRejections: number;
-  r3ConflictSets: number;
-  r3ConflictSetSize: number;
-  r3PathFallbacks: number;
 }
 
 export interface StageTimingRecord {
@@ -103,13 +89,13 @@ export interface StageTimingRecord {
 export interface GenerationHooks {
   /** Observation-only clock supplied by development tooling; defaults to zero. */
   now?(): number;
+  /** Populate full per-pass JSON snapshots in GenerationResult.trace.passes (defaults to false). */
+  recordTrace?: boolean;
   onAttempt?(record: EmbedAttemptRecord): void;
   /** Final CSG verdict, after enclosure minimization, for cross-checks. */
   onCoarseReport?(report: CoarseReport): void;
   /** The same final CSG, exposed read-only for exact-distance cross-checks. */
   onCoarseWorld?(world: CoarseWorld): void;
-  /** R3-4 minimization counters, including shortcut-driven enclosure retention. */
-  onEnclosureReport?(report: EnclosureReport): void;
   /** Backtrack and rejection counters for one embed search. */
   onEmbedSearch?(report: EmbedSearchReport): void;
   onStageTiming?(record: StageTimingRecord): void;
@@ -138,8 +124,6 @@ export interface GenContext {
   validationReport?: ValidationReport;
   /** Resolved by `computeEnclosures` before realize; read by enclose. */
   enclosureDecisions?: Map<string, { kind: Zone['enclosure']; wallHeight: number }>;
-  /** Objects kept more enclosed solely to preserve every selected shortcut's gain. */
-  enclosureShortcutRetained?: number;
   /** Shortcuts dropped by `computeEnclosures` because their coarse gain fell below two. */
   enclosureShortcutPruned?: number;
   hooks?: GenerationHooks;

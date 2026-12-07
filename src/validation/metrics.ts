@@ -8,19 +8,26 @@ export function computeMetrics(
   reached: ReadonlySet<string>,
   criticalPath: GridPoint[],
 ): ProgressionMetrics {
-  const columns = new Map<string, number>();
+  const sizeX = scene.dims.x;
+  const colCounts = new Int32Array(sizeX * scene.dims.z);
   for (const node of graph.nodes.values()) {
-    const key = `${node.point.x},${node.point.z}`;
-    columns.set(key, (columns.get(key) ?? 0) + 1);
+    const colIdx = node.point.x + sizeX * node.point.z;
+    colCounts[colIdx] = (colCounts[colIdx] ?? 0) + 1;
   }
-  const overlapped = [...columns.values()].reduce((sum, count) => sum + (count > 1 ? count : 0), 0);
+  let overlapped = 0;
+  for (let i = 0; i < colCounts.length; i += 1) {
+    const count = colCounts[i] as number;
+    if (count > 1) overlapped += count;
+  }
   const allLocks = new Set(scene.locks.map((lock) => lock.id));
   const allShortcuts = new Set(scene.connectors.filter((connector) => connector.shortcut !== undefined).map((connector) => connector.id));
   const gains: number[] = [];
   for (const connector of scene.connectors) {
     if (connector.shortcut === undefined) continue;
+    const withoutSet = new Set(allShortcuts);
+    withoutSet.delete(connector.id);
     const without = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks,
-      new Set([...allShortcuts].filter((id) => id !== connector.id)), new Set([connector.id]));
+      withoutSet, new Set([connector.id]));
     const after = walkingDistance(graph, connector.shortcut.opensFrom, connector.to, allLocks, allShortcuts);
     if (Number.isFinite(without) && Number.isFinite(after) && after > 0) gains.push(without / after);
   }

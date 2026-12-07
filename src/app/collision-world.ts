@@ -1,5 +1,5 @@
 import { Triangle, Vector3 } from 'three';
-import { decodeVoxels, gridToWorld } from '../core';
+import { decodeVoxels } from '../core';
 import type { DioramaLayout, GridPoint } from '../core';
 import type { DioramaMesh, MeshData, MeshNode } from '../meshing';
 
@@ -71,40 +71,6 @@ export function trianglesToMeshData(triangles: readonly Triangle[]): MeshData {
     }
   });
   return { positions, normals, indices };
-}
-
-function addBoxTriangles(
-  output: Triangle[],
-  cell: GridPoint,
-  layout: DioramaLayout,
-): void {
-  const min = gridToWorld(cell, layout.units);
-  const max = gridToWorld({ x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 }, layout.units);
-  const corners = [
-    { x: min.x, y: min.y, z: min.z },
-    { x: max.x, y: min.y, z: min.z },
-    { x: max.x, y: min.y, z: max.z },
-    { x: min.x, y: min.y, z: max.z },
-    { x: min.x, y: max.y, z: min.z },
-    { x: max.x, y: max.y, z: min.z },
-    { x: max.x, y: max.y, z: max.z },
-    { x: min.x, y: max.y, z: max.z },
-  ].map((corner) => new Vector3(corner.x, corner.y, corner.z));
-  const faces = [
-    [0, 1, 2], [0, 2, 3],
-    [4, 6, 5], [4, 7, 6],
-    [0, 4, 5], [0, 5, 1],
-    [3, 2, 6], [3, 6, 7],
-    [0, 3, 7], [0, 7, 4],
-    [1, 5, 6], [1, 6, 2],
-  ] as const;
-  for (const [a, b, c] of faces) {
-    output.push(new Triangle(
-      (corners[a] as Vector3).clone(),
-      (corners[b] as Vector3).clone(),
-      (corners[c] as Vector3).clone(),
-    ));
-  }
 }
 
 /** Interior point of the voxel a triangle face belongs to. Mesh normals point outward. */
@@ -210,18 +176,6 @@ export class CollisionWorld {
       const owner = explicitNodeOwner(node, this.groups);
       if (owner === undefined || node.mesh === undefined) continue;
       owner.triangles.push(...trianglesFromMesh(node.mesh));
-    }
-
-    // Synthesized fallbacks (mesh without door/wall support) and any door group that
-    // produced no triangles from the mesh still need solid boxes.
-    for (const group of this.groups) {
-      if (group.triangles.length > 0) continue;
-      for (const cell of group.cells) addBoxTriangles(group.triangles, cell, layout);
-    }
-    if (wallTriangles.length === 0) {
-      for (const cell of wallCells) {
-        if (grid.get(cell) === 'wall') addBoxTriangles(wallTriangles, cell, layout);
-      }
     }
 
     this.staticTriangles = staticTriangles;

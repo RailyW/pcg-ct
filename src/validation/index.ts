@@ -2,14 +2,14 @@ import { decodeVoxels } from '../core';
 import type { DioramaLayout } from '../core';
 import { checkInvariants } from './invariants';
 import { solveProgression } from './progression';
-import { buildTraversalGraph } from './walk-graph';
+import { buildTraversalGraph, findLockBreachesLazy } from './walk-graph';
 import type { ValidationReport, ValidationScene } from './types';
 
 export function validateScene(scene: ValidationScene): ValidationReport {
   const strict = buildTraversalGraph(scene, 'strict');
-  const relaxed = buildTraversalGraph(scene, 'relaxed');
   const solve = solveProgression(strict, scene);
-  return checkInvariants(scene, strict, relaxed, solve);
+  const lazy = findLockBreachesLazy(scene, strict.diagnostics);
+  return checkInvariants(scene, strict, undefined, solve, lazy);
 }
 
 export function validateAccessibility(layout: DioramaLayout): ValidationReport {
@@ -29,7 +29,7 @@ export function validationSceneFromLayout(layout: DioramaLayout): ValidationScen
   };
 }
 
-export { cellKey, buildTraversalGraph, jumpTrajectoryHeight, supercoverColumns } from './walk-graph';
+export { cellKey, buildTraversalGraph, findLockBreachesLazy, jumpTrajectoryHeight, supercoverColumns } from './walk-graph';
 export { reach, headroomLayers, stackGapLayers } from './physics';
 export { solveProgression, solveMissionStages } from './progression';
 export { flood, shortestPath, walkingDistance, walkingPathBetweenZones, zoneAnchorCell } from './search';

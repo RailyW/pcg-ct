@@ -24,7 +24,7 @@ import {
 import { MISSION_EDGE_KINDS, MISSION_NODE_ROLES } from './mission';
 import type { MissionEdge, MissionGraph, MissionNode } from './mission';
 import { validateDioramaParams } from './params';
-import { VoxelGrid, validateVoxelDimensions } from './voxel-grid';
+import { VOXEL_KIND_INDEX, VoxelGrid, validateVoxelDimensions } from './voxel-grid';
 
 export class LayoutValidationError extends Error {
   public constructor(message: string) {
@@ -145,36 +145,31 @@ function assertCellInside(point: GridPoint, dims: GridDimensions, path: string):
 
 export function encodeVoxels(grid: VoxelGrid): SerializedVoxels {
   const palette: VoxelKind[] = [];
-  const paletteIndices = new Map<VoxelKind, number>();
+  const paletteByKind = new Int8Array(VOXEL_KINDS.length);
+  paletteByKind.fill(-1);
   const runs: string[] = [];
+  const cells = grid.rawCells();
+  const total = cells.length;
   let previousIndex = -1;
   let runLength = 0;
 
-  const flush = (): void => {
-    if (runLength > 0) runs.push(`${previousIndex}*${runLength}`);
-  };
-
-  for (let z = 0; z < grid.dims.z; z += 1) {
-    for (let y = 0; y < grid.dims.y; y += 1) {
-      for (let x = 0; x < grid.dims.x; x += 1) {
-        const kind = grid.get({ x, y, z });
-        let paletteIndex = paletteIndices.get(kind);
-        if (paletteIndex === undefined) {
-          paletteIndex = palette.length;
-          palette.push(kind);
-          paletteIndices.set(kind, paletteIndex);
-        }
-        if (paletteIndex === previousIndex) {
-          runLength += 1;
-        } else {
-          flush();
-          previousIndex = paletteIndex;
-          runLength = 1;
-        }
-      }
+  for (let index = 0; index < total; index += 1) {
+    const kindIndex = cells[index] as number;
+    let paletteIndex = paletteByKind[kindIndex] as number;
+    if (paletteIndex < 0) {
+      paletteIndex = palette.length;
+      palette.push(VOXEL_KINDS[kindIndex] as VoxelKind);
+      paletteByKind[kindIndex] = paletteIndex;
+    }
+    if (paletteIndex === previousIndex) {
+      runLength += 1;
+    } else {
+      if (runLength > 0) runs.push(`${previousIndex}*${runLength}`);
+      previousIndex = paletteIndex;
+      runLength = 1;
     }
   }
-  flush();
+  if (runLength > 0) runs.push(`${previousIndex}*${runLength}`);
 
   return { encoding: 'rle', kinds: palette, data: runs.join(',') };
 }
@@ -188,37 +183,68 @@ export function decodeVoxels(value: unknown, dims: GridDimensions): VoxelGrid {
 
   const paletteValues = readArray(source.kinds, 'layout.voxels.kinds');
   if (paletteValues.length === 0) fail('layout.voxels.kinds', 'palette must not be empty');
-  const palette = paletteValues.map((kind, index) =>
-    readEnum(kind, VOXEL_KINDS, `layout.voxels.kinds[${index}]`, 'voxel kind'),
-  );
-  if (new Set(palette).size !== palette.length) {
-    fail('layout.voxels.kinds', 'palette entries must be unique');
+  const paletteKindIndices = new Uint8Array(paletteValues.length);
+  const seenKinds = new Uint8Array(VOXEL_KINDS.length);
+  for (let index = 0; index < paletteValues.length; index += 1) {
+    const kind = readEnum(paletteValues[index], VOXEL_KINDS, `layout.voxels.kinds[${index}]`, 'voxel kind');
+    const kindIndex = VOXEL_KIND_INDEX[kind];
+    if (seenKinds[kindIndex] === 1) {
+      fail('layout.voxels.kinds', 'palette entries must be unique');
+    }
+    seenKinds[kindIndex] = 1;
+    paletteKindIndices[index] = kindIndex;
   }
 
   const data = readString(source.data, 'layout.voxels.data');
   const cells = new Uint8Array(expectedLength);
   let offset = 0;
+  let runIndex = 0;
+  let cursor = 0;
+  const length = data.length;
 
-  for (const [runIndex, run] of data.split(',').entries()) {
-    const match = /^(\d+)\*([1-9]\d*)$/.exec(run);
-    if (match === null) {
+  while (true) {
+    const runStart = cursor;
+    let paletteIndex = 0;
+    let paletteDigits = 0;
+    while (cursor < length) {
+      const code = data.charCodeAt(cursor);
+      if (code < 48 || code > 57) break;
+      paletteIndex = paletteIndex * 10 + (code - 48);
+      paletteDigits += 1;
+      cursor += 1;
+    }
+    if (paletteDigits === 0 || cursor >= length || data.charCodeAt(cursor) !== 42) {
+      const comma = data.indexOf(',', runStart);
+      const run = data.slice(runStart, comma < 0 ? length : comma);
       fail(`layout.voxels.data run ${runIndex}`, `invalid RLE run ${JSON.stringify(run)}; expected index*count`);
     }
-    const paletteIndex = Number(match[1]);
-    const count = Number(match[2]);
-    if (!Number.isSafeInteger(paletteIndex) || paletteIndex >= palette.length) {
-      fail(`layout.voxels.data run ${runIndex}`, `palette index ${match[1]} is out of range`);
+    const paletteText = data.slice(runStart, cursor);
+    cursor += 1;
+    let count = 0;
+    let countDigits = 0;
+    while (cursor < length) {
+      const code = data.charCodeAt(cursor);
+      if (code < 48 || code > 57 || (countDigits === 0 && code === 48)) break;
+      count = count * 10 + (code - 48);
+      countDigits += 1;
+      cursor += 1;
+    }
+    if (countDigits === 0 || (cursor < length && data.charCodeAt(cursor) !== 44)) {
+      const comma = data.indexOf(',', runStart);
+      const run = data.slice(runStart, comma < 0 ? length : comma);
+      fail(`layout.voxels.data run ${runIndex}`, `invalid RLE run ${JSON.stringify(run)}; expected index*count`);
+    }
+    if (!Number.isSafeInteger(paletteIndex) || paletteIndex >= paletteKindIndices.length) {
+      fail(`layout.voxels.data run ${runIndex}`, `palette index ${paletteText} is out of range`);
     }
     if (!Number.isSafeInteger(count) || offset + count > expectedLength) {
-      fail(
-        'layout.voxels.data',
-        `decoded length exceeds ${expectedLength} cells at run ${runIndex}`,
-      );
+      fail('layout.voxels.data', `decoded length exceeds ${expectedLength} cells at run ${runIndex}`);
     }
-    const kind = palette[paletteIndex] as VoxelKind;
-    const kindIndex = VOXEL_KINDS.indexOf(kind);
-    cells.fill(kindIndex, offset, offset + count);
+    cells.fill(paletteKindIndices[paletteIndex] as number, offset, offset + count);
     offset += count;
+    runIndex += 1;
+    if (cursor >= length) break;
+    cursor += 1;
   }
 
   if (offset !== expectedLength) {

@@ -27,7 +27,6 @@ export interface PreviewDebugSummary {
   shortcuts: number;
   overlay: OverlayState;
   panelVisible: boolean;
-  synthesizedDoors: boolean;
 }
 
 declare global {

@@ -7,11 +7,9 @@ import {
   Group,
   HemisphereLight,
   InstancedMesh,
-  Matrix4,
   Mesh,
   PCFSoftShadowMap,
   PerspectiveCamera,
-  Quaternion,
   Scene,
   SRGBColorSpace,
   Vector3,
@@ -24,7 +22,6 @@ import type { DioramaLayout } from '../core';
 import { meshNodeToObject3D } from '../export';
 import type { DioramaMesh, MeshData, MeshNode } from '../meshing';
 import type { ValidationReport } from '../validation';
-import type { DoorOwner } from './collision-world';
 import { PreviewOverlay, type OverlayState } from './preview-overlay';
 import { PreviewResources } from './preview-resources';
 import { buildPreviewScene, type PreviewSceneModel } from './preview-scene';
@@ -138,7 +135,6 @@ export class DioramaPreview {
       object.receiveShadow = true;
     });
     this.scene.add(this.content);
-    if (scene.synthesized) this.addSynthesizedDoorsAndWalls(layout, scene);
     this.collectNativeDoorVisuals(layout);
     this.addMarkers(layout);
     this.overlay.update(layout);
@@ -249,65 +245,6 @@ export class DioramaPreview {
     this.resources.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
-  }
-
-  private addSynthesizedDoorsAndWalls(layout: DioramaLayout, scene: PreviewSceneModel): void {
-    const layerHeight = layout.units.layerHeight;
-    const center = new Vector3();
-    const scale = new Vector3(1, layerHeight, 1);
-    const quaternion = new Quaternion();
-    const matrix = new Matrix4();
-
-    for (const owner of scene.doors) {
-      const color = this.doorColor(owner, layout);
-      const material = this.resources.doorMaterial(owner.key, color);
-      const mesh = new InstancedMesh(this.resources.boxGeometry, material, owner.cells.length);
-      mesh.name = `Synthesized_Door_${owner.key}`;
-      mesh.userData = {
-        sharedGeometry: true,
-        kind: 'door',
-        ...(owner.lockId === undefined ? {} : { lockId: owner.lockId }),
-        ...(owner.keyId === undefined ? {} : { keyId: owner.keyId }),
-        connectorId: owner.connectorId,
-      };
-      owner.cells.forEach((cell, index) => {
-        center.set(cell.x + 0.5, (cell.y + 0.5) * layerHeight, cell.z + 0.5);
-        matrix.compose(center, quaternion, scale);
-        mesh.setMatrixAt(index, matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.content.add(mesh);
-      this.addDoorVisual(owner.key, mesh);
-    }
-
-    if (scene.wallCells.length > 0) {
-      const mesh = new InstancedMesh(
-        this.resources.boxGeometry,
-        this.resources.voxelMaterial('wall'),
-        scene.wallCells.length,
-      );
-      mesh.name = 'Synthesized_Walls';
-      mesh.userData = { sharedGeometry: true, kind: 'wall' };
-      scene.wallCells.forEach((cell, index) => {
-        center.set(cell.x + 0.5, (cell.y + 0.5) * layerHeight, cell.z + 0.5);
-        matrix.compose(center, quaternion, scale);
-        mesh.setMatrixAt(index, matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.content.add(mesh);
-    }
-  }
-
-  private doorColor(owner: DoorOwner, layout: DioramaLayout): number {
-    if (owner.lockId !== undefined) {
-      const lock = layout.locks.find((candidate) => candidate.id === owner.lockId);
-      if (lock !== undefined) return lock.color;
-    }
-    return 0x0ea5e9;
   }
 
   private collectNativeDoorVisuals(layout: DioramaLayout): void {
