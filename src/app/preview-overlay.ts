@@ -5,11 +5,11 @@ import {
   ConeGeometry,
   Float32BufferAttribute,
   Group,
-  Line,
+  InstancedMesh,
   LineBasicMaterial,
   LineDashedMaterial,
   LineSegments,
-  Mesh,
+  Matrix4,
   MeshBasicMaterial,
   OctahedronGeometry,
   Quaternion,
@@ -77,6 +77,12 @@ function lockColor(keyId: string | undefined, locks: readonly LayoutLock[]): num
   return locks.find((lock) => lock.keyId === keyId)?.color;
 }
 
+interface ArrowHead {
+  start: Vector3;
+  end: Vector3;
+  color: number;
+}
+
 /** Optional 3D motion overlay: stage-coloured critical path, coloured keys/doors,
  * dashed shortcut arrows and short drop arrows. */
 export class PreviewOverlay {
@@ -127,7 +133,10 @@ export class PreviewOverlay {
   }
 
   private clear(): void {
-    for (const child of [...this.group.children]) this.group.remove(child);
+    for (const child of [...this.group.children]) {
+      this.group.remove(child);
+      if (child instanceof InstancedMesh) child.dispose();
+    }
     for (const geometry of this.geometries) geometry.dispose();
     for (const material of this.materials) material.dispose();
     this.geometries.length = 0;
@@ -187,59 +196,75 @@ export class PreviewOverlay {
   }
 
   private drawLocksAndKeys(layout: DioramaLayout): void {
-    const boxGeometry = this.track(new BoxGeometry(1, 1, 1));
-    const keyGeometry = this.track(new OctahedronGeometry(0.3, 0));
-    const doorMaterials = new Map<number, MeshBasicMaterial>();
-    const keyMaterials = new Map<number, MeshBasicMaterial>();
-    const materialFor = (
-      cache: Map<number, MeshBasicMaterial>,
-      color: number,
-    ): MeshBasicMaterial => {
-      const existing = cache.get(color);
-      if (existing !== undefined) return existing;
-      const material = this.trackMaterial(new MeshBasicMaterial({
-        color: new Color(color),
-        transparent: true,
-        opacity: 0.6,
-        depthWrite: false,
-        toneMapped: false,
-      }));
-      cache.set(color, material);
-      return material;
-    };
+    const doorCount = layout.locks.reduce((count, lock) => count + lock.cells.length, 0);
+    const keyCount = layout.markers.filter((marker) => marker.kind === 'key').length;
+    if (doorCount + keyCount === 0) return;
+    const material = this.trackMaterial(new MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.6,
+      depthWrite: false,
+      toneMapped: false,
+    }));
+    const matrix = new Matrix4();
+    const position = new Vector3();
+    const scale = new Vector3(1, layout.units.layerHeight, 1);
+    const rotation = new Quaternion();
+    const color = new Color();
 
-    for (const lock of layout.locks) {
-      for (const cell of lock.cells) {
-        const mesh = new Mesh(boxGeometry, materialFor(doorMaterials, lock.color));
-        mesh.name = `Overlay_Door_${lock.id}`;
-        const center = gridToWorld(
-          { x: cell.x + 0.5, y: cell.y + 0.5, z: cell.z + 0.5 },
-          layout.units,
-        );
-        mesh.position.set(center.x, center.y, center.z);
-        mesh.scale.set(1, layout.units.layerHeight, 1);
-        mesh.renderOrder = 15;
-        mesh.userData = { kind: 'door', lockId: lock.id, keyId: lock.keyId, connectorId: lock.connectorId };
-        this.group.add(mesh);
-        this.doorMeshes += 1;
+    if (doorCount > 0) {
+      const geometry = this.track(new BoxGeometry(1, 1, 1));
+      const doors = new InstancedMesh(geometry, material, doorCount);
+      doors.name = 'Overlay_Doors';
+      doors.renderOrder = 15;
+      let instance = 0;
+      for (const lock of layout.locks) {
+        color.setHex(lock.color);
+        for (const cell of lock.cells) {
+          const center = gridToWorld(
+            { x: cell.x + 0.5, y: cell.y + 0.5, z: cell.z + 0.5 },
+            layout.units,
+          );
+          position.set(center.x, center.y, center.z);
+          matrix.compose(position, rotation, scale);
+          doors.setMatrixAt(instance, matrix);
+          doors.setColorAt(instance, color);
+          instance += 1;
+          this.doorMeshes += 1;
+        }
       }
+      doors.instanceMatrix.needsUpdate = true;
+      if (doors.instanceColor !== null) doors.instanceColor.needsUpdate = true;
+      this.group.add(doors);
     }
 
-    for (const marker of layout.markers) {
-      if (marker.kind !== 'key') continue;
-      const color = lockColor(marker.keyId, layout.locks) ?? 0xf1c40f;
-      const mesh = new Mesh(keyGeometry, materialFor(keyMaterials, color));
-      mesh.name = `Overlay_Key_${marker.keyId ?? marker.id}`;
-      const center = cellWorld(marker.position, layout, 0.75);
-      mesh.position.copy(center);
-      mesh.renderOrder = 16;
-      mesh.userData = { kind: 'key', keyId: marker.keyId };
-      this.group.add(mesh);
-      this.keyMeshes += 1;
+    if (keyCount > 0) {
+      const geometry = this.track(new OctahedronGeometry(0.3, 0));
+      const keys = new InstancedMesh(geometry, material, keyCount);
+      keys.name = 'Overlay_Keys';
+      keys.renderOrder = 16;
+      let instance = 0;
+      for (const marker of layout.markers) {
+        if (marker.kind !== 'key') continue;
+        const center = cellWorld(marker.position, layout, 0.75);
+        matrix.makeTranslation(center.x, center.y, center.z);
+        keys.setMatrixAt(instance, matrix);
+        color.setHex(lockColor(marker.keyId, layout.locks) ?? 0xf1c40f);
+        keys.setColorAt(instance, color);
+        instance += 1;
+        this.keyMeshes += 1;
+      }
+      keys.instanceMatrix.needsUpdate = true;
+      if (keys.instanceColor !== null) keys.instanceColor.needsUpdate = true;
+      this.group.add(keys);
     }
   }
 
   private drawShortcuts(layout: DioramaLayout): void {
+    const shortcutPositions: number[] = [];
+    const shortcutDistances: number[] = [];
+    const dropPositions: number[] = [];
+    const arrowHeads: ArrowHead[] = [];
     for (const connector of layout.connectors) {
       const endpoints = connectorEndpoints(connector, layout);
       if (endpoints === undefined) continue;
@@ -248,76 +273,88 @@ export class PreviewOverlay {
         const start = reversed ? endpoints.end : endpoints.start;
         const end = reversed ? endpoints.start : endpoints.end;
         if (start.distanceTo(end) < 0.2) continue;
-        this.addDashedArrow(start, end, SHORTCUT_COLOR);
+        shortcutPositions.push(start.x, start.y, start.z, end.x, end.y, end.z);
+        shortcutDistances.push(0, start.distanceTo(end));
+        arrowHeads.push({ start, end, color: SHORTCUT_COLOR });
         this.shortcutArrows += 1;
       } else if (connector.kind === 'drop') {
-        this.addArrow(endpoints.start, endpoints.end, DROP_COLOR);
+        const { start, end } = endpoints;
+        dropPositions.push(start.x, start.y, start.z, end.x, end.y, end.z);
+        if (start.distanceToSquared(end) >= 1e-8) arrowHeads.push({ start, end, color: DROP_COLOR });
         this.dropArrows += 1;
       }
     }
+
+    if (shortcutPositions.length > 0) {
+      const geometry = this.track(new BufferGeometry());
+      geometry.setAttribute('position', new Float32BufferAttribute(shortcutPositions, 3));
+      geometry.setAttribute('lineDistance', new Float32BufferAttribute(shortcutDistances, 1));
+      geometry.computeBoundingSphere();
+      const material = this.trackMaterial(new LineDashedMaterial({
+        color: SHORTCUT_COLOR,
+        dashSize: 0.35,
+        gapSize: 0.22,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        toneMapped: false,
+      }));
+      const lines = new LineSegments(geometry, material);
+      lines.name = 'Overlay_Shortcuts';
+      lines.renderOrder = 21;
+      this.group.add(lines);
+    }
+
+    if (dropPositions.length > 0) {
+      const geometry = this.track(new BufferGeometry());
+      geometry.setAttribute('position', new Float32BufferAttribute(dropPositions, 3));
+      const material = this.trackMaterial(new LineBasicMaterial({
+        color: DROP_COLOR,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        toneMapped: false,
+      }));
+      const lines = new LineSegments(geometry, material);
+      lines.name = 'Overlay_Drops';
+      lines.renderOrder = 21;
+      this.group.add(lines);
+    }
+
+    this.drawArrowHeads(arrowHeads);
   }
 
-  private addDashedArrow(start: Vector3, end: Vector3, color: number): void {
-    const geometry = this.track(new BufferGeometry());
-    geometry.setAttribute('position', new Float32BufferAttribute([
-      start.x, start.y, start.z,
-      end.x, end.y, end.z,
-    ], 3));
-    geometry.computeBoundingSphere();
-    const material = this.trackMaterial(new LineDashedMaterial({
-      color: new Color(color),
-      dashSize: 0.35,
-      gapSize: 0.22,
-      transparent: true,
-      opacity: 0.95,
-      depthTest: false,
-      toneMapped: false,
-    }));
-    const line = new Line(geometry, material);
-    line.computeLineDistances();
-    line.name = 'Overlay_Shortcut';
-    line.renderOrder = 21;
-    this.group.add(line);
-    this.addArrowHead(start, end, color);
-  }
-
-  private addArrow(start: Vector3, end: Vector3, color: number): void {
-    const geometry = this.track(new BufferGeometry());
-    geometry.setAttribute('position', new Float32BufferAttribute([
-      start.x, start.y, start.z,
-      end.x, end.y, end.z,
-    ], 3));
-    const material = this.trackMaterial(new LineBasicMaterial({
-      color: new Color(color),
-      transparent: true,
-      opacity: 0.9,
-      depthTest: false,
-      toneMapped: false,
-    }));
-    const line = new Line(geometry, material);
-    line.name = 'Overlay_Drop';
-    line.renderOrder = 21;
-    this.group.add(line);
-    this.addArrowHead(start, end, color);
-  }
-
-  private addArrowHead(start: Vector3, end: Vector3, color: number): void {
-    const direction = end.clone().sub(start);
-    if (direction.lengthSq() < 1e-8) return;
-    direction.normalize();
+  private drawArrowHeads(heads: readonly ArrowHead[]): void {
+    if (heads.length === 0) return;
     const geometry = this.track(new ConeGeometry(0.14, 0.36, 8));
     const material = this.trackMaterial(new MeshBasicMaterial({
-      color: new Color(color),
+      color: 0xffffff,
       transparent: true,
       opacity: 0.95,
       depthTest: false,
       toneMapped: false,
     }));
-    const cone = new Mesh(geometry, material);
-    cone.name = 'Overlay_ArrowHead';
-    cone.position.copy(end).addScaledVector(direction, -0.14);
-    cone.quaternion.copy(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), direction));
-    cone.renderOrder = 22;
-    this.group.add(cone);
+    const mesh = new InstancedMesh(geometry, material, heads.length);
+    mesh.name = 'Overlay_ArrowHeads';
+    mesh.renderOrder = 22;
+    const up = new Vector3(0, 1, 0);
+    const direction = new Vector3();
+    const position = new Vector3();
+    const scale = new Vector3(1, 1, 1);
+    const quaternion = new Quaternion();
+    const matrix = new Matrix4();
+    const color = new Color();
+    for (const [instance, head] of heads.entries()) {
+      direction.subVectors(head.end, head.start).normalize();
+      position.copy(head.end).addScaledVector(direction, -0.14);
+      quaternion.setFromUnitVectors(up, direction);
+      matrix.compose(position, quaternion, scale);
+      mesh.setMatrixAt(instance, matrix);
+      color.setHex(head.color);
+      mesh.setColorAt(instance, color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true;
+    this.group.add(mesh);
   }
 }

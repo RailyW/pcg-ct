@@ -12,6 +12,7 @@ import type { GenerationResult } from '../generation';
 import type { DioramaMesh } from '../meshing';
 import { validateAccessibility } from '../validation';
 import type { CameraDebugState, PreviewDebugSummary } from './debug';
+import type { GenerationWorkerRequest, GenerationWorkerResponse } from './generation-worker';
 import { LockPanel } from './lock-panel';
 import { STYLE_PRESETS } from './presets';
 import { DioramaPreview, type PreviewResourceStats } from './preview';
@@ -32,6 +33,13 @@ let currentResult: GenerationResult | undefined;
 let currentBundle: DioramaMesh | undefined;
 let currentScene: PreviewSceneModel | undefined;
 let walkSession: WalkSession | undefined;
+let generationWorker: Worker | undefined;
+let rebuildTimer: number | undefined;
+let latestJobId = 0;
+let activeJob: GenerationWorkerRequest | undefined;
+let latestReady: Promise<void> = Promise.resolve();
+let finishLatestJob: (() => void) | undefined;
+let disposed = false;
 
 const inventoryElement = document.querySelector<HTMLDivElement>('#inventory');
 const inventoryKeysElement = document.querySelector<HTMLSpanElement>('#inventory-keys');
@@ -77,8 +85,7 @@ function updateStatus(message?: string): void {
   statusElement.dataset.reachable = String(report.reachable);
 }
 
-function applyResult(result: GenerationResult): void {
-  const scene = buildPreviewScene(result.layout);
+function applyResult(result: GenerationResult, scene: PreviewSceneModel): void {
   preview.rebuild(result.layout, result.report, scene);
   lockPanel.render(result.layout);
   lockPanel.setVisible(state.showLockPanel);
@@ -88,24 +95,135 @@ function applyResult(result: GenerationResult): void {
   updateStatus();
 }
 
-function rebuild(): void {
-  disposeWalk();
+function showRebuildError(error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  updateStatus(`无法重建预览：${detail}`);
+  statusElement.dataset.reachable = 'false';
+}
+
+function completeLatestJob(jobId: number): void {
+  if (jobId !== latestJobId) return;
+  activeJob = undefined;
+  const finish = finishLatestJob;
+  finishLatestJob = undefined;
+  finish?.();
+}
+
+function cancelLatestJob(): void {
+  activeJob = undefined;
+  const finish = finishLatestJob;
+  finishLatestJob = undefined;
+  finish?.();
+}
+
+function runSynchronously(job: GenerationWorkerRequest): void {
+  if (disposed || job.jobId !== latestJobId) return;
   try {
-    applyResult(generateDiorama(state.seed, params));
+    const result = generateDiorama(job.seed, job.params);
+    applyResult(result, buildPreviewScene(result.layout));
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    updateStatus(`无法重建预览：${detail}`);
-    statusElement.dataset.reachable = 'false';
+    showRebuildError(error);
+  } finally {
+    completeLatestJob(job.jobId);
   }
 }
 
+function handleWorkerResponse(response: GenerationWorkerResponse): void {
+  if (disposed || response.jobId !== latestJobId) return;
+  try {
+    if ('error' in response) showRebuildError(response.error);
+    else applyResult(response.result, response.scene);
+  } catch (error) {
+    showRebuildError(error);
+  } finally {
+    completeLatestJob(response.jobId);
+  }
+}
+
+function createGenerationWorker(): Worker | undefined {
+  if (typeof Worker === 'undefined') return undefined;
+  try {
+    const worker = new Worker(new URL('./generation-worker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (event: MessageEvent<GenerationWorkerResponse>): void => {
+      handleWorkerResponse(event.data);
+    };
+    worker.onerror = (): void => {
+      if (disposed || generationWorker !== worker) return;
+      generationWorker = undefined;
+      worker.terminate();
+      if (activeJob !== undefined) runSynchronously(activeJob);
+    };
+    return worker;
+  } catch {
+    return undefined;
+  }
+}
+
+generationWorker = createGenerationWorker();
+
+function rebuild(): void {
+  if (disposed) return;
+  if (rebuildTimer !== undefined) {
+    window.clearTimeout(rebuildTimer);
+    rebuildTimer = undefined;
+  }
+  cancelLatestJob();
+  disposeWalk();
+  const job: GenerationWorkerRequest = {
+    jobId: latestJobId + 1,
+    seed: state.seed,
+    params: { ...params },
+  };
+  latestJobId = job.jobId;
+  activeJob = job;
+  latestReady = new Promise<void>((resolve) => {
+    finishLatestJob = resolve;
+  });
+  updateStatus('正在生成…');
+  if (generationWorker === undefined) {
+    runSynchronously(job);
+    return;
+  }
+  try {
+    generationWorker.postMessage(job);
+  } catch {
+    generationWorker.terminate();
+    generationWorker = undefined;
+    runSynchronously(job);
+  }
+}
+
+function scheduleRebuild(): void {
+  if (disposed) return;
+  if (rebuildTimer !== undefined) window.clearTimeout(rebuildTimer);
+  rebuildTimer = window.setTimeout(() => {
+    rebuildTimer = undefined;
+    rebuild();
+  }, 60);
+}
+
+function ready(): Promise<void> {
+  if (rebuildTimer !== undefined) rebuild();
+  return latestReady;
+}
+
 function applyLayout(layout: DioramaLayout): void {
+  if (rebuildTimer !== undefined) {
+    window.clearTimeout(rebuildTimer);
+    rebuildTimer = undefined;
+  }
+  latestJobId += 1;
+  cancelLatestJob();
+  latestReady = Promise.resolve();
   disposeWalk();
   const report = validateAccessibility(layout);
   Object.assign(params, layout.params);
   state.seed = layout.seed;
   gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
-  applyResult({ layout, report, diagnostics: report.diagnostics, trace: { plan: '', passes: [], attempts: [] } });
+  applyResult(
+    { layout, report, diagnostics: report.diagnostics, trace: { plan: '', passes: [], attempts: [] } },
+    buildPreviewScene(layout),
+  );
 }
 
 function importLayout(json: string): void {
@@ -166,7 +284,7 @@ gui.add(state, 'preset', presetOptions).name(UI_LABELS.preset).onChange((id: str
   if (preset === undefined) return;
   Object.assign(params, createDioramaParams(preset.params));
   gui.controllersRecursive().forEach((controller) => controller.updateDisplay());
-  rebuild();
+  scheduleRebuild();
 });
 const seedController = gui.add(state, 'seed').name(UI_LABELS.seed).onFinishChange(rebuild);
 const folders = new Map<ParameterGroup, GUI>();
@@ -179,7 +297,7 @@ for (const definition of PARAMETER_DEFINITIONS) {
   folder
     .add(params, definition.key, definition.min, definition.max, definition.step)
     .name(PARAMETER_LABELS[definition.key])
-    .onFinishChange(rebuild);
+    .onChange(scheduleRebuild);
 }
 
 const fileInput = document.createElement('input');
@@ -235,6 +353,7 @@ gui.add(actions, 'startWalk').name(UI_LABELS.startWalk);
 if (import.meta.env.DEV) {
   window.__DIORAMA_DEBUG__ = {
     rebuild,
+    ready,
     setSeed: (seed: string): void => {
       state.seed = seed;
       seedController.updateDisplay();
@@ -307,6 +426,13 @@ rebuild();
 
 if (import.meta.hot !== undefined) {
   import.meta.hot.dispose(() => {
+    disposed = true;
+    latestJobId += 1;
+    if (rebuildTimer !== undefined) window.clearTimeout(rebuildTimer);
+    rebuildTimer = undefined;
+    cancelLatestJob();
+    generationWorker?.terminate();
+    generationWorker = undefined;
     disposeWalk();
     fileInput.remove();
     gui.destroy();

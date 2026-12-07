@@ -1,19 +1,11 @@
-import {
-  DoubleSide,
-  Mesh,
-  MeshBasicMaterial,
-  Raycaster,
-  Triangle,
-  Vector3,
-} from 'three';
+import { Triangle, Vector3 } from 'three';
 import { Capsule } from 'three/addons/math/Capsule.js';
 import { Octree } from 'three/addons/math/Octree.js';
 import { canOpenShortcut as canOpenShortcutCell, cellCenterToWorld, gridToWorld, isKeyPickupCell } from '../core';
 import type { DioramaLayout, GridPoint, WorldPoint } from '../core';
-import { meshDataToGeometry } from '../export';
 import { verticalEndpoints } from '../meshing';
 import type { MeshData } from '../meshing';
-import { CollisionWorld, type DoorGroupState } from './collision-world';
+import { CollisionWorld, SAFE_FLOOR_NORMAL_Y, type DoorGroupState } from './collision-world';
 import type { DioramaPreview } from './preview';
 
 export interface MovementInput {
@@ -65,7 +57,6 @@ const COYOTE_TIME = 0.1;
 const JUMP_BUFFER = 0.1;
 const SAFE_GROUND_TIME = 0.2;
 const FLOOR_NORMAL_Y = Math.cos(50 * Math.PI / 180);
-const SAFE_FLOOR_NORMAL_Y = 0.9;
 const MAX_COLLISION_ITERATIONS = 4;
 
 interface ClimbCell {
@@ -99,9 +90,7 @@ interface CollisionResult {
 export class CapsuleController {
   public readonly capsule: Capsule;
   public readonly onFloorChanged: (() => void) | undefined;
-  private readonly collisionObject: Mesh;
-  private triangles: Triangle[] = [];
-  private trianglesVersion = -1;
+  private readonly triangleScratch: Triangle[] = [];
   private readonly collisionWorld: CollisionWorld;
   private readonly triangleTester = new Octree();
   private readonly velocity = new Vector3();
@@ -136,27 +125,8 @@ export class CapsuleController {
     this.collisionWorld = collision instanceof CollisionWorld
       ? collision
       : CollisionWorld.fromMesh(layout, collision);
-    this.collisionObject = new Mesh(
-      meshDataToGeometry(this.collisionWorld.raycastMesh),
-      new MeshBasicMaterial({ side: DoubleSide }),
-    );
-    this.collisionObject.updateMatrixWorld(true);
-    // Greedy quads can span several Octree leaves. The blockouts are small enough that a
-    // flat triangle list is fast and keeps every exported triangle in the collision set.
-    let lowestSolidTop = Number.POSITIVE_INFINITY;
-    for (const triangle of this.collisionWorld.enabledTriangles()) {
-      if (triangle.getNormal(new Vector3()).y >= SAFE_FLOOR_NORMAL_Y) {
-        lowestSolidTop = Math.min(
-          lowestSolidTop,
-          triangle.a.y,
-          triangle.b.y,
-          triangle.c.y,
-        );
-      }
-    }
-    this.refreshTriangles();
-    this.fallHeight = Number.isFinite(lowestSolidTop)
-      ? lowestSolidTop - 3
+    this.fallHeight = Number.isFinite(this.collisionWorld.lowestSolidFloorY)
+      ? this.collisionWorld.lowestSolidFloorY - 3
       : -3 * layout.units.layerHeight;
     const radius = agent.radius;
     this.capsule = new Capsule(new Vector3(0, radius, 0), new Vector3(0, agent.height - radius, 0), radius);
@@ -171,7 +141,6 @@ export class CapsuleController {
   }
 
   public update(deltaSeconds: number, input: MovementInput): void {
-    this.refreshTriangles();
     const delta = Math.min(Math.max(deltaSeconds, 0), 0.1);
     const steps = Math.max(1, Math.ceil(delta / (1 / 120)));
     const step = delta / steps;
@@ -206,41 +175,25 @@ export class CapsuleController {
   }
 
   public get collisionTriangles(): number {
-    return this.triangles.length;
+    return this.collisionWorld.enabledTriangles().length;
   }
 
   public get doorStates(): DoorGroupState[] {
     return this.collisionWorld.doorStates();
   }
 
-  private refreshTriangles(): void {
-    if (this.trianglesVersion === this.collisionWorld.version) return;
-    this.triangles = this.collisionWorld.enabledTriangles();
-    this.trianglesVersion = this.collisionWorld.version;
-  }
-
   public surfaceHeight(x: number, z: number, referenceY?: number): number | undefined {
-    const origin = new Vector3(
-      x,
-      referenceY === undefined
-        ? (this.layout.dims.y + 4) * this.layout.units.layerHeight
-        : referenceY + this.layout.units.layerHeight,
-      z,
-    );
-    const ray = new Raycaster(origin, new Vector3(0, -1, 0));
-    const hits = ray.intersectObject(this.collisionObject, false);
-    if (referenceY === undefined) return hits[0]?.point.y;
-    return hits.find((hit) =>
-      Math.abs(hit.point.y - referenceY) <= this.layout.units.layerHeight + 1e-6
-    )?.point.y;
+    const maxY = referenceY === undefined
+      ? (this.layout.dims.y + 4) * this.layout.units.layerHeight
+      : referenceY + this.layout.units.layerHeight;
+    const minY = referenceY === undefined
+      ? undefined
+      : referenceY - this.layout.units.layerHeight - 1e-6;
+    return this.collisionWorld.raycastDown(x, z, maxY, minY);
   }
 
   public dispose(): void {
-    this.collisionObject.geometry.dispose();
-    const materials = Array.isArray(this.collisionObject.material)
-      ? this.collisionObject.material
-      : [this.collisionObject.material];
-    for (const material of materials) material.dispose();
+    // The spatial index and its triangles are shared with the CollisionWorld owner.
   }
 
   private buildClimbRoutes(): void {
@@ -308,12 +261,23 @@ export class CapsuleController {
     this.climbDetaching = false;
   }
 
+  private queryCapsuleTriangles(capsule: Capsule): Triangle[] {
+    const radius = capsule.radius;
+    return this.collisionWorld.queryTrianglesInBox(
+      Math.min(capsule.start.x, capsule.end.x) - radius,
+      Math.min(capsule.start.z, capsule.end.z) - radius,
+      Math.max(capsule.start.x, capsule.end.x) + radius,
+      Math.max(capsule.start.z, capsule.end.z) + radius,
+      this.triangleScratch,
+    );
+  }
+
   private capsuleCollision(stepStart: Capsule): CollisionResult {
     const contacts: Contact[] = [];
     let totalDepth = 0;
     for (let iteration = 0; iteration < MAX_COLLISION_ITERATIONS; iteration += 1) {
       let deepest: Contact | undefined;
-      for (const triangle of this.triangles) {
+      for (const triangle of this.queryCapsuleTriangles(this.capsule)) {
         const result = this.triangleTester.triangleCapsuleIntersect(this.capsule, triangle) as Contact | false;
         if (result === false) continue;
         contacts.push({ normal: result.normal.clone(), depth: result.depth });
@@ -402,7 +366,7 @@ export class CapsuleController {
     while (remaining > 1e-10) {
       const segment = Math.min(remaining, segmentLength);
       probe.translate(new Vector3(0, segment, 0));
-      for (const triangle of this.triangles) {
+      for (const triangle of this.queryCapsuleTriangles(probe)) {
         const result = this.triangleTester.triangleCapsuleIntersect(probe, triangle) as Contact | false;
         if (result !== false && result.depth > 1e-10) return false;
       }
