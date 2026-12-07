@@ -129,15 +129,16 @@ export class MeshBuilder {
   }
 
   private vertex(point: WorldPoint, normal: Point): number {
-    const key = `${point.x.toFixed(6)},${point.y.toFixed(6)},${point.z.toFixed(6)}`;
+    let key: string | undefined;
     if (this.weldPositions) {
+      key = `${point.x.toFixed(6)},${point.y.toFixed(6)},${point.z.toFixed(6)}`;
       const existing = this.welded.get(key);
       if (existing !== undefined) return existing;
     }
     const index = this.positions.length / 3;
     this.positions.push(point.x, point.y, point.z);
     this.normals.push(...normal);
-    if (this.weldPositions) this.welded.set(key, index);
+    if (key !== undefined) this.welded.set(key, index);
     return index;
   }
 
@@ -148,36 +149,74 @@ export class MeshBuilder {
     outward: Point,
     quad: readonly [WorldPoint, WorldPoint, WorldPoint, WorldPoint],
   ): void {
-    const triangle = [first, second, third] as const;
-    const unique = new Set(triangle);
-    if (unique.size !== 3) throw new Error('Degenerate mesh triangle: repeated vertex.');
-    const points = triangle.map((index) => ({
-      x: this.positions[index * 3] as number,
-      y: this.positions[index * 3 + 1] as number,
-      z: this.positions[index * 3 + 2] as number,
-    })) as [WorldPoint, WorldPoint, WorldPoint];
-    const area = cross(subtract(points[1], points[0]), subtract(points[2], points[0]));
-    if (Math.hypot(...area) <= 1e-9) {
+    if (first === second || first === third || second === third) {
+      throw new Error('Degenerate mesh triangle: repeated vertex.');
+    }
+    const firstOffset = first * 3;
+    const secondOffset = second * 3;
+    const thirdOffset = third * 3;
+    const ax = (this.positions[secondOffset] as number) - (this.positions[firstOffset] as number);
+    const ay = (this.positions[secondOffset + 1] as number) - (this.positions[firstOffset + 1] as number);
+    const az = (this.positions[secondOffset + 2] as number) - (this.positions[firstOffset + 2] as number);
+    const bx = (this.positions[thirdOffset] as number) - (this.positions[firstOffset] as number);
+    const by = (this.positions[thirdOffset + 1] as number) - (this.positions[firstOffset + 1] as number);
+    const bz = (this.positions[thirdOffset + 2] as number) - (this.positions[firstOffset + 2] as number);
+    const areaX = ay * bz - az * by;
+    const areaY = az * bx - ax * bz;
+    const areaZ = ax * by - ay * bx;
+    if (Math.hypot(areaX, areaY, areaZ) <= 1e-9) {
+      const points: [WorldPoint, WorldPoint, WorldPoint] = [
+        {
+          x: this.positions[firstOffset] as number,
+          y: this.positions[firstOffset + 1] as number,
+          z: this.positions[firstOffset + 2] as number,
+        },
+        {
+          x: this.positions[secondOffset] as number,
+          y: this.positions[secondOffset + 1] as number,
+          z: this.positions[secondOffset + 2] as number,
+        },
+        {
+          x: this.positions[thirdOffset] as number,
+          y: this.positions[thirdOffset + 1] as number,
+          z: this.positions[thirdOffset + 2] as number,
+        },
+      ];
       throw new Error(`Degenerate mesh triangle: ${JSON.stringify(points)}; quad near ${JSON.stringify(quad[0])}.`);
     }
-    if (dot(area, outward) < 0) this.indices.push(first, third, second);
-    else this.indices.push(first, second, third);
+    if (areaX * outward[0] + areaY * outward[1] + areaZ * outward[2] < 0) {
+      this.indices.push(first, third, second);
+    } else {
+      this.indices.push(first, second, third);
+    }
   }
 }
 
 export function mergeMeshData(meshes: readonly MeshData[]): MeshData {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
+  let positionCount = 0;
+  let normalCount = 0;
+  let indexCount = 0;
   for (const mesh of meshes) {
-    const offset = positions.length / 3;
-    positions.push(...mesh.positions);
-    normals.push(...mesh.normals);
-    for (const index of mesh.indices) indices.push(index + offset);
+    positionCount += mesh.positions.length;
+    normalCount += mesh.normals.length;
+    indexCount += mesh.indices.length;
   }
-  return {
-    positions: new Float32Array(positions),
-    normals: new Float32Array(normals),
-    indices: new Uint32Array(indices),
-  };
+  const positions = new Float32Array(positionCount);
+  const normals = new Float32Array(normalCount);
+  const indices = new Uint32Array(indexCount);
+  let positionOffset = 0;
+  let normalOffset = 0;
+  let indexOffset = 0;
+  for (const mesh of meshes) {
+    positions.set(mesh.positions, positionOffset);
+    normals.set(mesh.normals, normalOffset);
+    const vertexOffset = positionOffset / 3;
+    for (let index = 0; index < mesh.indices.length; index += 1) {
+      indices[indexOffset + index] = (mesh.indices[index] as number) + vertexOffset;
+    }
+    positionOffset += mesh.positions.length;
+    normalOffset += mesh.normals.length;
+    indexOffset += mesh.indices.length;
+  }
+  return { positions, normals, indices };
 }

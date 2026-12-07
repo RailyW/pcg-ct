@@ -2,12 +2,12 @@ import { cellCenterToWorld, decodeVoxels, gridToWorld, shortcutDoorCells } from 
 import type {
   Connector,
   DioramaLayout,
+  GridDimensions,
   GridPoint,
   LayoutUnits,
   Marker,
   VoxelGrid,
   WorldPoint,
-  Zone,
 } from '../core';
 import { MeshBuilder } from './mesh-builder';
 import { buildNavigationMesh } from './navigation';
@@ -58,15 +58,8 @@ function pointKey(point: GridPoint): string {
   return walkSurfaceKey(point);
 }
 
-function insideZoneBody(cell: GridPoint, zone: Zone): boolean {
-  return (
-    cell.x >= zone.aabb.min.x &&
-    cell.x < zone.aabb.max.x &&
-    cell.y >= zone.aabb.min.y &&
-    cell.y < zone.aabb.max.y &&
-    cell.z >= zone.aabb.min.z &&
-    cell.z < zone.aabb.max.z
-  );
+function cellIndex(dims: Readonly<GridDimensions>, point: GridPoint): number {
+  return point.x + dims.x * (point.y + dims.y * point.z);
 }
 
 function solid(grid: VoxelGrid, point: GridPoint): boolean {
@@ -113,7 +106,7 @@ function sharedEdgeMatches(
 function exposedFaces(
   grid: VoxelGrid,
   cell: GridPoint,
-  surfaces: ReadonlyMap<string, WalkSurface>,
+  surfaces: ReadonlyMap<number, WalkSurface>,
   stepLayers: number,
   isSolid: (grid: VoxelGrid, point: GridPoint) => boolean = solid,
 ): Face[] {
@@ -127,12 +120,15 @@ function exposedFaces(
   ];
   return neighbors.filter(([direction, neighbor]) => {
     if (isSolid(grid, neighbor)) return false;
-    const currentSurface = surfaces.get(pointKey(cell));
+    const currentSurface = surfaces.get(cellIndex(grid.dims, cell));
     if (direction === 'top' || direction === 'bottom' || currentSurface === undefined) return true;
     // The lower cell's sloped top replaces this higher cell's exposed riser.
     // Corner interpolation can make the visible seam one layer lower than the support step.
     for (let drop = 1; drop <= stepLayers + 1; drop += 1) {
-      const lower = surfaces.get(pointKey({ x: neighbor.x, y: cell.y - drop, z: neighbor.z }));
+      const lowerPoint = { x: neighbor.x, y: cell.y - drop, z: neighbor.z };
+      const lower = insideGridCell(grid, lowerPoint)
+        ? surfaces.get(cellIndex(grid.dims, lowerPoint))
+        : undefined;
       if (lower !== undefined && sharedEdgeMatches(currentSurface, lower)) return false;
     }
     return true;
@@ -183,10 +179,10 @@ function sideQuad(
 function faceQuad(
   layout: DioramaLayout,
   face: Face,
-  surfaces: ReadonlyMap<string, WalkSurface>,
+  surfaces: ReadonlyMap<number, WalkSurface>,
 ): [WorldPoint, WorldPoint, WorldPoint, WorldPoint] {
   const flat = (face.cell.y + 1) as number;
-  const surface = surfaces.get(pointKey(face.cell));
+  const surface = surfaces.get(cellIndex(layout.dims, face.cell));
   const heights = surface?.heights ?? [flat, flat, flat, flat];
   if (face.direction === 'top') return topQuad(layout.units, face.cell, heights);
   if (face.direction === 'bottom') {
@@ -202,19 +198,24 @@ function faceQuad(
   return sideQuad(layout.units, face.cell, face.direction, heights, surfaceBottom(face.cell, surface));
 }
 
-function flatTopHeight(face: Face, surfaces: ReadonlyMap<string, WalkSurface>): number | undefined {
-  if (face.direction === 'bottom') return surfaceBottom(face.cell, surfaces.get(pointKey(face.cell)));
-  const heights = surfaces.get(pointKey(face.cell))?.heights;
+function flatTopHeight(
+  layout: DioramaLayout,
+  face: Face,
+  surfaces: ReadonlyMap<number, WalkSurface>,
+): number | undefined {
+  if (face.direction === 'bottom') return surfaceBottom(face.cell, surfaces.get(cellIndex(layout.dims, face.cell)));
+  const heights = surfaces.get(cellIndex(layout.dims, face.cell))?.heights;
   if (heights === undefined) return face.cell.y + 1;
   return heights.every((height) => height === heights[0]) ? heights[0] : undefined;
 }
 
 function flatSideHeights(
+  layout: DioramaLayout,
   face: Face,
-  surfaces: ReadonlyMap<string, WalkSurface>,
+  surfaces: ReadonlyMap<number, WalkSurface>,
 ): { bottom: number; top: number } | undefined {
   if (face.direction === 'top' || face.direction === 'bottom') return undefined;
-  const heights = surfaces.get(pointKey(face.cell))?.heights ?? [
+  const heights = surfaces.get(cellIndex(layout.dims, face.cell))?.heights ?? [
     face.cell.y + 1,
     face.cell.y + 1,
     face.cell.y + 1,
@@ -222,7 +223,7 @@ function flatSideHeights(
   ];
   const [first, second] = SIDE_EDGES[face.direction];
   return heights[first] === heights[second]
-    ? { bottom: surfaceBottom(face.cell, surfaces.get(pointKey(face.cell))), top: heights[first] as number }
+    ? { bottom: surfaceBottom(face.cell, surfaces.get(cellIndex(layout.dims, face.cell))), top: heights[first] as number }
     : undefined;
 }
 
@@ -230,7 +231,7 @@ function buildGroupMesh(
   layout: DioramaLayout,
   grid: VoxelGrid,
   cells: GridPoint[],
-  surfaces: ReadonlyMap<string, WalkSurface>,
+  surfaces: ReadonlyMap<number, WalkSurface>,
   isSolid: (grid: VoxelGrid, point: GridPoint) => boolean = solid,
 ): MeshData | undefined {
   const builder = new MeshBuilder();
@@ -246,7 +247,7 @@ function buildGroupMesh(
       isSolid,
     )) {
       if (face.direction === 'top' || face.direction === 'bottom') {
-        const plane = flatTopHeight(face, surfaces);
+        const plane = flatTopHeight(layout, face, surfaces);
         if (plane === undefined) {
           builder.addQuad(faceQuad(layout, face, surfaces), OUTWARD[face.direction], face.direction === 'top');
         } else {
@@ -257,7 +258,7 @@ function buildGroupMesh(
         }
         continue;
       }
-      const heights = flatSideHeights(face, surfaces);
+      const heights = flatSideHeights(layout, face, surfaces);
       if (heights === undefined) {
         builder.addQuad(faceQuad(layout, face, surfaces), OUTWARD[face.direction]);
       } else {
@@ -276,21 +277,26 @@ function buildGroupMesh(
     }
   }
 
+  const pending = new Uint8Array(layout.dims.x * layout.dims.z);
   for (const [key, faces] of horizontal) {
     const [direction, planeValue] = key.split('|');
     const plane = Number(planeValue);
-    const pending = new Set(faces.map((face) => `${face.cell.x},${face.cell.z}`));
+    pending.fill(0);
+    for (const face of faces) pending[face.cell.x + layout.dims.x * face.cell.z] = 1;
     const ordered = [...faces].sort((left, right) => left.cell.z - right.cell.z || left.cell.x - right.cell.x);
     for (const face of ordered) {
-      const startKey = `${face.cell.x},${face.cell.z}`;
-      if (!pending.has(startKey)) continue;
+      const startIndex = face.cell.x + layout.dims.x * face.cell.z;
+      if (pending[startIndex] === 0) continue;
       let width = 1;
-      while (pending.has(`${face.cell.x + width},${face.cell.z}`)) width += 1;
+      while (
+        face.cell.x + width < layout.dims.x &&
+        pending[face.cell.x + width + layout.dims.x * face.cell.z] !== 0
+      ) width += 1;
       let depth = 1;
-      while (true) {
+      while (face.cell.z + depth < layout.dims.z) {
         let complete = true;
         for (let offset = 0; offset < width; offset += 1) {
-          if (!pending.has(`${face.cell.x + offset},${face.cell.z + depth}`)) {
+          if (pending[face.cell.x + offset + layout.dims.x * (face.cell.z + depth)] === 0) {
             complete = false;
             break;
           }
@@ -299,7 +305,9 @@ function buildGroupMesh(
         depth += 1;
       }
       for (let z = 0; z < depth; z += 1) {
-        for (let x = 0; x < width; x += 1) pending.delete(`${face.cell.x + x},${face.cell.z + z}`);
+        for (let x = 0; x < width; x += 1) {
+          pending[face.cell.x + x + layout.dims.x * (face.cell.z + z)] = 0;
+        }
       }
       const minX = face.cell.x;
       const minZ = face.cell.z;
@@ -367,7 +375,7 @@ function buildCollisionMesh(
   layout: DioramaLayout,
   grid: VoxelGrid,
   walkSurfaces: WalkSurface[],
-  surfaces: ReadonlyMap<string, WalkSurface>,
+  surfaces: ReadonlyMap<number, WalkSurface>,
 ): MeshData {
   const builder = new MeshBuilder();
   // Collision and navigation share WalkSurface as their source of truth. Navigation
@@ -388,7 +396,7 @@ function buildCollisionMesh(
         )) {
           // Walk tops were added above; all other exposed faces remain physical walls,
           // ceilings, undersides or non-walkable obstacle tops.
-          if (face.direction === 'top' && surfaces.has(pointKey(cell))) continue;
+          if (face.direction === 'top' && surfaces.has(cellIndex(grid.dims, cell))) continue;
           builder.addQuad(faceQuad(layout, face, surfaces), OUTWARD[face.direction], face.direction === 'top');
         }
       }
@@ -606,9 +614,9 @@ function doorOwnerSpecs(layout: DioramaLayout, grid: VoxelGrid): {
   return { owners, cellOwners };
 }
 
-function groupWallCells(cells: readonly GridPoint[]): GridPoint[][] {
-  const lookup = new Map(cells.map((cell) => [pointKey(cell), cell]));
-  const visited = new Set<string>();
+function groupWallCells(grid: VoxelGrid, cells: readonly GridPoint[]): GridPoint[][] {
+  const lookup = new Map(cells.map((cell) => [cellIndex(grid.dims, cell), cell]));
+  const visited = new Set<number>();
   const groups: GridPoint[][] = [];
   const neighborOffsets = [
     { x: 0, y: 0, z: -1 },
@@ -619,9 +627,9 @@ function groupWallCells(cells: readonly GridPoint[]): GridPoint[][] {
     { x: 0, y: 1, z: 0 },
   ] as const;
   for (const start of cells) {
-    const startKey = pointKey(start);
-    if (visited.has(startKey)) continue;
-    visited.add(startKey);
+    const startIndex = cellIndex(grid.dims, start);
+    if (visited.has(startIndex)) continue;
+    visited.add(startIndex);
     const group: GridPoint[] = [];
     const queue: GridPoint[] = [start];
     for (let index = 0; index < queue.length; index += 1) {
@@ -629,10 +637,11 @@ function groupWallCells(cells: readonly GridPoint[]): GridPoint[][] {
       group.push(current);
       for (const offset of neighborOffsets) {
         const neighbor = { x: current.x + offset.x, y: current.y + offset.y, z: current.z + offset.z };
-        const key = pointKey(neighbor);
-        const match = lookup.get(key);
-        if (match === undefined || visited.has(key)) continue;
-        visited.add(key);
+        if (!insideGridCell(grid, neighbor)) continue;
+        const neighborIndex = cellIndex(grid.dims, neighbor);
+        const match = lookup.get(neighborIndex);
+        if (match === undefined || visited.has(neighborIndex)) continue;
+        visited.add(neighborIndex);
         queue.push(match);
       }
     }
@@ -673,10 +682,10 @@ function wallNode(name: string, cells: GridPoint[], mesh?: MeshData): MeshNode {
   };
 }
 
-export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
-  const grid = decodeVoxels(layout.voxels, layout.dims);
+export function buildDioramaMesh(layout: DioramaLayout, decodedGrid?: VoxelGrid): DioramaMesh {
+  const grid = decodedGrid ?? decodeVoxels(layout.voxels, layout.dims);
   const walkSurfaces = buildWalkSurfaces(layout, grid);
-  const surfaces = new Map(walkSurfaces.map((surface) => [pointKey(surface.support), surface]));
+  const surfaces = new Map(walkSurfaces.map((surface) => [cellIndex(grid.dims, surface.support), surface]));
   const connectorCells = new Map<string, Connector>();
   for (const connector of layout.connectors) {
     for (const cell of connector.cells) connectorCells.set(pointKey(cell), connector);
@@ -711,6 +720,24 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
       },
     });
   }
+  const zoneIdxByCell = new Int32Array(grid.size).fill(-1);
+  for (const [zoneIndex, zone] of layout.zones.entries()) {
+    const minX = Math.max(0, Math.ceil(zone.aabb.min.x));
+    const maxX = Math.min(grid.dims.x, zone.aabb.max.x);
+    const minY = Math.max(0, Math.ceil(zone.aabb.min.y));
+    const maxY = Math.min(grid.dims.y, zone.aabb.max.y);
+    const minZ = Math.max(0, Math.ceil(zone.aabb.min.z));
+    const maxZ = Math.min(grid.dims.z, zone.aabb.max.z);
+    for (let z = minZ; z < maxZ; z += 1) {
+      for (let y = minY; y < maxY; y += 1) {
+        for (let x = minX; x < maxX; x += 1) {
+          const voxelIndex = x + grid.dims.x * (y + grid.dims.y * z);
+          if (zoneIdxByCell[voxelIndex] === -1) zoneIdxByCell[voxelIndex] = zoneIndex;
+        }
+      }
+    }
+  }
+
   const connectorGroups = new Map<string, GroupSpec>();
   for (const [index, connector] of layout.connectors.entries()) {
     // Ladder/shaft geometry is procedural; drops are gameplay links with no entity.
@@ -735,7 +762,8 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
           continue;
         }
         if (kind === 'platform' || kind === 'cliff') {
-          const zone = layout.zones.find((candidate) => insideZoneBody(cell, candidate));
+          const zoneIndex = zoneIdxByCell[x + grid.dims.x * (y + grid.dims.y * z)] as number;
+          const zone = zoneIndex < 0 ? undefined : layout.zones[zoneIndex];
           const parts = zone === undefined ? undefined : zoneParts.get(zone.id);
           if (parts === undefined) throw new Error(`No Zone owns voxel (${x}, ${y}, ${z}).`);
           parts[kind === 'platform' ? 'floor' : 'cliff'].cells.push(cell);
@@ -816,7 +844,7 @@ export function buildDioramaMesh(layout: DioramaLayout): DioramaMesh {
     if (mesh !== undefined) root.children.push(doorCollisionNode(spec, mesh));
   }
 
-  for (const [index, cells] of groupWallCells(wallCells).entries()) {
+  for (const [index, cells] of groupWallCells(grid, wallCells).entries()) {
     const name = `Wall_${String(index + 1).padStart(2, '0')}`;
     const node = wallNode(name, cells, buildGroupMesh(layout, grid, cells, surfaces));
     addVisual(node);

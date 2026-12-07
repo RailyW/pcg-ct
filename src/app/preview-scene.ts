@@ -1,4 +1,5 @@
 import {
+  VOXEL_KIND_INDEX,
   VoxelGrid,
   decodeVoxels,
 } from '../core';
@@ -75,10 +76,12 @@ export function collectWallCells(
   grid: VoxelGrid = decodeVoxels(layout.voxels, layout.dims),
 ): GridPoint[] {
   const cells: GridPoint[] = [];
+  const rawCells = grid.rawCells();
   for (let z = 0; z < layout.dims.z; z += 1) {
     for (let y = 0; y < layout.dims.y; y += 1) {
       for (let x = 0; x < layout.dims.x; x += 1) {
-        if (grid.get({ x, y, z }) === 'wall') cells.push({ x, y, z });
+        const cellIndex = x + layout.dims.x * (y + layout.dims.y * z);
+        if (rawCells[cellIndex] === VOXEL_KIND_INDEX.wall) cells.push({ x, y, z });
       }
     }
   }
@@ -88,7 +91,7 @@ export function collectWallCells(
 export function buildPreviewScene(layout: DioramaLayout): PreviewSceneModel {
   const grid = decodeVoxels(layout.voxels, layout.dims);
   return {
-    bundle: buildDioramaMesh(layout),
+    bundle: buildDioramaMesh(layout, grid),
     doors: collectDoorOwners(layout, grid),
     wallCells: collectWallCells(layout, grid),
     solidVoxels: grid.countNonEmpty(),
