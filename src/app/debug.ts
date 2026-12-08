@@ -27,13 +27,13 @@ export interface PreviewDebugSummary {
   shortcuts: number;
   overlay: OverlayState;
   panelVisible: boolean;
-  synthesizedDoors: boolean;
 }
 
 declare global {
   interface Window {
     __DIORAMA_DEBUG__?: {
       rebuild: () => void;
+      ready?: () => Promise<void>;
       setSeed: (seed: string) => void;
       stats: () => PreviewResourceStats;
       summary: () => PreviewDebugSummary;

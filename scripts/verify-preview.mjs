@@ -170,6 +170,7 @@ try {
     });
   };
   const nextRenderedFrame = () => evaluate('new Promise((resolve) => requestAnimationFrame(() => resolve(true)))');
+  const ready = () => evaluate('window.__DIORAMA_DEBUG__?.ready?.()');
   const readWalkState = async () => {
     await nextRenderedFrame();
     const state = await evaluate('window.__DIORAMA_DEBUG__.walkState()');
@@ -322,24 +323,29 @@ try {
 
   const seedBefore = await evaluate("document.querySelector('#status').textContent");
   await evaluate("Array.from(document.querySelectorAll('.lil-gui button')).find((button) => button.textContent.includes('随机换一个种子')).click()");
+  await ready();
   const seedAfter = await evaluate("document.querySelector('#status').textContent");
   if (seedBefore === seedAfter) throw new Error('Random seed button did not update the preview.');
 
   const exportedLayout = await evaluate('window.__DIORAMA_DEBUG__.layoutJson()');
   await evaluate(`window.__DIORAMA_DEBUG__.importLayout(${JSON.stringify(exportedLayout)})`);
+  await ready();
   const importedLayout = await evaluate('window.__DIORAMA_DEBUG__.layoutJson()');
   if (importedLayout !== exportedLayout) throw new Error('Browser layout.json round-trip changed the Layout.');
 
   const before = await evaluate('window.__DIORAMA_DEBUG__.stats()');
-  await evaluate("(() => { for (let index = 0; index < 25; index += 1) window.__DIORAMA_DEBUG__.rebuild(); })()");
-  await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  for (let index = 0; index < 8; index += 1) {
+    await evaluate('window.__DIORAMA_DEBUG__.rebuild()');
+    await ready();
+    await nextRenderedFrame();
+  }
   const after = await evaluate('window.__DIORAMA_DEBUG__.stats()');
   for (const key of ['geometries', 'materials', 'programs', 'instancedMeshes']) {
     if (after[key] !== before[key]) {
       throw new Error(`GPU resource ${key} grew: ${before[key]} -> ${after[key]}`);
     }
   }
-  if (after.rebuilds - before.rebuilds < 25) throw new Error('Expected at least 25 rebuilds.');
+  if (after.rebuilds - before.rebuilds < 8) throw new Error('Expected at least 8 rebuilds.');
   if (errors.length) throw new Error(`Browser errors: ${errors.join(' | ')}`);
 
   const screenshotPaths = [];
@@ -347,6 +353,7 @@ try {
   for (let index = 1; index <= 30 && summaries.length < 4; index += 1) {
     const seed = `garden-${String(index).padStart(3, '0')}`;
     await evaluate(`window.__DIORAMA_DEBUG__.setSeed(${JSON.stringify(seed)})`);
+    await ready();
     await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const summary = await evaluate('window.__DIORAMA_DEBUG__.summary()');
     if (!summary.reachable) continue;
@@ -362,6 +369,7 @@ try {
   }
 
   await evaluate("window.__DIORAMA_DEBUG__.setSeed('garden-001')");
+  await ready();
   await nextRenderedFrame();
   const overlayState = await evaluate('window.__DIORAMA_DEBUG__.overlay()');
   if (!overlayState.visible) throw new Error('Mission overlay is not visible by default.');
@@ -397,10 +405,12 @@ try {
     await typeDigits(String(value));
     await dispatchKey('keyDown', 'Enter', { key: 'Enter', windowsVirtualKeyCode: 13 });
     await dispatchKey('keyUp', 'Enter', { key: 'Enter', windowsVirtualKeyCode: 13 });
+    await ready();
     await nextRenderedFrame();
   };
   const setSeed = async (seed) => {
     await evaluate(`window.__DIORAMA_DEBUG__.setSeed(${JSON.stringify(seed)})`);
+    await ready();
     await nextRenderedFrame();
     return JSON.parse(await evaluate('window.__DIORAMA_DEBUG__.layoutJson()'));
   };

@@ -6,7 +6,7 @@ import {
   encodeVoxels,
   validateDioramaParams,
   validateLayout,
-} from '../core';
+} from '../../src/core';
 import type {
   AgentSpec,
   Connector,
@@ -22,7 +22,7 @@ import type {
   VoxelKind,
   Zone,
   ZoneSupport,
-} from '../core';
+} from '../../src/core';
 
 const EXAMPLE_SIZE = 24;
 

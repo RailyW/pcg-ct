@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { decodeVoxels, shortcutDoorCells } from '../src/core';
 import type { GridPoint, LayoutUnits, VoxelGrid } from '../src/core';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh, meshTriangleCount } from '../src/meshing';
 import type { DioramaMesh, MeshData, MeshNode } from '../src/meshing';
+import type { DioramaLayout } from '../src/core';
+import { expectConnectorContinuity } from './helpers/meshing';
 
 function padded(index: number): string {
   return String(index).padStart(2, '0');
@@ -64,9 +66,17 @@ function cellKey(point: GridPoint): string {
 }
 
 describe('semantic greedy meshing', () => {
+  let gardenLayout: DioramaLayout;
+  let gardenBundle: DioramaMesh;
+
+  beforeAll(() => {
+    gardenLayout = generateDiorama('garden-001').layout;
+    gardenBundle = buildDioramaMesh(gardenLayout);
+  }, 60_000);
+
   it('reduces the default voxel-box triangle count by more than 60 percent', () => {
-    const { layout } = generateDiorama('garden-001');
-    const bundle = buildDioramaMesh(layout);
+    const layout = gardenLayout;
+    const bundle = gardenBundle;
     const reduction = 1 - bundle.visualTriangles / bundle.voxelBoxTriangles;
     console.log(`MESH_STATS ${JSON.stringify({
       visualTriangles: bundle.visualTriangles,
@@ -188,41 +198,10 @@ describe('semantic greedy meshing', () => {
   }, 60000);
 
   it('keeps every adjacent non-vertical connector edge continuous and gently sloped', () => {
-    for (let seedIndex = 0; seedIndex < 20; seedIndex += 1) {
-      const { layout } = generateDiorama(`mesh-continuity-${seedIndex}`);
-      const bundle = buildDioramaMesh(layout);
-      const surfaces = new Map(bundle.walkSurfaces.map((surface) => [
-        `${surface.support.x},${surface.support.y},${surface.support.z}`,
-        surface,
-      ]));
-      const grid = decodeVoxels(layout.voxels, layout.dims);
-      for (const connector of layout.connectors) {
-        // Drops are standing-space links, never walk supports.
-        if (connector.kind === 'ladder' || connector.kind === 'shaft' || connector.kind === 'drop') continue;
-        for (const cell of connector.cells) {
-          const surface = surfaces.get(`${cell.x},${cell.y},${cell.z}`);
-          expect(surface, `${layout.seed} ${connector.id} lost walking surface ${JSON.stringify(cell)}`).toBeDefined();
-          for (const [dx, dz, own, neighbor] of [
-            [1, 0, [2, 3], [1, 0]],
-            [0, 1, [1, 2], [0, 3]],
-          ] as const) {
-            const other = connector.cells.find((candidate) =>
-              candidate.x === cell.x + dx && candidate.z === cell.z + dz && Math.abs(candidate.y - cell.y) <= 1,
-            );
-            if (other === undefined) continue;
-            const next = surfaces.get(`${other.x},${other.y},${other.z}`);
-            expect(next, `${layout.seed} ${connector.id} lost adjacent walking surface ${JSON.stringify(other)}`).toBeDefined();
-            for (let edge = 0; edge < 2; edge += 1) {
-              expect(
-                surface?.heights[own[edge] as number],
-                `${layout.seed} ${connector.id} ${JSON.stringify(cell)} -> ${JSON.stringify(other)}`,
-              ).toBe(next?.heights[neighbor[edge] as number]);
-            }
-          }
-          expect(grid.get(cell)).toBe(connector.kind);
-        }
-      }
+    // Fast representatives; the complete 20-seed sweep remains in test:scale.
+    for (const seedIndex of [4, 14, 15]) {
+      expectConnectorContinuity(generateDiorama(`mesh-continuity-${seedIndex}`).layout);
     }
-  }, 300_000);
+  }, 30_000);
 
 });

@@ -82,3 +82,19 @@ export function createRng(seed: string): Rng {
   }
   return new DeterministicRng(seed, hashSeed(`${seed.length}:${seed}`));
 }
+
+export function hashInts(...values: number[]): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < values.length; index += 1) {
+    hash = Math.imul(hash ^ ((values[index] as number) | 0), 0x01000193);
+  }
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x7feb352d);
+  hash ^= hash >>> 15;
+  hash = Math.imul(hash, 0x846ca68b);
+  return (hash ^ (hash >>> 16)) >>> 0;
+}
+
+export function hashIntsToUnit(...values: number[]): number {
+  return hashInts(...values) / 0x1_0000_0000;
+}

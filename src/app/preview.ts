@@ -7,11 +7,9 @@ import {
   Group,
   HemisphereLight,
   InstancedMesh,
-  Matrix4,
   Mesh,
   PCFSoftShadowMap,
   PerspectiveCamera,
-  Quaternion,
   Scene,
   SRGBColorSpace,
   Vector3,
@@ -24,7 +22,6 @@ import type { DioramaLayout } from '../core';
 import { meshNodeToObject3D } from '../export';
 import type { DioramaMesh, MeshData, MeshNode } from '../meshing';
 import type { ValidationReport } from '../validation';
-import type { DoorOwner } from './collision-world';
 import { PreviewOverlay, type OverlayState } from './preview-overlay';
 import { PreviewResources } from './preview-resources';
 import { buildPreviewScene, type PreviewSceneModel } from './preview-scene';
@@ -55,10 +52,14 @@ export class DioramaPreview {
   private readonly doorVisuals = new Map<string, Mesh[]>();
   private readonly transientMaterials = new Set<Material>();
   private readonly openDoorKeys = new Set<string>();
-  private frameId = 0;
+  private readonly previousCameraPosition = new Vector3();
+  private readonly previousControlTarget = new Vector3();
+  private frameId: number | undefined;
   private rebuilds = 0;
   private cameraMode: 'orbit' | 'walk' = 'orbit';
   private walkFrame: ((time: number) => void) | undefined;
+  private updatingControls = false;
+  private disposed = false;
 
   public constructor(private readonly container: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -102,11 +103,12 @@ export class DioramaPreview {
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.minDistance = 2;
     this.controls.maxDistance = 110;
+    this.controls.addEventListener('change', this.controlsChanged);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.container);
     this.resize();
-    this.animate();
+    this.requestRender();
   }
 
   public rebuild(
@@ -138,13 +140,12 @@ export class DioramaPreview {
       object.receiveShadow = true;
     });
     this.scene.add(this.content);
-    if (scene.synthesized) this.addSynthesizedDoorsAndWalls(layout, scene);
     this.collectNativeDoorVisuals(layout);
     this.addMarkers(layout);
     this.overlay.update(layout);
     this.rebuilds += 1;
     this.resetCamera();
-    this.renderer.render(this.scene, this.viewCamera);
+    this.requestRender();
   }
 
   public resetCamera(): void {
@@ -161,6 +162,7 @@ export class DioramaPreview {
     this.controls.update();
     this.grid.position.x = center.x;
     this.grid.position.z = center.z;
+    this.requestRender();
   }
 
   public setWalkMode(active: boolean, frame?: (time: number) => void): void {
@@ -169,12 +171,23 @@ export class DioramaPreview {
     this.controls.enabled = !active;
     this.viewCamera.fov = active ? 72 : 42;
     this.viewCamera.updateProjectionMatrix();
+    if (!active && this.frameId !== undefined) {
+      cancelAnimationFrame(this.frameId);
+      this.frameId = undefined;
+    }
+    this.requestRender();
   }
 
   public setWalkPose(position: Vector3, yaw: number, pitch: number): void {
     this.viewCamera.position.copy(position);
     this.viewCamera.rotation.order = 'YXZ';
     this.viewCamera.rotation.set(pitch, yaw, 0);
+    this.requestRender();
+  }
+
+  public requestRender(): void {
+    if (this.disposed || this.frameId !== undefined) return;
+    this.frameId = requestAnimationFrame(this.animate);
   }
 
   public get camera(): PerspectiveCamera {
@@ -202,6 +215,7 @@ export class DioramaPreview {
 
   public setOverlayVisible(visible: boolean): void {
     this.overlay.setVisible(visible);
+    this.requestRender();
   }
 
   public getOverlayState(): OverlayState {
@@ -212,6 +226,7 @@ export class DioramaPreview {
     if (open) this.openDoorKeys.add(key);
     else this.openDoorKeys.delete(key);
     this.applyDoorVisual(key, open);
+    this.requestRender();
   }
 
   public getResourceStats(): PreviewResourceStats {
@@ -238,8 +253,11 @@ export class DioramaPreview {
   }
 
   public dispose(): void {
-    cancelAnimationFrame(this.frameId);
+    this.disposed = true;
+    if (this.frameId !== undefined) cancelAnimationFrame(this.frameId);
+    this.frameId = undefined;
     this.resizeObserver.disconnect();
+    this.controls.removeEventListener('change', this.controlsChanged);
     this.controls.dispose();
     this.clearContent();
     this.overlay.dispose();
@@ -249,65 +267,6 @@ export class DioramaPreview {
     this.resources.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
-  }
-
-  private addSynthesizedDoorsAndWalls(layout: DioramaLayout, scene: PreviewSceneModel): void {
-    const layerHeight = layout.units.layerHeight;
-    const center = new Vector3();
-    const scale = new Vector3(1, layerHeight, 1);
-    const quaternion = new Quaternion();
-    const matrix = new Matrix4();
-
-    for (const owner of scene.doors) {
-      const color = this.doorColor(owner, layout);
-      const material = this.resources.doorMaterial(owner.key, color);
-      const mesh = new InstancedMesh(this.resources.boxGeometry, material, owner.cells.length);
-      mesh.name = `Synthesized_Door_${owner.key}`;
-      mesh.userData = {
-        sharedGeometry: true,
-        kind: 'door',
-        ...(owner.lockId === undefined ? {} : { lockId: owner.lockId }),
-        ...(owner.keyId === undefined ? {} : { keyId: owner.keyId }),
-        connectorId: owner.connectorId,
-      };
-      owner.cells.forEach((cell, index) => {
-        center.set(cell.x + 0.5, (cell.y + 0.5) * layerHeight, cell.z + 0.5);
-        matrix.compose(center, quaternion, scale);
-        mesh.setMatrixAt(index, matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.content.add(mesh);
-      this.addDoorVisual(owner.key, mesh);
-    }
-
-    if (scene.wallCells.length > 0) {
-      const mesh = new InstancedMesh(
-        this.resources.boxGeometry,
-        this.resources.voxelMaterial('wall'),
-        scene.wallCells.length,
-      );
-      mesh.name = 'Synthesized_Walls';
-      mesh.userData = { sharedGeometry: true, kind: 'wall' };
-      scene.wallCells.forEach((cell, index) => {
-        center.set(cell.x + 0.5, (cell.y + 0.5) * layerHeight, cell.z + 0.5);
-        matrix.compose(center, quaternion, scale);
-        mesh.setMatrixAt(index, matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.content.add(mesh);
-    }
-  }
-
-  private doorColor(owner: DoorOwner, layout: DioramaLayout): number {
-    if (owner.lockId !== undefined) {
-      const lock = layout.locks.find((candidate) => candidate.id === owner.lockId);
-      if (lock !== undefined) return lock.color;
-    }
-    return 0x0ea5e9;
   }
 
   private collectNativeDoorVisuals(layout: DioramaLayout): void {
@@ -412,15 +371,32 @@ export class DioramaPreview {
     this.viewCamera.aspect = width / height;
     this.viewCamera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    this.requestRender();
   }
 
-  private readonly animate = (): void => {
-    this.frameId = requestAnimationFrame(this.animate);
+  private readonly controlsChanged = (): void => {
+    if (!this.updatingControls) this.requestRender();
+  };
+
+  private readonly animate = (time: number): void => {
+    this.frameId = undefined;
+    if (this.disposed) return;
+    let dampingChanged = false;
     if (this.cameraMode === 'walk') {
-      this.walkFrame?.(performance.now());
+      this.walkFrame?.(time);
     } else {
-      this.controls.update();
+      this.previousCameraPosition.copy(this.viewCamera.position);
+      this.previousControlTarget.copy(this.controls.target);
+      this.updatingControls = true;
+      try {
+        this.controls.update();
+      } finally {
+        this.updatingControls = false;
+      }
+      dampingChanged = this.previousCameraPosition.distanceToSquared(this.viewCamera.position) > 1e-10 ||
+        this.previousControlTarget.distanceToSquared(this.controls.target) > 1e-10;
     }
     this.renderer.render(this.scene, this.viewCamera);
+    if (this.cameraMode === 'walk' || dampingChanged) this.requestRender();
   };
 }

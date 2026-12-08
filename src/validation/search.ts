@@ -20,11 +20,13 @@ export function nodeActive(
     node.closedShortcuts.every((id) => !openShortcuts.has(id));
 }
 
+const EMPTY_SET: ReadonlySet<string> = new Set<string>();
+
 export function flood(graph: TraversalGraph, start: string | undefined, options: FloodOptions = {}): Set<string> {
   const reached = new Set<string>();
   if (start === undefined || !graph.nodes.has(start)) return reached;
-  const openLocks = options.openLocks ?? new Set<string>();
-  const openShortcuts = options.openShortcuts ?? new Set<string>();
+  const openLocks = options.openLocks ?? EMPTY_SET;
+  const openShortcuts = options.openShortcuts ?? EMPTY_SET;
   const queue = [start];
   reached.add(start);
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
@@ -49,9 +51,9 @@ export function shortestPath(
   graph: TraversalGraph,
   start: string | undefined,
   goal: string | undefined,
-  openLocks: ReadonlySet<string> = new Set(),
-  openShortcuts: ReadonlySet<string> = new Set(),
-  disabledConnectors: ReadonlySet<string> = new Set(),
+  openLocks: ReadonlySet<string> = EMPTY_SET,
+  openShortcuts: ReadonlySet<string> = EMPTY_SET,
+  disabledConnectors: ReadonlySet<string> = EMPTY_SET,
 ): string[] {
   const enabled = (node: WalkNode): boolean => node.connectorIds.length === 0 ||
     node.connectorIds.some((id) => !disabledConnectors.has(id));
@@ -75,11 +77,14 @@ export function shortestPath(
   }
   if (!seen.has(goal)) return [];
   const path = [goal];
-  while (path[0] !== start) {
-    const parent = previous.get(path[0] as string);
+  let current = goal;
+  while (current !== start) {
+    const parent = previous.get(current);
     if (parent === undefined) return [];
-    path.unshift(parent);
+    path.push(parent);
+    current = parent;
   }
+  path.reverse();
   return path;
 }
 
@@ -94,8 +99,8 @@ export function walkingPathBetweenZones(
   graph: TraversalGraph,
   from: string,
   to: string,
-  openLocks: ReadonlySet<string> = new Set(),
-  openShortcuts: ReadonlySet<string> = new Set(),
+  openLocks: ReadonlySet<string> = EMPTY_SET,
+  openShortcuts: ReadonlySet<string> = EMPTY_SET,
 ): GridPoint[] {
   return shortestPath(graph, zoneAnchorCell(graph, from), zoneAnchorCell(graph, to), openLocks, openShortcuts)
     .map((key) => (graph.nodes.get(key) as WalkNode).point);
@@ -105,9 +110,9 @@ export function walkingDistance(
   graph: TraversalGraph,
   from: string,
   to: string,
-  openLocks: ReadonlySet<string> = new Set(),
-  openShortcuts: ReadonlySet<string> = new Set(),
-  disabledConnectors: ReadonlySet<string> = new Set(),
+  openLocks: ReadonlySet<string> = EMPTY_SET,
+  openShortcuts: ReadonlySet<string> = EMPTY_SET,
+  disabledConnectors: ReadonlySet<string> = EMPTY_SET,
 ): number {
   const path = shortestPath(graph, zoneAnchorCell(graph, from), zoneAnchorCell(graph, to), openLocks, openShortcuts, disabledConnectors);
   return path.length === 0 ? Number.POSITIVE_INFINITY : path.length - 1;

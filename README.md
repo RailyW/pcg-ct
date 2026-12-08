@@ -52,7 +52,7 @@ npm run test:scale      # 大规模 seed 统计，输出 SCALE_REPORT
 npm test -- --reporter=verbose
 ```
 
-`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与浏览器，检查中文标签、随机种子、JSON 字节往返和连续重建 25 次后的 GPU 资源计数。漫游验收通过真实鼠标与键盘输入检查 yaw/pitch、移动方向、逐帧相机位置、跳跃、坡道、梯子、钥匙库存、门碰撞与任务终点，并刷新 `docs/images/` 中的预览和漫游截图。
+`test:preview` 使用 Node.js 内置 WebSocket 和本机 Chrome/Edge 的 CDP，不安装额外浏览器依赖。它会自动启停独立的 Vite 与浏览器，检查中文标签、随机种子、JSON 字节往返和连续 8 次完整 Worker + Three.js 重建后的 GPU 资源计数。漫游验收通过真实鼠标与键盘输入检查 yaw/pitch、移动方向、逐帧相机位置、跳跃、坡道、梯子、钥匙库存、门碰撞与任务终点，并刷新 `docs/images/` 中的预览和漫游截图。
 
 - 浏览器不在默认位置时，通过 `CHROME_PATH` 指定可执行文件。
 - 默认使用端口 5187 和 9333；冲突时可用 `PREVIEW_PORT`、`CDP_PORT` 修改。

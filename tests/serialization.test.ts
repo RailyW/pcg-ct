@@ -8,7 +8,7 @@ import {
   encodeVoxels,
   serializeLayout,
 } from '../src/core';
-import { createExampleLayout } from '../src/app/example-layout';
+import { createExampleLayout } from './helpers/example-layout';
 
 function corruptedLayout(mutate: (candidate: any) => void): string {
   const candidate = structuredClone(createExampleLayout('corruption-test'));

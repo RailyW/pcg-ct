@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   deserializeLayout,
   serializeLayout,
@@ -26,15 +26,28 @@ function attemptDegradationState(attempt: PlanAttemptTrace): string {
 }
 
 describe('deterministic Layout v2 generation pipeline', () => {
+  let repeatableFirst: GenerationResult;
+  let repeatableSecond: GenerationResult;
+  let anotherGarden: GenerationResult;
+  let passIsolationBaseline: GenerationResult;
+
+  beforeAll(() => {
+    const trace = { recordTrace: true } as const;
+    repeatableFirst = generateDiorama('repeatable-garden', {}, trace);
+    repeatableSecond = generateDiorama('repeatable-garden', {}, trace);
+    anotherGarden = generateDiorama('another-garden');
+    passIsolationBaseline = generateDiorama('pass-isolation', {}, trace);
+  }, 240_000);
+
   it('produces byte-identical layouts and valid mission semantics for the same seed', () => {
-    const first = generateDiorama('repeatable-garden');
-    const second = generateDiorama('repeatable-garden');
+    const first = repeatableFirst;
+    const second = repeatableSecond;
     expect(first.report.reachable, JSON.stringify(first.diagnostics)).toBe(true);
     expect(layoutHash(first)).toBe(layoutHash(second));
     expect(first.trace).toEqual(second.trace);
     expect(first.trace.plan).toBe(passState(first, 'plan'));
     expect(deserializeLayout(serializeLayout(first.layout))).toEqual(first.layout);
-    expect(layoutHash(generateDiorama('another-garden'))).not.toBe(layoutHash(first));
+    expect(layoutHash(anotherGarden)).not.toBe(layoutHash(first));
     expect(first.layout.mission.nodes.map((node) => node.id).sort()).toEqual(
       first.layout.zones.map((zone) => zone.id).sort(),
     );
@@ -51,8 +64,8 @@ describe('deterministic Layout v2 generation pipeline', () => {
     { overrides: { shortcutCount: 3 }, unchanged: ['footprint', 'plan', 'embed'] },
     { overrides: { poiCount: 3 }, unchanged: ['footprint', 'plan', 'embed', 'shortcuts', 'solidify', 'realize', 'enclose'] },
   ])('keeps earlier pass outputs unchanged for $overrides', ({ overrides, unchanged }) => {
-    const baseline = generateDiorama('pass-isolation');
-    const changed = generateDiorama('pass-isolation', overrides);
+    const baseline = passIsolationBaseline;
+    const changed = generateDiorama('pass-isolation', overrides, { recordTrace: true });
     for (const passId of unchanged) {
       if (passId === 'plan' && overrides.connectorWidth !== undefined) {
         const baselineInitial = baseline.trace.attempts[0];

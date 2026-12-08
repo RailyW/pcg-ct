@@ -46,7 +46,6 @@ export type {
   EmbedAttemptRecord,
   EmbedRejectionCounts,
   EmbedSearchReport,
-  EnclosureReport,
   GenContext,
   GenerationHooks,
   GenerationPass,

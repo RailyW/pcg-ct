@@ -87,6 +87,8 @@ export interface PlacedConnection {
   cellKeys: ReadonlySet<string>;
   /** Numeric cell codes aligned with `cells`, for allocation-free set membership tests. */
   cellCodeList: readonly number[];
+  /** Non-port numeric cell codes aligned for fast non-port occupancy checks. */
+  nonPortCodeList: Int32Array;
   cellCodes: ReadonlySet<number>;
   portCells: ReadonlySet<string>;
   portCodes: ReadonlySet<number>;
@@ -450,30 +452,25 @@ function dropGeometry(plan: TemplatePlacement, stacked: boolean): Geometry {
 
 type GeometryBuilder = (plan: TemplatePlacement) => Geometry;
 
-function insideGrid(cell: GridPoint, dims: GridDimensions): boolean {
-  return cell.x >= 0 && cell.y >= 0 && cell.z >= 0 &&
-    cell.x < dims.x && cell.y < dims.y && cell.z < dims.z;
-}
-
 function dropCorridorCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[] {
-  const result = new Map<string, GridPoint>();
+  const result = new Map<number, GridPoint>();
   const headroom = headroomLayers(plan.agent, plan.units);
+  const dims = plan.dims;
   for (const connector of geometry.connectors) {
     if (connector.kind !== 'drop') continue;
     const half = connector.cells.length / 2;
     for (let lane = 0; lane < half; lane += 1) {
       const source = connector.cells[lane] as GridPoint;
       const target = connector.cells[lane + half] as GridPoint;
-      const columns = new Set<string>();
+      const columns = new Map<number, { x: number; z: number }>();
       for (const { x, z } of supercoverColumns(source, target)) {
         if (x === source.x && z === source.z) continue;
-        columns.add(`${x},${z}`);
+        columns.set(x + dims.x * z, { x, z });
       }
-      for (const column of columns) {
-        const [x, z] = column.split(',').map(Number) as [number, number];
+      for (const { x, z } of columns.values()) {
         for (let y = target.y; y < source.y + headroom + 1; y += 1) {
-          const cell = { x, y, z };
-          result.set(pointKey(cell), cell);
+          const code = (y * dims.z + z) * dims.x + x;
+          if (!result.has(code)) result.set(code, { x, y, z });
         }
       }
     }
@@ -481,25 +478,39 @@ function dropCorridorCells(plan: TemplatePlacement, geometry: Geometry): GridPoi
   return [...result.values()];
 }
 
-function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[] {
+function geometryCells(plan: TemplatePlacement, geometry: Geometry): { cells: GridPoint[]; codes: number[] } {
   const headroom = headroomLayers(plan.agent, plan.units);
-  const cells = new Map<string, GridPoint>();
-  const add = (cell: GridPoint) => {
-    if (!insideGrid(cell, plan.dims)) throw new Error(`Template ${plan.edge.id} writes outside the grid at ${pointKey(cell)}.`);
-    cells.set(pointKey(cell), cell);
+  const dims = plan.dims;
+  const cells: GridPoint[] = [];
+  const codes: number[] = [];
+  const seen = new Set<number>();
+  const add = (x: number, y: number, z: number): void => {
+    if (x < 0 || y < 0 || z < 0 || x >= dims.x || y >= dims.y || z >= dims.z) {
+      throw new Error(`Template ${plan.edge.id} writes outside the grid at ${x},${y},${z}.`);
+    }
+    const code = (y * dims.z + z) * dims.x + x;
+    if (seen.has(code)) return;
+    seen.add(code);
+    codes.push(code);
+    cells.push({ x, y, z });
   };
-  for (const write of geometry.writes) add(write.cell);
-  for (const cell of [...geometry.walkCells, ...(geometry.enclosureCells ?? [])]) {
-    for (let offset = 0; offset < headroom; offset += 1) add({ ...cell, y: cell.y + offset });
+  for (const write of geometry.writes) add(write.cell.x, write.cell.y, write.cell.z);
+  for (const cell of geometry.walkCells) {
+    for (let offset = 0; offset < headroom; offset += 1) add(cell.x, cell.y + offset, cell.z);
   }
-  for (const cell of dropCorridorCells(plan, geometry)) add(cell);
-  for (const port of [plan.fromPort, plan.toPort]) {
-    for (const cell of port.inside) {
-      for (let offset = 0; offset < headroom; offset += 1) add({ ...cell, y: cell.y + offset });
+  if (geometry.enclosureCells !== undefined) {
+    for (const cell of geometry.enclosureCells) {
+      for (let offset = 0; offset < headroom; offset += 1) add(cell.x, cell.y + offset, cell.z);
     }
   }
-  for (const cell of geometry.doorCells) add(cell);
-  return [...cells.values()];
+  for (const cell of dropCorridorCells(plan, geometry)) add(cell.x, cell.y, cell.z);
+  for (const port of [plan.fromPort, plan.toPort]) {
+    for (const cell of port.inside) {
+      for (let offset = 0; offset < headroom; offset += 1) add(cell.x, cell.y + offset, cell.z);
+    }
+  }
+  for (const cell of geometry.doorCells) add(cell.x, cell.y, cell.z);
+  return { cells, codes };
 }
 
 /**
@@ -510,10 +521,21 @@ function geometryCells(plan: TemplatePlacement, geometry: Geometry): GridPoint[]
 function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   if (plan.covered !== true) return geometry;
   const headroom = headroomLayers(plan.agent, plan.units);
-  const enclosureCells = [...geometry.walkCells, ...(geometry.enclosureCells ?? [])];
-  const walkColumns = new Set(enclosureCells.map((cell) => `${cell.x},${cell.z}`));
-  const portKeys = new Set([...plan.fromPort.inside, ...plan.toPort.inside].map(pointKey));
-  const dropCorridor = new Set(dropCorridorCells(plan, geometry).map(pointKey));
+  const dims = plan.dims;
+  const dimsX = dims.x;
+  const colKey = (x: number, z: number): number => x + dimsX * z;
+  const code3 = (x: number, y: number, z: number): number => (y * dims.z + z) * dimsX + x;
+  const enclosureCells = geometry.enclosureCells === undefined
+    ? geometry.walkCells
+    : [...geometry.walkCells, ...geometry.enclosureCells];
+  const walkColumns = new Set<number>();
+  for (const cell of enclosureCells) walkColumns.add(colKey(cell.x, cell.z));
+  const portCodes = new Set<number>();
+  for (const cell of plan.fromPort.inside) portCodes.add(code3(cell.x, cell.y, cell.z));
+  for (const cell of plan.toPort.inside) portCodes.add(code3(cell.x, cell.y, cell.z));
+  const dropCorridor = new Set<number>();
+  for (const cell of dropCorridorCells(plan, geometry)) dropCorridor.add(code3(cell.x, cell.y, cell.z));
+
   const drop = geometry.connectors.find((connector) => connector.kind === 'drop');
   const dropSources = drop?.cells.slice(0, drop.cells.length / 2) ?? [];
   const dropSide = dropSources[0] === undefined
@@ -522,68 +544,93 @@ function applyCovered(plan: TemplatePlacement, geometry: Geometry): Geometry {
   const dropFront = dropSide === 'east' || dropSide === 'south'
     ? Math.max(...dropSources.map((source) => dropSide === 'east' ? source.x : source.z))
     : Math.min(...dropSources.map((source) => dropSide === 'west' ? source.x : source.z));
-  const beyondSourceFront = (cell: GridPoint): boolean => {
+  const beyondSourceFront = (x: number, z: number): boolean => {
     if (dropSide === undefined) return false;
-    if (dropSide === 'east') return cell.x > dropFront;
-    if (dropSide === 'west') return cell.x < dropFront;
-    if (dropSide === 'south') return cell.z > dropFront;
-    return cell.z < dropFront;
+    if (dropSide === 'east') return x > dropFront;
+    if (dropSide === 'west') return x < dropFront;
+    if (dropSide === 'south') return z > dropFront;
+    return z < dropFront;
   };
+
   const writes = [...geometry.writes];
-  const written = new Set(writes.map((write) => pointKey(write.cell)));
-  const insideZone = (cell: GridPoint): boolean => [plan.from, plan.to].some((zone) =>
-    cell.x >= zone.aabb.min.x && cell.x < zone.aabb.max.x &&
-    cell.z >= zone.aabb.min.z && cell.z < zone.aabb.max.z);
-  const byColumn = new Map<string, GridPoint[]>();
+  const written = new Set<number>();
+  for (const write of writes) written.add(code3(write.cell.x, write.cell.y, write.cell.z));
+
+  const fromMinX = plan.from.aabb.min.x;
+  const fromMaxX = plan.from.aabb.max.x;
+  const fromMinZ = plan.from.aabb.min.z;
+  const fromMaxZ = plan.from.aabb.max.z;
+  const toMinX = plan.to.aabb.min.x;
+  const toMaxX = plan.to.aabb.max.x;
+  const toMinZ = plan.to.aabb.min.z;
+  const toMaxZ = plan.to.aabb.max.z;
+  const insideZone = (x: number, z: number): boolean =>
+    (x >= fromMinX && x < fromMaxX && z >= fromMinZ && z < fromMaxZ) ||
+    (x >= toMinX && x < toMaxX && z >= toMinZ && z < toMaxZ);
+
+  const byColumn = new Map<number, GridPoint[]>();
   for (const cell of enclosureCells) {
-    const key = `${cell.x},${cell.z}`;
-    const column = byColumn.get(key) ?? [];
-    column.push(cell);
-    byColumn.set(key, column);
+    const k = colKey(cell.x, cell.z);
+    let column = byColumn.get(k);
+    if (column === undefined) {
+      column = [cell];
+      byColumn.set(k, column);
+    } else {
+      column.push(cell);
+    }
   }
   const directions = [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }] as const;
-  const push = (cell: GridPoint): void => {
-    // F-1: a covered drop has no wall or roof face beyond its source aperture.
-    if (beyondSourceFront(cell)) return;
-    if (dropCorridor.has(pointKey(cell))) return;
-    if (insideZone(cell)) return;
-    const key = pointKey(cell);
-    if (written.has(key)) return;
-    written.add(key);
-    writes.push({ cell, kind: 'wall' });
+  const push = (x: number, y: number, z: number): void => {
+    if (beyondSourceFront(x, z)) return;
+    const code = code3(x, y, z);
+    if (dropCorridor.has(code)) return;
+    if (insideZone(x, z)) return;
+    if (written.has(code)) return;
+    written.add(code);
+    writes.push({ cell: { x, y, z }, kind: 'wall' });
   };
   for (const column of byColumn.values()) {
-    const sorted = [...column].sort((left, right) => left.y - right.y);
-    const low = (sorted[0] as GridPoint).y;
-    const high = Math.max((sorted[sorted.length - 1] as GridPoint).y, geometry.enclosureTop ?? Number.NEGATIVE_INFINITY);
+    let low = Number.POSITIVE_INFINITY;
+    let high = Number.NEGATIVE_INFINITY;
+    let roofCell = column[0] as GridPoint;
+    for (const cell of column) {
+      if (cell.y < low) low = cell.y;
+      if (cell.y > high) {
+        high = cell.y;
+        roofCell = cell;
+      }
+    }
+    if (geometry.enclosureTop !== undefined && geometry.enclosureTop > high) high = geometry.enclosureTop;
+    const baseX = (column[0] as GridPoint).x;
+    const baseZ = (column[0] as GridPoint).z;
     for (const direction of directions) {
-      let open = false;
-      for (const cell of column) {
-        const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
-        if (portKeys.has(pointKey(neighbor)) || walkColumns.has(`${neighbor.x},${neighbor.z}`)) {
-          open = true;
-          break;
+      const nx = baseX + direction.x;
+      const nz = baseZ + direction.z;
+      let open = walkColumns.has(colKey(nx, nz));
+      if (!open) {
+        for (const cell of column) {
+          if (portCodes.has(code3(nx, cell.y, nz))) {
+            open = true;
+            break;
+          }
         }
       }
       if (open) continue;
       for (let y = low; y <= high + headroom - 1; y += 1) {
-        push({ x: (sorted[0] as GridPoint).x + direction.x, y, z: (sorted[0] as GridPoint).z + direction.z });
+        push(nx, y, nz);
       }
     }
-    const roof = column.find((cell) => cell.y === high) ?? (sorted[sorted.length - 1] as GridPoint);
-    push({ x: roof.x, y: high + headroom, z: roof.z });
+    push(roofCell.x, high + headroom, roofCell.z);
   }
-  // The port cells are the mouths of the closed body. Wall the side of a mouth
-  // that lies outside both zones (a corner doorway), so the opening is exactly
-  // the corridor cross-section and no exterior jump can slip in diagonally.
   for (const port of [plan.fromPort, plan.toPort]) {
     for (const cell of port.inside) {
       for (const direction of directions) {
-        const neighbor = { x: cell.x + direction.x, y: cell.y, z: cell.z + direction.z };
-        if (portKeys.has(pointKey(neighbor)) || walkColumns.has(`${neighbor.x},${neighbor.z}`)) continue;
-        if (insideZone(neighbor)) continue;
+        const nx = cell.x + direction.x;
+        const nz = cell.z + direction.z;
+        if (portCodes.has(code3(nx, cell.y, nz)) || walkColumns.has(colKey(nx, nz))) continue;
+        if (insideZone(nx, nz)) continue;
         for (let y = cell.y; y < cell.y + headroom; y += 1) {
-          push({ x: neighbor.x, y, z: neighbor.z });
+          push(nx, y, nz);
         }
       }
     }
@@ -611,30 +658,31 @@ function makeTemplate(
     id,
     applies: predicate,
     footprint(plan) {
-      return geometryCells(plan, build(plan)).map((cell) => ({
+      return geometryCells(plan, build(plan)).cells.map((cell) => ({
         min: { ...cell },
         max: { x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 },
       }));
     },
     instantiate(plan, grid) {
       const geometry = build(plan);
-      const doors = new Set(geometry.doorCells.map(pointKey));
+      const doors = new Set<number>();
+      for (const c of geometry.doorCells) doors.add(cellCode(c, plan.dims));
       for (const write of geometry.writes) {
-        if (doors.has(pointKey(write.cell))) continue;
+        if (doors.has(cellCode(write.cell, plan.dims))) continue;
         const existing = grid.get(write.cell);
         const replacesBase = write.cell.y === 0 && existing === 'base' &&
           (write.kind === 'bridge' || write.kind === 'ramp' || write.kind === 'stair' || write.kind === 'wall');
         if (existing !== 'empty' && !replacesBase) {
           throw new Error(`Template ${plan.edge.id} conflicts at ${pointKey(write.cell)} with ${existing}.`);
         }
-        grid.set(write.cell, write.kind);
+        grid.setAt(write.cell.x, write.cell.y, write.cell.z, write.kind);
       }
       for (const cell of geometry.doorCells) {
         const existing = grid.get(cell);
         if (existing !== 'empty' && existing !== 'ladder' && existing !== 'shaft') {
           throw new Error(`Template ${plan.edge.id} door conflicts at ${pointKey(cell)}.`);
         }
-        grid.set(cell, 'door');
+        grid.setAt(cell.x, cell.y, cell.z, 'door');
       }
       return geometry.connectors;
     },
@@ -673,27 +721,38 @@ function surfaceStage(plan: TemplatePlacement): number {
 function surfacesForCells(cells: GridPoint[], stage: number, ownerId: string): CoarseSurface[] {
   const byHeight = new Map<number, GridPoint[]>();
   for (const cell of cells) {
-    const group = byHeight.get(cell.y) ?? [];
-    group.push(cell);
-    byHeight.set(cell.y, group);
+    let group = byHeight.get(cell.y);
+    if (group === undefined) {
+      group = [cell];
+      byHeight.set(cell.y, group);
+    } else {
+      group.push(cell);
+    }
   }
-  return [...byHeight.entries()].map(([y, group]) => ({
-    y,
-    stage,
-    ownerId,
-    aabb: {
-      min: {
-        x: Math.min(...group.map((cell) => cell.x)),
-        y,
-        z: Math.min(...group.map((cell) => cell.z)),
+  const surfaces: CoarseSurface[] = [];
+  for (const [y, group] of byHeight) {
+    let minX = group[0]!.x;
+    let minZ = group[0]!.z;
+    let maxX = minX;
+    let maxZ = minZ;
+    for (let i = 1; i < group.length; i += 1) {
+      const c = group[i]!;
+      if (c.x < minX) minX = c.x;
+      if (c.z < minZ) minZ = c.z;
+      if (c.x > maxX) maxX = c.x;
+      if (c.z > maxZ) maxZ = c.z;
+    }
+    surfaces.push({
+      y,
+      stage,
+      ownerId,
+      aabb: {
+        min: { x: minX, y, z: minZ },
+        max: { x: maxX + 1, y: y + 1, z: maxZ + 1 },
       },
-      max: {
-        x: Math.max(...group.map((cell) => cell.x)) + 1,
-        y: y + 1,
-        z: Math.max(...group.map((cell) => cell.z)) + 1,
-      },
-    },
-  }));
+    });
+  }
+  return surfaces;
 }
 
 /**
@@ -721,158 +780,211 @@ export function placeTemplate(
 ): PlacedConnection {
   placement = withOpeningHeight(placement);
   const geometry = template.build(placement);
-  const cells = geometryCells(placement, geometry);
-  const portCells = new Set<string>();
+  const dims = placement.dims;
+  const { cells, codes: cellCodeList } = geometryCells(placement, geometry);
+  const headroom = headroomLayers(placement.agent, placement.units);
+  const portPointList: GridPoint[] = [];
   const portCodes = new Set<number>();
   for (const port of [placement.fromPort, placement.toPort]) {
     for (const cell of port.inside) {
-      for (let offset = 0; offset < headroomLayers(placement.agent, placement.units); offset += 1) {
-        const covered = { ...cell, y: cell.y + offset };
-        portCells.add(pointKey(covered));
-        portCodes.add(cellCode(covered, placement.dims));
+      for (let offset = 0; offset < headroom; offset += 1) {
+        const covered = { x: cell.x, y: cell.y + offset, z: cell.z };
+        portPointList.push(covered);
+        portCodes.add(cellCode(covered, dims));
       }
     }
   }
   const stage = surfaceStage(placement);
   const geometryStage = placement.edge.kind === 'locked' ? placement.from.stage : stage;
-  const bodyWalkSurfaces = placement.edge.kind === 'oneWay'
-    ? (() => {
+
+  let lazyBodyWalkSurfaces: CoarseSurface[] | undefined;
+  const getBodyWalkSurfaces = (): CoarseSurface[] => {
+    if (lazyBodyWalkSurfaces !== undefined) return lazyBodyWalkSurfaces;
+    if (placement.edge.kind === 'oneWay') {
       const drop = geometry.connectors.find((candidate) => candidate.kind === 'drop');
       const half = (drop?.cells.length ?? 0) / 2;
-      const targets = new Set((drop?.cells.slice(half) ?? []).map(pointKey));
-      return [
-        ...surfacesForCells(geometry.walkCells.filter((cell) => !targets.has(pointKey(cell))), placement.from.stage, placement.edge.id),
-        ...surfacesForCells(geometry.walkCells.filter((cell) => targets.has(pointKey(cell))), placement.to.stage, placement.edge.id),
-      ];
-    })()
-    : surfacesForCells(geometry.walkCells, geometryStage, placement.edge.id);
-  const fromPortSurfaces = surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id);
-  const toPortSurfaces = surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id);
-  const walkSurfaces = [
-    ...bodyWalkSurfaces,
-    ...fromPortSurfaces,
-    ...toPortSurfaces,
-  ];
-  const walkKeys = new Set(geometry.walkCells.map(pointKey));
-  // Only the top of each solid column can be stood on; intermediate tops are
-  // covered by the column itself and never carry headroom.
-  const solidTops = new Map<string, GridPoint>();
-  for (const write of geometry.writes) {
-    if (write.kind === 'ladder' || write.kind === 'shaft') continue;
-    const top = { x: write.cell.x, y: write.cell.y + 1, z: write.cell.z };
-    // A solid whose top is already a walking surface keeps the template stage.
-    if (walkKeys.has(pointKey(top))) continue;
-    const key = `${top.x},${top.z}`;
-    const current = solidTops.get(key);
-    if (current === undefined || top.y > current.y) solidTops.set(key, top);
-  }
-  const solidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
-  // A door is a filled column: its standing face is the actual shared column top.
-  let doorSurfaces: CoarseSurface[] = [];
-  if (geometry.doorCells.length > 0) {
-    const columns = new Map<string, GridPoint>();
-    for (const cell of geometry.doorCells) {
-      const key = `${cell.x},${cell.z}`;
-      const current = columns.get(key);
-      if (current === undefined || cell.y >= current.y) {
-        columns.set(key, { x: cell.x, y: cell.y + 1, z: cell.z });
+      const targets = new Set<number>();
+      if (drop !== undefined) {
+        for (let i = half; i < drop.cells.length; i += 1) targets.add(cellCode(drop.cells[i]!, dims));
       }
+      lazyBodyWalkSurfaces = [
+        ...surfacesForCells(geometry.walkCells.filter((cell) => !targets.has(cellCode(cell, dims))), placement.from.stage, placement.edge.id),
+        ...surfacesForCells(geometry.walkCells.filter((cell) => targets.has(cellCode(cell, dims))), placement.to.stage, placement.edge.id),
+      ];
+    } else {
+      lazyBodyWalkSurfaces = surfacesForCells(geometry.walkCells, geometryStage, placement.edge.id);
     }
-    doorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
-  }
-  const columnSurfaces: CoarseColumnSurface[] = [];
-  const addColumns = (
-    kind: CoarseColumnSurface['kind'],
-    cells: readonly GridPoint[],
-    standingOffset: number,
-    guaranteedTop?: (base: number) => number,
-  ): void => {
-    const columns = new Map<string, GridPoint[]>();
-    for (const cell of cells) {
-      const key = `${cell.x},${cell.z}`;
-      const column = columns.get(key) ?? [];
-      column.push(cell);
-      columns.set(key, column);
-    }
-    for (const column of columns.values()) {
-      const first = column[0] as GridPoint;
-      const base = Math.min(...column.map((cell) => cell.y));
-      const y = base + standingOffset;
-      const yTop = guaranteedTop?.(base) ?? Math.max(...column.map((cell) => cell.y)) + standingOffset;
-      columnSurfaces.push({
-        kind,
-        y,
-        yTop,
-        stage: kind === 'door' ? 0 : geometryStage,
-        ownerId: placement.edge.id,
-        aabb: {
-          min: { x: first.x, y, z: first.z },
-          max: { x: first.x + 1, y: yTop + 1, z: first.z + 1 },
-        },
-      });
-    }
+    return lazyBodyWalkSurfaces;
   };
-  for (const connector of geometry.connectors) {
-    if (connector.kind === 'ladder' || connector.kind === 'shaft') addColumns(connector.kind, connector.cells, 0);
-  }
-  addColumns('door', geometry.doorCells, 1);
+  let lazyFromPortSurfaces: CoarseSurface[] | undefined;
+  const getFromPortSurfaces = (): CoarseSurface[] =>
+    lazyFromPortSurfaces ??= surfacesForCells(placement.fromPort.inside, placement.from.stage, placement.edge.id);
+  let lazyToPortSurfaces: CoarseSurface[] | undefined;
+  const getToPortSurfaces = (): CoarseSurface[] =>
+    lazyToPortSurfaces ??= surfacesForCells(placement.toPort.inside, placement.to.stage, placement.edge.id);
+  let lazyWalkSurfaces: CoarseSurface[] | undefined;
+  let lazySolidSurfaces: CoarseSurface[] | undefined;
+  let lazyDoorSurfaces: CoarseSurface[] | undefined;
+  let lazyColumnSurfaces: CoarseColumnSurface[] | undefined;
+  let lazyObstacles: CoarseObstacle[] | undefined;
+
   const bounds = {
     min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
     max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
   };
-  const cellCodeList: number[] = [];
   for (const cell of cells) {
-    bounds.min.x = Math.min(bounds.min.x, cell.x);
-    bounds.min.y = Math.min(bounds.min.y, cell.y);
-    bounds.min.z = Math.min(bounds.min.z, cell.z);
-    bounds.max.x = Math.max(bounds.max.x, cell.x + 1);
-    bounds.max.y = Math.max(bounds.max.y, cell.y + 1);
-    bounds.max.z = Math.max(bounds.max.z, cell.z + 1);
-    cellCodeList.push(cellCode(cell, placement.dims));
+    if (cell.x < bounds.min.x) bounds.min.x = cell.x;
+    if (cell.y < bounds.min.y) bounds.min.y = cell.y;
+    if (cell.z < bounds.min.z) bounds.min.z = cell.z;
+    if (cell.x + 1 > bounds.max.x) bounds.max.x = cell.x + 1;
+    if (cell.y + 1 > bounds.max.y) bounds.max.y = cell.y + 1;
+    if (cell.z + 1 > bounds.max.z) bounds.max.z = cell.z + 1;
   }
-  const obstacleCells = new Map<string, CoarseObstacle>();
-  const addObstacle = (cell: GridPoint, door = false): void => {
-    obstacleCells.set(pointKey(cell), {
-      minX: cell.x,
-      minY: cell.y,
-      minZ: cell.z,
-      maxX: cell.x + 1,
-      maxY: cell.y + 1,
-      maxZ: cell.z + 1,
-      ...(door ? { door: true } : {}),
-    });
-  };
-  const doorKeys = new Set(geometry.doorCells.map(pointKey));
-  for (const write of geometry.writes) {
-    if (write.kind === 'ladder' || write.kind === 'shaft' || doorKeys.has(pointKey(write.cell))) continue;
-    addObstacle(write.cell);
+
+  const nonPortCodesArr: number[] = [];
+  for (let i = 0; i < cellCodeList.length; i += 1) {
+    const code = cellCodeList[i] as number;
+    if (!portCodes.has(code)) nonPortCodesArr.push(code);
   }
-  for (const cell of geometry.doorCells) addObstacle(cell, true);
+  const nonPortCodeList = new Int32Array(nonPortCodesArr);
+  let lazyFootprint: OccupancyBox[] | undefined;
+  let lazyCellKeys: ReadonlySet<string> | undefined;
+  let lazyCellCodes: ReadonlySet<number> | undefined;
+  let lazyPortCells: ReadonlySet<string> | undefined;
   return {
     template,
     placement,
-    footprint: cells.map((cell) => ({
-      min: { ...cell },
-      max: { x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 },
-    })),
+    get footprint() {
+      return lazyFootprint ??= cells.map((cell) => ({
+        min: { x: cell.x, y: cell.y, z: cell.z },
+        max: { x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 },
+      }));
+    },
     cells,
     aabb: bounds,
-    cellKeys: new Set(cells.map(pointKey)),
+    get cellKeys() {
+      return lazyCellKeys ??= new Set(cells.map(pointKey));
+    },
     cellCodeList,
-    cellCodes: new Set(cellCodeList),
-    portCells,
+    nonPortCodeList,
+    get cellCodes() {
+      return lazyCellCodes ??= new Set(cellCodeList);
+    },
+    get portCells() {
+      return lazyPortCells ??= new Set(portPointList.map(pointKey));
+    },
     portCodes,
-    walkSurfaces,
-    bodyWalkSurfaces,
-    fromPortSurfaces,
-    toPortSurfaces,
+    get walkSurfaces() {
+      return lazyWalkSurfaces ??= [
+        ...getBodyWalkSurfaces(),
+        ...getFromPortSurfaces(),
+        ...getToPortSurfaces(),
+      ];
+    },
+    get bodyWalkSurfaces() {
+      return getBodyWalkSurfaces();
+    },
+    get fromPortSurfaces() {
+      return getFromPortSurfaces();
+    },
+    get toPortSurfaces() {
+      return getToPortSurfaces();
+    },
     covered: placement.covered === true,
-    solidSurfaces,
-    doorSurfaces,
-    columnSurfaces,
+    get solidSurfaces() {
+      if (lazySolidSurfaces !== undefined) return lazySolidSurfaces;
+      const walkCodeSet = new Set<number>();
+      for (const cell of geometry.walkCells) walkCodeSet.add(cellCode(cell, dims));
+      const solidTops = new Map<number, GridPoint>();
+      for (const write of geometry.writes) {
+        if (write.kind === 'ladder' || write.kind === 'shaft') continue;
+        const topY = write.cell.y + 1;
+        if (walkCodeSet.has((topY * dims.z + write.cell.z) * dims.x + write.cell.x)) continue;
+        const colKey = write.cell.x + dims.x * write.cell.z;
+        const current = solidTops.get(colKey);
+        if (current === undefined || topY > current.y) solidTops.set(colKey, { x: write.cell.x, y: topY, z: write.cell.z });
+      }
+      return lazySolidSurfaces = surfacesForCells([...solidTops.values()], 0, placement.edge.id);
+    },
+    get doorSurfaces() {
+      if (lazyDoorSurfaces !== undefined) return lazyDoorSurfaces;
+      if (geometry.doorCells.length === 0) return lazyDoorSurfaces = [];
+      const columns = new Map<number, GridPoint>();
+      for (const cell of geometry.doorCells) {
+        const colKey = cell.x + dims.x * cell.z;
+        const current = columns.get(colKey);
+        if (current === undefined || cell.y >= current.y) {
+          columns.set(colKey, { x: cell.x, y: cell.y + 1, z: cell.z });
+        }
+      }
+      return lazyDoorSurfaces = surfacesForCells([...columns.values()], 0, placement.edge.id);
+    },
+    get columnSurfaces() {
+      if (lazyColumnSurfaces !== undefined) return lazyColumnSurfaces;
+      const result: CoarseColumnSurface[] = [];
+      const addColumns = (
+        kind: CoarseColumnSurface['kind'],
+        colCells: readonly GridPoint[],
+        standingOffset: number,
+      ): void => {
+        const columns = new Map<number, { x: number; z: number; minY: number; maxY: number }>();
+        for (const cell of colCells) {
+          const colKey = cell.x + dims.x * cell.z;
+          let col = columns.get(colKey);
+          if (col === undefined) {
+            columns.set(colKey, { x: cell.x, z: cell.z, minY: cell.y, maxY: cell.y });
+          } else {
+            if (cell.y < col.minY) col.minY = cell.y;
+            if (cell.y > col.maxY) col.maxY = cell.y;
+          }
+        }
+        for (const col of columns.values()) {
+          const y = col.minY + standingOffset;
+          const yTop = col.maxY + standingOffset;
+          result.push({
+            kind,
+            y,
+            yTop,
+            stage: kind === 'door' ? 0 : geometryStage,
+            ownerId: placement.edge.id,
+            aabb: {
+              min: { x: col.x, y, z: col.z },
+              max: { x: col.x + 1, y: yTop + 1, z: col.z + 1 },
+            },
+          });
+        }
+      };
+      for (const connector of geometry.connectors) {
+        if (connector.kind === 'ladder' || connector.kind === 'shaft') addColumns(connector.kind, connector.cells, 0);
+      }
+      addColumns('door', geometry.doorCells, 1);
+      return lazyColumnSurfaces = result;
+    },
     doorCells: geometry.doorCells,
     connectors: geometry.connectors,
-    obstacles: [...obstacleCells.values()],
+    get obstacles() {
+      if (lazyObstacles !== undefined) return lazyObstacles;
+      const obstacleCells = new Map<number, CoarseObstacle>();
+      const addObstacle = (cell: GridPoint, door = false): void => {
+        obstacleCells.set(cellCode(cell, dims), {
+          minX: cell.x,
+          minY: cell.y,
+          minZ: cell.z,
+          maxX: cell.x + 1,
+          maxY: cell.y + 1,
+          maxZ: cell.z + 1,
+          ...(door ? { door: true } : {}),
+        });
+      };
+      const doorCodeSet = new Set<number>();
+      for (const cell of geometry.doorCells) doorCodeSet.add(cellCode(cell, dims));
+      for (const write of geometry.writes) {
+        if (write.kind === 'ladder' || write.kind === 'shaft' || doorCodeSet.has(cellCode(write.cell, dims))) continue;
+        addObstacle(write.cell);
+      }
+      for (const cell of geometry.doorCells) addObstacle(cell, true);
+      return lazyObstacles = [...obstacleCells.values()];
+    },
     walkSteps: templateWalkSteps(template.id, placement.deltaLayers),
     stage,
   };

@@ -6,7 +6,6 @@ import {
   createDioramaParams,
   createRng,
   encodeVoxels,
-  validateLayout,
 } from '../core';
 import type { Degradation, Diagnostic, DioramaLayout, DioramaParams, Rng } from '../core';
 import type { GenerationHooks } from './types';
@@ -18,7 +17,7 @@ import { enclosePass } from './isolation';
 import { footprintPass } from './footprint';
 import { markersPass } from './markers';
 import { planMission, type MissionPlanParams } from './mission';
-import { availableTierCount, planPass } from './plan';
+import { missionPlanControls, planPass } from './plan';
 import { realizePass } from './realize';
 import { selectShortcuts, shortcutsPass, type ShortcutSelectionStatus } from './shortcuts';
 import { solidifyPass } from './solidify';
@@ -110,6 +109,7 @@ export function createGenerationContext(
 }
 
 function snapshot(ctx: GenContext): string {
+  if (ctx.hooks?.recordTrace !== true) return '';
   return JSON.stringify({
     footprint: Array.from(ctx.footprint).join(''),
     voxels: encodeVoxels(ctx.grid),
@@ -125,12 +125,12 @@ function snapshot(ctx: GenContext): string {
 }
 
 export function contextToLayout(ctx: GenContext, seed: string): DioramaLayout {
-  return validateLayout({
+  return {
     version: LAYOUT_VERSION,
     seed,
-    params: ctx.params,
+    params: { ...ctx.params },
     units: { ...DEFAULT_UNITS },
-    dims: ctx.dims,
+    dims: { ...ctx.dims },
     voxels: encodeVoxels(ctx.grid),
     zones: ctx.zones,
     connectors: ctx.connectors,
@@ -139,7 +139,7 @@ export function contextToLayout(ctx: GenContext, seed: string): DioramaLayout {
     agent: ctx.agent,
     mission: ctx.mission,
     validation: ctx.validation,
-  });
+  };
 }
 
 function applyPlan(ctx: GenContext, rng: Rng, controls: MissionPlanParams): void {
@@ -165,11 +165,7 @@ interface PlanAttempt {
 }
 
 function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): CoarsePlanResult {
-  const initial: MissionPlanParams = {
-    cycleCount: ctx.params.cycleCount,
-    lockCount: ctx.params.lockCount,
-    tierCount: availableTierCount(ctx.params, ctx.agent),
-  };
+  const initial: MissionPlanParams = missionPlanControls(ctx);
   let attemptIndex = 0;
   const attempt = (rng: Rng, controls: MissionPlanParams, degradation?: Degradation): PlanAttempt => {
     const index = (attemptIndex += 1);
@@ -285,6 +281,14 @@ function planEmbedAndShortcuts(ctx: GenContext, attempts: PlanAttemptTrace[]): C
     const result = attempt(rng, configuration.controls, configuration.degradation);
     if (result.status === 'ok') {
       return { plan: result.plan, embed: result.embed as string, shortcuts: result.shortcuts as string };
+    }
+  }
+  if (first.status === 'pattern-shortcut') {
+    for (let retry = 1; retry <= 3; retry += 1) {
+      const retried = attempt(ctx.rng.fork('pattern-retry').fork(String(retry)), initial);
+      if (retried.status === 'ok') {
+        return { plan: retried.plan, embed: retried.embed as string, shortcuts: retried.shortcuts as string };
+      }
     }
   }
   throw new Error(`Unable to embed mission and select shortcuts after explicit degradations within the node budget; params=${JSON.stringify(ctx.params)}.`);

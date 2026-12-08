@@ -15,6 +15,20 @@ export function validateVoxelDimensions(dims: GridDimensions): number {
   return size;
 }
 
+export const VOXEL_KIND_INDEX: Readonly<Record<VoxelKind, number>> = Object.freeze({
+  empty: 0,
+  base: 1,
+  platform: 2,
+  cliff: 3,
+  ramp: 4,
+  stair: 5,
+  bridge: 6,
+  ladder: 7,
+  shaft: 8,
+  door: 9,
+  wall: 10,
+});
+
 export class VoxelGrid {
   public readonly dims: Readonly<GridDimensions>;
   public readonly size: number;
@@ -32,6 +46,22 @@ export class VoxelGrid {
     this.cells = cells === undefined ? new Uint8Array(this.size) : cells.slice();
   }
 
+  public rawCells(): Uint8Array {
+    return this.cells;
+  }
+
+  public getKindIndexAt(x: number, y: number, z: number): number {
+    return this.cells[x + this.dims.x * (y + this.dims.y * z)] as number;
+  }
+
+  public getAt(x: number, y: number, z: number): VoxelKind {
+    return VOXEL_KINDS[this.cells[x + this.dims.x * (y + this.dims.y * z)] as number] as VoxelKind;
+  }
+
+  public setAt(x: number, y: number, z: number, kind: VoxelKind): void {
+    this.cells[x + this.dims.x * (y + this.dims.y * z)] = VOXEL_KIND_INDEX[kind];
+  }
+
   public get(point: GridPoint): VoxelKind {
     const kindIndex = this.cells[this.indexOf(point)];
     if (kindIndex === undefined) throw new Error('Voxel data is incomplete.');
@@ -43,8 +73,8 @@ export class VoxelGrid {
   }
 
   public set(point: GridPoint, kind: VoxelKind): void {
-    const kindIndex = VOXEL_KINDS.indexOf(kind);
-    if (kindIndex < 0) {
+    const kindIndex = VOXEL_KIND_INDEX[kind];
+    if (kindIndex === undefined) {
       throw new Error(`Unknown voxel kind: ${String(kind)}.`);
     }
     this.cells[this.indexOf(point)] = kindIndex;
@@ -61,8 +91,8 @@ export class VoxelGrid {
 
   public countNonEmpty(): number {
     let count = 0;
-    for (const kind of this.cells) {
-      if (kind !== 0) count += 1;
+    for (let index = 0; index < this.cells.length; index += 1) {
+      if ((this.cells[index] as number) !== 0) count += 1;
     }
     return count;
   }

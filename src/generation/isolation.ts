@@ -2,10 +2,18 @@ import { DEFAULT_UNITS } from '../core';
 import type { GridPoint, MissionEdge, Zone, ZoneEnclosure } from '../core';
 import { CoarseWorld, canCoarselyReach } from '../validation/coarse';
 import { headroomLayers } from '../validation/physics';
-import type { CoarseDecisions, ZoneEnclosureChoice } from './coarse';
+import type { CoarseConnectionCache, CoarseDecisions, CoverageConnectionCache, ZoneEnclosureChoice } from './coarse';
 import { searchCovered } from './coverage';
-import { buildCoarseWorld, connectionOpeningHeight, enclosureVoxelWrites, zoneCoarseId } from './coarse';
+import {
+  buildCoarseWorld,
+  coarseLocks,
+  configureWalkingDistances,
+  connectionOpeningHeight,
+  enclosureVoxelWrites,
+  zoneCoarseId,
+} from './coarse';
 import { connectionWithCoverage } from './templates';
+import type { PlacedConnection } from './templates';
 import type { GenContext, GenerationPass } from './types';
 
 export interface EnclosureDecision {
@@ -35,15 +43,59 @@ function decisionsFor(
   return { enclosure, covered: new Set(covered) };
 }
 
-function worldFor(ctx: GenContext, decisions: CoarseDecisions): CoarseWorld {
-  return buildCoarseWorld(ctx, decisions);
+function effectiveConnectionsFor(
+  ctx: GenContext,
+  decisions: CoarseDecisions,
+  coverageCache: CoverageConnectionCache,
+): Map<string, PlacedConnection> {
+  const connections = new Map<string, PlacedConnection>();
+  for (const placed of ctx.connections.values()) {
+    const covered = decisions.covered.has(placed.placement.edge.id);
+    const choice = decisions.enclosure.get(placed.placement.to.id) ?? { kind: placed.placement.to.enclosure, wallHeight: 0 };
+    const openingHeight = connectionOpeningHeight(ctx, choice, covered);
+    let resolved = placed;
+    if (placed.covered !== covered || placed.placement.covered !== covered ||
+      placed.placement.openingHeight !== openingHeight) {
+      let inner = coverageCache.get(placed);
+      if (inner === undefined) {
+        inner = new Map();
+        coverageCache.set(placed, inner);
+      }
+      const key = (covered ? 64 : 0) | openingHeight;
+      const hit = inner.get(key);
+      if (hit !== undefined) {
+        resolved = hit;
+      } else {
+        resolved = connectionWithCoverage(placed, covered, openingHeight);
+        inner.set(key, resolved);
+      }
+    }
+    connections.set(resolved.placement.edge.id, resolved);
+  }
+  return connections;
+}
+
+function worldFor(
+  ctx: GenContext,
+  decisions: CoarseDecisions,
+  connectionCache?: CoarseConnectionCache,
+  coverageCache?: CoverageConnectionCache,
+  skipWalkingDistances = false,
+): CoarseWorld {
+  return buildCoarseWorld(ctx, decisions, {
+    skipWalkingDistances,
+    connectionCache,
+    coverageCache,
+  });
 }
 
 function shortcutGain(world: CoarseWorld, edge: MissionEdge, open: ReadonlySet<string>): number {
   if (edge.opensFrom === undefined) return 0;
   const from = zoneCoarseId(edge.opensFrom);
   const to = zoneCoarseId(edge.to);
-  const before = world.walkDistance(from, to, new Set([...open].filter((id) => id !== edge.id)));
+  const withoutEdge = new Set(open);
+  withoutEdge.delete(edge.id);
+  const before = world.walkDistance(from, to, withoutEdge);
   const after = world.walkDistance(from, to, open);
   if (!Number.isFinite(before) || !Number.isFinite(after) || after <= 0) return 0;
   return before / after;
@@ -51,6 +103,7 @@ function shortcutGain(world: CoarseWorld, edge: MissionEdge, open: ReadonlySet<s
 
 export function shortcutsRemainEffective(world: CoarseWorld, ctx: Pick<GenContext, 'mission'>): boolean {
   const shortcuts = ctx.mission.edges.filter((edge) => edge.kind === 'shortcut');
+  if (shortcuts.length === 0) return true;
   const open = new Set(shortcuts.map((edge) => edge.id));
   return shortcuts.every((edge) => shortcutGain(world, edge, open) >= 2);
 }
@@ -75,12 +128,18 @@ export function pruneIneffectiveShortcuts(
   ctx: GenContext,
   enclosure: Map<string, ZoneEnclosureChoice>,
   covered: Set<string>,
+  connectionCache?: CoarseConnectionCache,
+  coverageCache?: CoverageConnectionCache,
 ): number {
   let removed = 0;
   for (;;) {
     const shortcuts = ctx.mission.edges.filter((edge) => edge.kind === 'shortcut');
     if (shortcuts.length === 0) return removed;
-    const world = worldFor(ctx, decisionsFor(enclosure, covered));
+    const world = buildCoarseWorld(ctx, decisionsFor(enclosure, covered), {
+      distanceOnly: true,
+      connectionCache,
+      coverageCache,
+    });
     const open = new Set(shortcuts.map((edge) => edge.id));
     let weakest: { edge: MissionEdge; gain: number } | undefined;
     for (const edge of shortcuts) {
@@ -147,8 +206,10 @@ function threatenedHeight(
   decisions: CoarseDecisions,
   zone: Zone,
   headroom: number,
+  connectionCache: CoarseConnectionCache,
+  coverageCache: CoverageConnectionCache,
 ): number {
-  const world = worldFor(ctx, decisions);
+  const world = worldFor(ctx, decisions, connectionCache, coverageCache, true);
   const reached = world.reachableAtStage(zone.stage);
   const boundary = {
     y: zone.floorY,
@@ -185,10 +246,14 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     ctx.zones.map((zone) => [zone.id, maximumEnclosureChoice(zone, headroom)]),
   );
   const covered = coveredByDefault(ctx);
-  // A shortcut the initial maximum enclosure already weakens cannot survive the
-  // relaxation below, so drop it before the minimization items are collected.
+  const connectionCache: CoarseConnectionCache = new WeakMap();
+  const coverageCache: CoverageConnectionCache = new WeakMap();
+  const hasLocks = coarseLocks(ctx).length > 0;
+
   const shortcutsBefore = shortcutCounts(ctx);
-  const prunedBefore = pruneIneffectiveShortcuts(ctx, enclosure, covered);
+  const prunedBefore = pruneIneffectiveShortcuts(ctx, enclosure, covered, connectionCache, coverageCache);
+  const hasShortcuts = ctx.mission.edges.some((edge) => edge.kind === 'shortcut');
+
   const items: Array<{ stage: number; id: string; zone?: Zone; edgeId?: string }> = [
     ...ctx.zones.filter((zone) => zone.stage > 0)
       .map((zone) => ({ stage: zone.stage, id: zone.id, zone })),
@@ -201,45 +266,43 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
       })),
   ].sort((left, right) => left.stage - right.stage || left.id.localeCompare(right.id));
 
-  ctx.enclosureShortcutRetained = 0;
+  const acceptCandidate = (decisions: CoarseDecisions): boolean => {
+    if (!hasLocks && !hasShortcuts) return true;
+    const world = worldFor(ctx, decisions, connectionCache, coverageCache, true);
+    if (!world.allLocksIsolated()) return false;
+    if (!hasShortcuts) return true;
+    configureWalkingDistances(world, ctx, decisions, effectiveConnectionsFor(ctx, decisions, coverageCache));
+    return shortcutsRemainEffective(world, ctx);
+  };
+
   for (const item of items) {
-    let retainedForShortcut = false;
     if (item.zone !== undefined) {
       const zone = item.zone;
-      const candidates: ZoneEnclosureChoice[] = [NONE];
-      const threatHeight = threatenedHeight(ctx, decisionsFor(enclosure, covered), zone, headroom);
+      if (!hasLocks && !hasShortcuts) {
+        enclosure.set(zone.id, NONE);
+        continue;
+      }
+      const prevChoice = enclosure.get(zone.id) as ZoneEnclosureChoice;
+      enclosure.set(zone.id, NONE);
+      if (acceptCandidate(decisionsFor(enclosure, covered))) continue;
+
+      enclosure.set(zone.id, prevChoice);
+      const threatHeight = threatenedHeight(ctx, decisionsFor(enclosure, covered), zone, headroom, connectionCache, coverageCache);
+      const candidates: ZoneEnclosureChoice[] = [];
       if (threatHeight <= headroom) candidates.push({ kind: 'courtyard', wallHeight: threatHeight });
       candidates.push({ kind: 'hall', wallHeight: headroom + 1 });
       for (const candidate of candidates) {
         enclosure.set(zone.id, candidate);
-        const world = worldFor(ctx, decisionsFor(enclosure, covered));
-        const rejection = enclosureRejection(world, ctx);
-        if (rejection === 'lock') continue;
-        if (rejection === 'shortcut') {
-          retainedForShortcut = true;
-          continue;
-        }
-        break;
+        if (acceptCandidate(decisionsFor(enclosure, covered))) break;
       }
     } else {
       const edgeId = item.edgeId as string;
-      // Try the cheapest setting first (R3-4): drop the cover and keep it only
-      // when the uncovered template exposes a behind surface or weakens a shortcut.
       covered.delete(edgeId);
-      const world = worldFor(ctx, decisionsFor(enclosure, covered));
-      const rejection = enclosureRejection(world, ctx);
-      if (rejection === 'lock') covered.add(edgeId);
-      else if (rejection === 'shortcut') {
-        covered.add(edgeId);
-        retainedForShortcut = true;
-      }
+      if (!acceptCandidate(decisionsFor(enclosure, covered))) covered.add(edgeId);
     }
-    if (retainedForShortcut) ctx.enclosureShortcutRetained += 1;
   }
 
-  // The relaxed enclosure is the one that ships, so measure gains once more on
-  // it; the loop above already refused any step that lowered a gain below two.
-  const prunedAfter = pruneIneffectiveShortcuts(ctx, enclosure, covered);
+  const prunedAfter = pruneIneffectiveShortcuts(ctx, enclosure, covered, connectionCache, coverageCache);
   const shortcutsAfter = shortcutCounts(ctx);
   ctx.enclosureShortcutPruned = prunedBefore + prunedAfter;
   recordShortcutPruning(ctx, shortcutsBefore, shortcutsAfter);
@@ -259,18 +322,14 @@ export function computeEnclosures(ctx: GenContext): Map<string, EnclosureDecisio
     result.set(zone.id, { kind: choice.kind, wallHeight: choice.wallHeight });
   }
   ctx.enclosureDecisions = result;
-  ctx.hooks?.onEnclosureReport?.({
-    shortcutRetained: ctx.enclosureShortcutRetained ?? 0,
-    shortcutPruned: ctx.enclosureShortcutPruned ?? 0,
-  });
   return result;
 }
 
 function writeEmpty(ctx: GenContext, cell: GridPoint, kind: 'wall' | 'door'): void {
-  if (ctx.grid.get(cell) !== 'empty') {
+  if (ctx.grid.getAt(cell.x, cell.y, cell.z) !== 'empty') {
     throw new Error(`Enclosure ${kind} conflicts at ${cell.x},${cell.y},${cell.z}.`);
   }
-  ctx.grid.set(cell, kind);
+  ctx.grid.setAt(cell.x, cell.y, cell.z, kind);
 }
 
 export const enclosePass: GenerationPass = {
@@ -280,18 +339,18 @@ export const enclosePass: GenerationPass = {
     for (const zone of ctx.zones) {
       zone.enclosure = (decisions.get(zone.id) as EnclosureDecision).kind;
     }
-    const writes = enclosureVoxelWrites(ctx, decisions, (cell) => ctx.grid.get(cell) !== 'empty');
+    const writes = enclosureVoxelWrites(ctx, decisions, (cell) => ctx.grid.getAt(cell.x, cell.y, cell.z) !== 'empty');
     for (const { cell, kind } of writes) {
       if (kind === 'wall') {
         writeEmpty(ctx, cell, kind);
         continue;
       }
-      const current = ctx.grid.get(cell);
+      const current = ctx.grid.getAt(cell.x, cell.y, cell.z);
       if (current === 'door') continue;
       if (current !== 'empty' && current !== 'ladder' && current !== 'shaft') {
         throw new Error(`Door fill conflicts at ${cell.x},${cell.y},${cell.z}.`);
       }
-      ctx.grid.set(cell, 'door');
+      ctx.grid.setAt(cell.x, cell.y, cell.z, 'door');
     }
   },
 };

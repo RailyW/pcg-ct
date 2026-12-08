@@ -100,6 +100,36 @@ export function isKeyPickupCell(cell: GridPoint, keyMarker: Marker): boolean {
     cell.y === keyMarker.position.y && cell.z === keyMarker.position.z;
 }
 
+export function shortcutOpeningCells(
+  connector: Connector,
+  zones: readonly Zone[],
+  stepLayers = DEFAULT_STEP_LAYERS,
+  parts: readonly Connector[] = [connector],
+): GridPoint[] {
+  if (connector.shortcut === undefined) return [];
+  const zone = zones.find((candidate) => candidate.id === connector.shortcut?.opensFrom);
+  if (zone === undefined) return [];
+  const sources = parts.length > 0 ? parts : [connector];
+  const seen = new Set<string>();
+  const cells: GridPoint[] = [];
+  const pushUnique = (cell: GridPoint): void => {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    cells.push(cell);
+  };
+  for (const part of sources) {
+    for (const port of portCellsForZone(part, zone, stepLayers)) {
+      pushUnique(port);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const neighbor = { x: port.x + dx, y: port.y, z: port.z + dz };
+        if (insideZoneFloor(neighbor, zone)) pushUnique(neighbor);
+      }
+    }
+  }
+  return cells;
+}
+
 export function canOpenShortcut(
   cell: GridPoint,
   connector: Connector,

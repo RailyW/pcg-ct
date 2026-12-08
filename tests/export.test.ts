@@ -3,9 +3,11 @@ import { Mesh } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { decodeVoxels, deserializeLayout, gridToWorld, shortcutDoorCells, serializeLayout } from '../src/core';
+import type { DioramaLayout } from '../src/core';
 import { createExportObject, exportDioramaGlb, exportLayoutJson, VOXEL_COLORS } from '../src/export';
 import { generateDiorama } from '../src/generation';
 import { buildDioramaMesh } from '../src/meshing';
+import type { DioramaMesh } from '../src/meshing';
 
 function padded(index: number): string {
   return String(index).padStart(2, '0');
@@ -29,6 +31,14 @@ beforeAll(() => {
 });
 
 describe('glTF and layout export', () => {
+  let gardenLayout: DioramaLayout;
+  let gardenBundle: DioramaMesh;
+
+  beforeAll(() => {
+    gardenLayout = generateDiorama('garden-001').layout;
+    gardenBundle = buildDioramaMesh(gardenLayout);
+  }, 60_000);
+
   it('round-trips Layout JSON with a byte-identical canonical hash', () => {
     const { layout } = generateDiorama('export-roundtrip');
     const json = exportLayoutJson(layout);
@@ -39,8 +49,8 @@ describe('glTF and layout export', () => {
   }, 60000);
 
   it('reloads glb with the same semantic tree, names, metadata and marker positions', async () => {
-    const { layout } = generateDiorama('garden-001');
-    const bundle = buildDioramaMesh(layout);
+    const layout = gardenLayout;
+    const bundle = gardenBundle;
     const glb = await exportDioramaGlb(layout, bundle);
     expect(new TextDecoder().decode(glb.slice(0, 4))).toBe('glTF');
     const loaded = await new GLTFLoader().parseAsync(glb.buffer.slice(
@@ -147,8 +157,8 @@ describe('glTF and layout export', () => {
   it('paints each door with its linked lock colour while keeping wall colours stable', () => {
     expect(VOXEL_COLORS.door).toBeTypeOf('number');
     expect(VOXEL_COLORS.wall).toBeTypeOf('number');
-    const { layout } = generateDiorama('garden-001');
-    const object = createExportObject(buildDioramaMesh(layout));
+    const layout = gardenLayout;
+    const object = createExportObject(gardenBundle);
     for (const [index, lock] of layout.locks.entries()) {
       const door = object.getObjectByName(`Door_${padded(index + 1)}`);
       expect(door).toBeInstanceOf(Mesh);

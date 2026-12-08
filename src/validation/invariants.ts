@@ -1,8 +1,10 @@
-import type { Diagnostic, GridPoint, ValidationIssue } from '../core';
+import type { Diagnostic, GridPoint, Marker, ValidationIssue } from '../core';
 import { isBehindSurface } from './isolation';
 import { solveMissionStages } from './progression';
 import { flood, walkingDistance } from './search';
 import type { LockBreach, ProgressionSolve, TraversalGraph, ValidationReport, ValidationScene } from './types';
+
+const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
 function issue(
   issues: ValidationIssue[],
@@ -41,14 +43,17 @@ export function findLockBreaches(
   };
   const breaches: LockBreach[] = [];
   for (const lock of scene.locks) {
-    const connector = scene.connectors.find((candidate) => candidate.id === lock.connectorId);
+    const connector = connectors.get(lock.connectorId);
     if (connector === undefined) continue;
     const stage = missionStages.get(connector.to) ?? Number.MAX_SAFE_INTEGER;
-    const openLocks = new Set(scene.locks.filter((other) => {
-      const otherConnector = scene.connectors.find((candidate) => candidate.id === other.connectorId);
-      return otherConnector !== undefined && (missionStages.get(otherConnector.to) ?? Number.MAX_SAFE_INTEGER) < stage;
-    }).map((other) => other.id));
-    const reached = flood(graph, graph.entranceKey, { openLocks, openShortcuts: new Set() });
+    const openLocks = new Set<string>();
+    for (const other of scene.locks) {
+      const otherConnector = connectors.get(other.connectorId);
+      if (otherConnector !== undefined && (missionStages.get(otherConnector.to) ?? Number.MAX_SAFE_INTEGER) < stage) {
+        openLocks.add(other.id);
+      }
+    }
+    const reached = flood(graph, graph.entranceKey, { openLocks, openShortcuts: EMPTY_SET });
     for (const key of reached) {
       if (!behindNode(key, stage)) continue;
       const point = graph.nodes.get(key)?.point;
@@ -61,32 +66,55 @@ export function findLockBreaches(
 export function checkInvariants(
   scene: ValidationScene,
   strict: TraversalGraph,
-  relaxed: TraversalGraph,
+  relaxed: TraversalGraph | undefined,
   solve: ProgressionSolve,
+  precomputed?: { breaches: LockBreach[]; diagnostics: Diagnostic[] },
 ): ValidationReport {
-  const diagnostics = [...strict.diagnostics, ...relaxed.diagnostics];
+  const diagnostics = [...strict.diagnostics, ...(precomputed?.diagnostics ?? relaxed?.diagnostics ?? [])];
   const issues: ValidationIssue[] = [];
   const goal = scene.markers.find((marker) => marker.kind === 'goal');
   const goalKey = goal === undefined ? undefined : `${goal.position.x},${goal.position.y},${goal.position.z}`;
-  const reachableZoneIds = scene.zones.filter((zone) =>
-    [...(strict.zoneNodes.get(zone.id) ?? [])].some((key) => solve.reached.has(key))).map((zone) => zone.id);
-  const standableZoneIds = scene.zones.filter((zone) => (strict.zoneNodes.get(zone.id)?.size ?? 0) > 0).map((zone) => zone.id);
-  const deadZones = scene.zones.map((zone) => zone.id).filter((id) => !reachableZoneIds.includes(id));
-  const deadMarkers = scene.markers.filter((marker) =>
-    !solve.reached.has(`${marker.position.x},${marker.position.y},${marker.position.z}`)).map((marker) => marker.id);
-  const orphanCells = [...strict.nodes.values()].filter((node) => !solve.reached.has(node.key)).map((node) => node.point);
+
+  const reachableZoneSet = new Set<string>();
+  const reachableCells: GridPoint[] = [];
+  for (const key of solve.reached) {
+    const node = strict.nodes.get(key);
+    if (node === undefined) continue;
+    reachableCells.push(node.point);
+    if (node.zoneId !== undefined) reachableZoneSet.add(node.zoneId);
+  }
+  const reachableZoneIds: string[] = [];
+  const standableZoneIds: string[] = [];
+  const deadZones: string[] = [];
+  for (const zone of scene.zones) {
+    if ((strict.zoneNodes.get(zone.id)?.size ?? 0) > 0) standableZoneIds.push(zone.id);
+    if (reachableZoneSet.has(zone.id)) reachableZoneIds.push(zone.id);
+    else deadZones.push(zone.id);
+  }
+  const deadMarkers: string[] = [];
+  for (const marker of scene.markers) {
+    if (!solve.reached.has(`${marker.position.x},${marker.position.y},${marker.position.z}`)) {
+      deadMarkers.push(marker.id);
+    }
+  }
+  const orphanCells: GridPoint[] = [];
+  for (const node of strict.nodes.values()) {
+    if (!solve.reached.has(node.key)) orphanCells.push(node.point);
+  }
   for (const zoneId of deadZones) issue(issues, diagnostics, 'unreachable', `Zone ${zoneId} is unreachable.`);
   for (const markerId of deadMarkers) issue(issues, diagnostics, 'unreachable', `Marker ${markerId} is unreachable.`);
   if (goalKey === undefined || !solve.reached.has(goalKey)) issue(issues, diagnostics, 'unreachable', 'The goal is unreachable.');
 
-  const breaches = findLockBreaches(scene, relaxed);
+  const breaches = precomputed?.breaches ?? findLockBreaches(scene, relaxed!);
   for (const breach of breaches) {
     issue(issues, diagnostics, 'lock-bypass', `Lock ${breach.lockId} can be bypassed at ${breach.to.x},${breach.to.y},${breach.to.z}.`, [breach.from, breach.to]);
   }
 
   const allLocks = new Set(scene.locks.map((lock) => lock.id));
-  const allShortcuts = new Set(scene.connectors.filter((connector) => connector.shortcut !== undefined).map((connector) => connector.id));
-  for (const connector of scene.connectors.filter((candidate) => candidate.kind === 'drop')) {
+  const shortcutConnectors = scene.connectors.filter((connector) => connector.shortcut !== undefined);
+  const allShortcuts = new Set(shortcutConnectors.map((connector) => connector.id));
+  for (const connector of scene.connectors) {
+    if (connector.kind !== 'drop') continue;
     const half = connector.cells.length / 2;
     for (let index = 0; index < half; index += 1) {
       const source = connector.cells[index] as GridPoint;
@@ -101,28 +129,41 @@ export function checkInvariants(
   }
 
   const missionStages = solveMissionStages(scene.mission).stages;
+  const connectorsById = new Map(scene.connectors.map((c) => [c.id, c]));
+  const keyMarkerByKeyId = new Map<string, Marker>();
+  for (const candidate of scene.markers) {
+    if (candidate.kind === 'key' && candidate.keyId !== undefined && !keyMarkerByKeyId.has(candidate.keyId)) {
+      keyMarkerByKeyId.set(candidate.keyId, candidate);
+    }
+  }
   for (const lock of scene.locks) {
-    const marker = scene.markers.find((candidate) => candidate.kind === 'key' && candidate.keyId === lock.keyId);
+    const marker = keyMarkerByKeyId.get(lock.keyId);
     if (marker === undefined) {
       issue(issues, diagnostics, 'key-behind-lock', `Lock ${lock.id} has no key marker.`);
       continue;
     }
-    const connector = scene.connectors.find((candidate) => candidate.id === lock.connectorId);
+    const connector = connectorsById.get(lock.connectorId);
     const stage = connector === undefined ? Number.MAX_SAFE_INTEGER : missionStages.get(connector.to) ?? Number.MAX_SAFE_INTEGER;
-    const upstream = new Set(scene.locks.filter((other) => {
-      const otherConnector = scene.connectors.find((candidate) => candidate.id === other.connectorId);
-      return other.id !== lock.id && otherConnector !== undefined && (missionStages.get(otherConnector.to) ?? Number.MAX_SAFE_INTEGER) < stage;
-    }).map((other) => other.id));
-    const reached = flood(strict, strict.entranceKey, { openLocks: upstream, openShortcuts: new Set() });
+    const upstream = new Set<string>();
+    for (const other of scene.locks) {
+      if (other.id === lock.id) continue;
+      const otherConnector = connectorsById.get(other.connectorId);
+      if (otherConnector !== undefined && (missionStages.get(otherConnector.to) ?? Number.MAX_SAFE_INTEGER) < stage) {
+        upstream.add(other.id);
+      }
+    }
+    const reached = flood(strict, strict.entranceKey, { openLocks: upstream, openShortcuts: EMPTY_SET });
     if (!reached.has(`${marker.position.x},${marker.position.y},${marker.position.z}`)) {
       issue(issues, diagnostics, 'key-behind-lock', `Key ${lock.keyId} is behind its own lock.`, [marker.position]);
     }
   }
 
-  for (const connector of scene.connectors.filter((candidate) => candidate.shortcut !== undefined)) {
+  for (const connector of shortcutConnectors) {
     const opensFrom = connector.shortcut?.opensFrom as string;
+    const withoutShortcut = new Set(allShortcuts);
+    withoutShortcut.delete(connector.id);
     const before = walkingDistance(strict, opensFrom, connector.to, allLocks,
-      new Set([...allShortcuts].filter((id) => id !== connector.id)), new Set([connector.id]));
+      withoutShortcut, new Set([connector.id]));
     const after = walkingDistance(strict, opensFrom, connector.to, allLocks, allShortcuts);
     if (!Number.isFinite(before) || !Number.isFinite(after) || before / after < 2) {
       issue(issues, diagnostics, 'ineffective-shortcut', `Shortcut ${connector.id} does not halve the walking distance.`);
@@ -134,7 +175,7 @@ export function checkInvariants(
     deadZones,
     deadMarkers,
     deadCells: orphanCells,
-    reachableCells: [...solve.reached].map((key) => strict.nodes.get(key)?.point).filter((point) => point !== undefined),
+    reachableCells,
     orphanCells,
     reachableZoneIds,
     standableZoneIds,

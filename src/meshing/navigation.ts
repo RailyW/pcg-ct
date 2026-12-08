@@ -11,13 +11,6 @@ export interface NavigationQuad {
   openEdges: NavigationEdge[];
 }
 
-const CORNER_OFFSETS = [
-  { x: 0, z: 0 },
-  { x: 0, z: 1 },
-  { x: 1, z: 1 },
-  { x: 1, z: 0 },
-] as const;
-
 const EDGE_CORNERS: Record<NavigationEdge, readonly [number, number]> = {
   north: [0, 3],
   east: [3, 2],
@@ -34,30 +27,36 @@ const EDGE_NEIGHBORS: Record<NavigationEdge, { x: number; z: number }> = {
 
 const EDGES = Object.keys(EDGE_CORNERS) as NavigationEdge[];
 
-function columnKey(x: number, z: number): string {
-  return `${x},${z}`;
-}
-
 function sharesEdge(surface: WalkSurface, other: WalkSurface, edge: NavigationEdge): boolean {
-  return EDGE_CORNERS[edge].every((corner) => {
-    const offset = CORNER_OFFSETS[corner] as { x: number; z: number };
-    const x = surface.support.x + offset.x;
-    const z = surface.support.z + offset.z;
-    const otherCorner = CORNER_OFFSETS.findIndex((candidate) =>
-      other.support.x + candidate.x === x && other.support.z + candidate.z === z,
-    );
-    return otherCorner >= 0 && Math.abs((surface.heights[corner] as number) - (other.heights[otherCorner] as number)) <= 1e-9;
-  });
+  switch (edge) {
+    case 'north':
+      return Math.abs(surface.heights[0] - other.heights[1]) <= 1e-9 &&
+        Math.abs(surface.heights[3] - other.heights[2]) <= 1e-9;
+    case 'east':
+      return Math.abs(surface.heights[3] - other.heights[0]) <= 1e-9 &&
+        Math.abs(surface.heights[2] - other.heights[1]) <= 1e-9;
+    case 'south':
+      return Math.abs(surface.heights[2] - other.heights[3]) <= 1e-9 &&
+        Math.abs(surface.heights[1] - other.heights[0]) <= 1e-9;
+    case 'west':
+      return Math.abs(surface.heights[1] - other.heights[2]) <= 1e-9 &&
+        Math.abs(surface.heights[0] - other.heights[3]) <= 1e-9;
+  }
 }
 
 function connected(
   surface: WalkSurface,
   edge: NavigationEdge,
-  columns: ReadonlyMap<string, WalkSurface[]>,
+  columns: readonly (WalkSurface[] | undefined)[],
+  dimsX: number,
+  dimsZ: number,
 ): boolean {
   const neighbor = EDGE_NEIGHBORS[edge];
-  const candidates = columns.get(columnKey(surface.support.x + neighbor.x, surface.support.z + neighbor.z)) ?? [];
-  return candidates.some((other) => sharesEdge(surface, other, edge));
+  const x = surface.support.x + neighbor.x;
+  const z = surface.support.z + neighbor.z;
+  if (x < 0 || z < 0 || x >= dimsX || z >= dimsZ) return false;
+  const candidates = columns[x + dimsX * z];
+  return candidates?.some((other) => sharesEdge(surface, other, edge)) ?? false;
 }
 
 function pointAt(layout: DioramaLayout, surface: WalkSurface, x: number, z: number): WorldPoint {
@@ -96,17 +95,19 @@ function quadAt(
  * Portals meet at identical positions even when the neighboring cell has different open edges.
  */
 export function buildNavigationQuads(layout: DioramaLayout, walkSurfaces: WalkSurface[]): NavigationQuad[] {
-  const columns = new Map<string, WalkSurface[]>();
+  const columns: (WalkSurface[] | undefined)[] = new Array(layout.dims.x * layout.dims.z);
   for (const surface of walkSurfaces) {
-    const key = columnKey(surface.support.x, surface.support.z);
-    const values = columns.get(key) ?? [];
-    values.push(surface);
-    columns.set(key, values);
+    const columnIndex = surface.support.x + layout.dims.x * surface.support.z;
+    const values = columns[columnIndex];
+    if (values === undefined) columns[columnIndex] = [surface];
+    else values.push(surface);
   }
   const inset = layout.agent.radius / layout.units.cellSize;
   const result: NavigationQuad[] = [];
   for (const surface of walkSurfaces) {
-    const openEdges = EDGES.filter((edge) => !connected(surface, edge, columns));
+    const openEdges = EDGES.filter((edge) =>
+      !connected(surface, edge, columns, layout.dims.x, layout.dims.z)
+    );
     result.push(quadAt(layout, surface, openEdges, inset, inset, 1 - inset, 1 - inset));
     for (const edge of EDGES) {
       if (openEdges.includes(edge)) continue;
